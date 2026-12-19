@@ -14,7 +14,14 @@ settings:
   base:
     MARKETING_VERSION: "1.2.0"
     CURRENT_PROJECT_VERSION: "17"
-    SWIFT_VERSION: "6.0"
+    # Hackmanit: Swift 5 language mode with every Swift 6 feature switched on, so the code means
+    # exactly what it does in Swift 6 but the compiler's data-race checks report as warnings
+    # instead of errors. Xcode 26.2's compiler flags code as racy ("Sending 'self' risks causing
+    # data races") that Xcode 27, which upstream builds with, accepts. Back to "6.0" (and drop
+    # OTHER_SWIFT_FLAGS and SWIFT_STRICT_CONCURRENCY) once the build machine runs Xcode 27.
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    OTHER_SWIFT_FLAGS: "$(inherited) -enable-upcoming-feature ConciseMagicFile -enable-upcoming-feature ForwardTrailingClosures -enable-upcoming-feature BareSlashRegexLiterals -enable-upcoming-feature ImplicitOpenExistentials -enable-upcoming-feature DisableOutwardActorInference -enable-upcoming-feature IsolatedDefaultValues -enable-upcoming-feature GlobalConcurrency -enable-upcoming-feature InferSendableFromCaptures -enable-upcoming-feature RegionBasedIsolation -enable-upcoming-feature GlobalActorIsolatedTypesUsability -enable-upcoming-feature DynamicActorIsolation"
     # Xcode's project template sets this, XcodeGen does not, so without it the build-setting
     # default (NO) applies and Xcode keeps offering to "fix" it in the UI, which would only
     # write into the generated project and be lost on the next generate.
