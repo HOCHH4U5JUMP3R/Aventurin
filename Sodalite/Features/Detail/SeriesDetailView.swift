@@ -247,6 +247,12 @@ struct SeriesDetailView: View {
     }
 
     var body: some View {
+        // Split into stages: one modifier chain this long is past what Xcode 26.2's type checker
+        // solves in reasonable time.
+        dialogModifiers(lifecycleModifiers(navigationModifiers(playerSwitchModifiers(playerReturnModifiers(sheetModifiers(playbackModifiers(pageCore)))))))
+    }
+
+    private var pageCore: some View {
         ZStack {
             // Solid black behind the spinner; backdrop held back until content is ready to crossfade over it.
             Color.black.ignoresSafeArea()
@@ -293,6 +299,10 @@ struct SeriesDetailView: View {
         // bar; the backdrop keeps its own .ignoresSafeArea() to stay full-bleed. tvOS/iPad full-bleed.
         .ignoresSafeArea(when: !isPhonePortrait)
         .hidesToolbarBackground()
+    }
+
+    private func playbackModifiers(_ content: some View) -> some View {
+        content
         .downloadRungDialog(target: $downloadTarget)
         .onChange(of: showPlayer) { _, isShowing in
             guard !isShowing else { return }
@@ -352,6 +362,10 @@ struct SeriesDetailView: View {
                 item: episode,
                 sourceID: versionSelection.preferredSourceID(for: episode))
         }
+    }
+
+    private func sheetModifiers(_ content: some View) -> some View {
+        content
         .youTubeTrailerPresentation($youTubeTrailer)
         .detailMorePanel(morePanel)
         .onChange(of: focusedAction) { _, action in
@@ -394,6 +408,10 @@ struct SeriesDetailView: View {
                 versionChoice = nil
             }
         }
+    }
+
+    private func playerReturnModifiers(_ content: some View) -> some View {
+        content
         .onChange(of: showPlayer) { _, isPlaying in
             if !isPlaying {
                 // Restore focus to the control the user used (Play button vs episode card). Two-step write (nil then target) forces a real transition (same-value write is a no-op); DispatchQueue.main.async batches the second write into the same render cycle so no intermediate no-focus flash.
@@ -440,6 +458,10 @@ struct SeriesDetailView: View {
         // The session switched episodes behind the modal (auto-advance, queue, season picker). Follow
         // it, else leaving the player drops the user back on the episode they STARTED three episodes
         // ago. Foreign series (a shuffle queue crossing shows) are not ours to display.
+    }
+
+    private func playerSwitchModifiers(_ content: some View) -> some View {
+        content
         .onReceive(NotificationCenter.default.publisher(for: .playerDidSwitchItem)) { note in
             guard let episode = note.userInfo?[PlayerItemSwitchKey.item] as? MediaItem,
                   episode.seriesId == item.id else { return }
@@ -497,6 +519,10 @@ struct SeriesDetailView: View {
                 }
             }
         }
+    }
+
+    private func navigationModifiers(_ content: some View) -> some View {
+        content
         .navigationDestination(item: $navigateToItem) { item in
             DetailRouterView(item: item)
                 .detailCoverPush()
@@ -530,6 +556,10 @@ struct SeriesDetailView: View {
             CatalogDetailView(media: media)
                 .detailCoverPush()
         }
+    }
+
+    private func lifecycleModifiers(_ content: some View) -> some View {
+        content
         .onAppear {
             if viewModel == nil, let userID = sessionUserID {
                 selectedEpisode = initialEpisode
@@ -594,6 +624,10 @@ struct SeriesDetailView: View {
                 settledEpisodeDetailIDs.insert(episode.id)
             }
         }
+    }
+
+    private func dialogModifiers(_ content: some View) -> some View {
+        content
         .menuPresentation(isPresented: $isPresentingMoreDetails, panel: .plain) {
             DetailMoreOverlay(
                 title: dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: displayItem),
@@ -1905,10 +1939,9 @@ struct SeriesDetailView: View {
                                     name: tab.name,
                                     isSelected: vm.selectedSeasonID == tab.id,
                                     isAnnounced: tab.isAnnounced,
-                                    imageURL: tab.librarySeason.flatMap { vm.posterURL(for: $0) }
-                                        ?? vm.posterURL(for: vm.item),
-                                    rating: tab.librarySeason.flatMap { vm.seasonRating($0) },
-                                    isPlayed: tab.librarySeason.map { vm.isPlayed($0) } ?? false,
+                                    imageURL: seasonPosterURL(tab, vm: vm),
+                                    rating: seasonTabRating(tab, vm: vm),
+                                    isPlayed: seasonTabIsPlayed(tab, vm: vm),
                                     focusedID: $focusedSeasonID,
                                     action: {
                                         // A press on the season already shown opens its synopsis, which
@@ -2150,6 +2183,24 @@ struct SeriesDetailView: View {
             }
         }
         .focusSectionCompat()
+    }
+
+    /// The season shelf's poster: the season's own, the show's where a season has none or only
+    /// Seerr knows it. Helpers rather than inline expressions, to keep the season bar's builder
+    /// within what Xcode 26.2's type checker solves in time.
+    private func seasonPosterURL(_ tab: SeasonTabEntry, vm: DetailViewModel) -> URL? {
+        if let season = tab.librarySeason, let url = vm.posterURL(for: season) { return url }
+        return vm.posterURL(for: vm.item)
+    }
+
+    private func seasonTabRating(_ tab: SeasonTabEntry, vm: DetailViewModel) -> Double? {
+        guard let season = tab.librarySeason else { return nil }
+        return vm.seasonRating(season)
+    }
+
+    private func seasonTabIsPlayed(_ tab: SeasonTabEntry, vm: DetailViewModel) -> Bool {
+        guard let season = tab.librarySeason else { return false }
+        return vm.isPlayed(season)
     }
 
     /// An upright iPhone's season bar showed three tabs that filled the width exactly, so nothing said
