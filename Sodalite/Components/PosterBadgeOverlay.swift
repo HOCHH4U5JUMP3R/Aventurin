@@ -26,7 +26,9 @@ struct PosterBadgeOverlay: View {
     /// A show's and a season's score is derived from their children and shows whole, also when the
     /// server still holds an older fractional mirror.
     private var displayedRating: Double? {
-        guard let rating = item.userState?.rating else { return nil }
-        return item.kind == .series || item.kind == .season ? rating.rounded() : rating
+        guard item.kind == .series || item.kind == .season else { return item.userState?.rating }
+        // The app-wide sweep's value first: it covers shows whose page was never opened.
+        if let derived = dependencies.derivedRatingStore.rating(for: item.id) { return derived }
+        return item.userState?.rating.map { $0.rounded() }
     }
 }

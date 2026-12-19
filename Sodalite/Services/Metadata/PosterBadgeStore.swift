@@ -149,3 +149,94 @@ final class PosterBadgeStore {
         } ?? MediaBadges()
     }
 }
+
+// MARK: - Hackmanit: derived show and season ratings
+
+/// The season and series scores the app derives from episode ratings (`RatingAggregate`), worked
+/// out for the whole server in one sweep instead of only for shows whose page was opened with every
+/// season loaded. The covers read the result straight from here, so a grid already on screen picks
+/// it up without a reload, and the values are mirrored into Jellyfin's own user data so other
+/// screens and devices see them too.
+@Observable
+@MainActor
+final class DerivedRatingStore {
+    /// Item id -> derived score; a nil value means "derived, and nothing rated".
+    private var derived: [String: Double?] = [:]
+    @ObservationIgnored private var sweeping = false
+
+    /// The derived score for a show or season, `.none` when the sweep has not seen it.
+    func rating(for itemID: String) -> Double?? {
+        derived[itemID]
+    }
+
+    /// Fetches every episode and season, averages, and writes back what changed. Runs again each
+    /// time a grid asks, so a rating given on a detail page reaches the covers on the way back.
+    func sweep(userID: String, library: LibraryBackend, items: ItemsBackend) async {
+        guard !sweeping else { return }
+        sweeping = true
+        defer { sweeping = false }
+
+        guard let episodes = await fetchAll(.episode, userID: userID, library: library),
+              let seasons = await fetchAll(.season, userID: userID, library: library) else { return }
+
+        var episodeRatings: [String: [Double?]] = [:]
+        for episode in episodes {
+            guard let seasonID = episode.seasonId else { continue }
+            episodeRatings[seasonID, default: []].append(episode.userState?.rating)
+        }
+
+        var result: [String: Double?] = [:]
+        var writes: [(id: String, value: Double?)] = []
+        var seasonsBySeries: [String: [MediaItem]] = [:]
+        for season in seasons {
+            let value = RatingAggregate.average(episodeRatings[season.id] ?? [])
+            result[season.id] = .some(value)
+            if !RatingAggregate.same(value, season.userState?.rating) { writes.append((season.id, value)) }
+            if let seriesID = season.seriesId { seasonsBySeries[seriesID, default: []].append(season) }
+        }
+
+        // Specials count only for a show that has nothing else, as on the detail page.
+        for (seriesID, list) in seasonsBySeries {
+            let regular = list.filter { ($0.indexNumber ?? 1) != 0 }
+            let value = RatingAggregate.average((regular.isEmpty ? list : regular).map { result[$0.id] ?? nil })
+            result[seriesID] = .some(value)
+        }
+        let storedSeries = await fetchStored(ids: Array(seasonsBySeries.keys), userID: userID, library: library)
+        for seriesID in seasonsBySeries.keys {
+            let value = result[seriesID] ?? nil
+            if !RatingAggregate.same(value, storedSeries[seriesID] ?? nil) { writes.append((seriesID, value)) }
+        }
+
+        derived = result
+        for write in writes {
+            try? await items.setRating(userID: userID, itemID: write.id, rating: write.value)
+        }
+    }
+
+    private func fetchAll(_ kind: MediaKind, userID: String, library: LibraryBackend) async -> [MediaItem]? {
+        var all: [MediaItem] = []
+        let pageSize = 1000
+        while true {
+            let query = MediaQuery(kinds: [kind],
+                                   page: .offset(start: all.count, limit: pageSize),
+                                   fields: .minimal)
+            guard let page = try? await library.getItems(userID: userID, query: query) else { return nil }
+            all.append(contentsOf: page.items)
+            if page.items.count < pageSize { return all }
+            if let total = page.total, all.count >= total { return all }
+        }
+    }
+
+    private func fetchStored(ids: [String], userID: String, library: LibraryBackend) async -> [String: Double?] {
+        var stored: [String: Double?] = [:]
+        var start = 0
+        while start < ids.count {
+            let chunk = Array(ids[start..<min(start + 100, ids.count)])
+            start += 100
+            let query = MediaQuery(ids: chunk, kinds: [.series], fields: .minimal)
+            guard let page = try? await library.getItems(userID: userID, query: query) else { continue }
+            for item in page.items { stored[item.id] = .some(item.userState?.rating) }
+        }
+        return stored
+    }
+}

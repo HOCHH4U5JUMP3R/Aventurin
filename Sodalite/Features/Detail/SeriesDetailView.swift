@@ -74,6 +74,10 @@ struct SeriesDetailView: View {
     @State private var synopsisOverlayText: String?
     /// The trailer row's focused card, so the Trailer button can take focus there.
     @FocusState private var focusedExtraID: String?
+    /// The episode card last focused on the show page. The header, the watched and rating icons and
+    /// Play speak about it, so moving along the row changes the text at once. Cleared when the
+    /// player closes, so the page goes back to the next unwatched episode.
+    @State private var hoveredEpisodeID: String?
     @State private var isPresentingDeleteSheet: Bool = false
     @State private var metadataEditorTarget: MetadataEditorTarget?
     @State private var isPresentingMoreDetails = false
@@ -455,6 +459,9 @@ struct SeriesDetailView: View {
                 episodeRowFollowID = nil
                 playItem = nil
                 playOriginatedFromPlayButton = false
+                // Back to the next unwatched episode; the focus return below re-aims the header
+                // when it lands on a card.
+                hoveredEpisodeID = nil
             }
         }
         // AppRouter bumps this on every deep-link arrival so a TopShelf tap on a different item tears down the active player session and surfaces the new detail sheet cleanly.
@@ -998,7 +1005,17 @@ struct SeriesDetailView: View {
     /// The episode the header speaks about: the open one, or on the show page the one Play starts,
     /// the way Infuse leads a show with its next episode.
     private func headerEpisode(vm: DetailViewModel) -> MediaItem? {
-        isShowingEpisode ? selectedEpisode : playTarget(vm: vm)
+        if !isShowingEpisode, let id = hoveredEpisodeID,
+           let hovered = vm.episodes.first(where: { $0.id == id }) {
+            return hovered
+        }
+        return isShowingEpisode ? selectedEpisode : playTarget(vm: vm)
+    }
+
+    /// Focus is in the season or episode shelf. The icons and the second button then leave the
+    /// focus engine, so Up out of either shelf always lands on Play, as on the film page.
+    private var shelvesHaveFocus: Bool {
+        focusedSeasonID != nil || focusedEpisodeID != nil || focusBridgeActive
     }
 
     private func infuseHeader(vm: DetailViewModel) -> some View {
@@ -1047,6 +1064,7 @@ struct SeriesDetailView: View {
         }
         .buttonStyle(SynopsisButtonStyle())
         .focused($synopsisFocused)
+        .focusSuppressed(shelvesHaveFocus)
         .fullScreenCoverCompat(isPresented: Binding(
             get: { synopsisOverlayText != nil },
             set: { if !$0 { synopsisOverlayText = nil } }
@@ -1155,8 +1173,8 @@ struct SeriesDetailView: View {
                     title: "detail.play",
                     isProminent: true,
                     isLoading: playTarget(vm: vm) == nil,
-                    progress: playProgressFraction(vm: vm),
-                    action: { pressPlay(vm: vm) }
+                    progress: playProgressFraction(vm: vm, target: episode),
+                    action: { pressPlay(vm: vm, episode: episode) }
                 )
                 .focused($focusedAction, equals: .play)
                 .focused($playButtonFocused)
@@ -1165,6 +1183,9 @@ struct SeriesDetailView: View {
             }
         }
         .frame(maxWidth: InfuseMetrics.gridWidth)
+        // The full width, so Up from a season or episode far right of the buttons still finds Play.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSectionCompat()
         .onChange(of: focusedAction) { _, action in
             if let action, [.watched, .rating, .favorite, .more].contains(action) {
                 lastIconAction = action
@@ -1175,7 +1196,7 @@ struct SeriesDetailView: View {
     /// While the teaser holds focus only the icon last used stays in the focus engine, so leaving
     /// the text lands back where the viewer came from.
     private func iconSuppressed(_ action: DetailAction) -> Bool {
-        synopsisFocused && lastIconAction != action
+        shelvesHaveFocus || (synopsisFocused && lastIconAction != action)
     }
 
     @ViewBuilder
@@ -1245,19 +1266,19 @@ struct SeriesDetailView: View {
         if !isShowingEpisode && vm.hasTrailer {
             InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { jumpToTrailers(vm: vm) }
                 .focused($focusedAction, equals: .trailer)
-                .focusSuppressed(synopsisFocused)
+                .focusSuppressed(synopsisFocused || shelvesHaveFocus)
         } else if let target = playTarget(vm: vm), vm.effectiveState(of: target).position > .zero {
             InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
                 requestPlay(target, fromBeginning: true, fromPlayButton: true)
             }
             .focused($focusedAction, equals: .replay)
-            .focusSuppressed(synopsisFocused)
+            .focusSuppressed(synopsisFocused || shelvesHaveFocus)
         } else if !isShowingEpisode {
             InfuseActionButton(systemImage: "shuffle", title: "action.shuffle", isLoading: isShuffleLoading) {
                 shuffleSeries(vm: vm)
             }
             .focused($focusedAction, equals: .shuffle)
-            .focusSuppressed(synopsisFocused)
+            .focusSuppressed(synopsisFocused || shelvesHaveFocus)
         } else {
             Color.clear
                 .frame(maxWidth: .infinity)
@@ -1265,8 +1286,8 @@ struct SeriesDetailView: View {
         }
     }
 
-    private func pressPlay(vm: DetailViewModel) {
-        if let ep = playTarget(vm: vm) {
+    private func pressPlay(vm: DetailViewModel, episode: MediaItem? = nil) {
+        if let ep = episode ?? playTarget(vm: vm) {
             requestPlay(ep, fromBeginning: false, fromPlayButton: true)
         } else {
             pendingPlayRequest = true
@@ -2123,8 +2144,8 @@ struct SeriesDetailView: View {
     }
 
     /// 0…1 progress into the target episode; nil when fresh or no run-time metadata so the button suppresses the overlay instead of drawing an empty bar.
-    private func playProgressFraction(vm: DetailViewModel) -> Double? {
-        guard let target = playTarget(vm: vm),
+    private func playProgressFraction(vm: DetailViewModel, target preferred: MediaItem? = nil) -> Double? {
+        guard let target = preferred ?? playTarget(vm: vm),
               case let position = vm.effectiveState(of: target).position, position > .zero,
               let total = target.runtime, total > .zero else {
             return nil
@@ -2417,6 +2438,7 @@ struct SeriesDetailView: View {
                                     imageURL: seasonPosterURL(tab, vm: vm),
                                     rating: seasonTabRating(tab, vm: vm),
                                     isPlayed: seasonTabIsPlayed(tab, vm: vm),
+                                    showsPoster: dependencies.appearancePreferences.showSeasonPosters,
                                     focusedID: $focusedSeasonID,
                                     action: {
                                         // A press on the season already shown opens its synopsis, which
@@ -2430,6 +2452,9 @@ struct SeriesDetailView: View {
                                     }
                                 )
                                 .id(tab.id)
+                                // Only the season on screen is a way in from outside the shelf, so
+                                // entering it always lands there.
+                                .focusSuppressed(!isPhonePortrait && focusedSeasonID == nil && tab.id != vm.selectedSeasonID)
                                 // Up out of the first section below the fold has to be REDIRECTED, not
                                 // merely resolved, exactly as on the movie page. The secondaries are out
                                 // of the focus engine while focus is not in the action row, so Play is
@@ -2551,6 +2576,9 @@ struct SeriesDetailView: View {
             } else if !vm.episodes.isEmpty || !extraEpisodes.isEmpty {
                 // Resolved once for the row: the ring reads the same target the Play button acts on, so the two cannot name different episodes.
                 let playTargetID = playTarget(vm: vm)?.id
+                // The one card a move into the row may land on: the last one used, else the next
+                // unwatched episode (EpisodeRowAim).
+                let entryID = pendingEpisodeFocus ?? episodeEntryTarget(vm: vm)
                 ScrollViewReader { episodeProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
@@ -2563,6 +2591,7 @@ struct SeriesDetailView: View {
                                     }
                                     .buttonStyle(EpisodeCardButtonStyle())
                                     .focused($focusedEpisodeID, equals: episode.id)
+                                    .focusSuppressed(!isPhonePortrait && focusedEpisodeID == nil && episode.id != entryID)
                                     // Prime the season-bar target before the up-move resolves, else tvOS's geographic picker skips the bar (far-right episode outside the tabs' span) and lands on the overview above.
                                     #if os(tvOS)
                                     .onMoveCommand { direction in
@@ -2611,6 +2640,8 @@ struct SeriesDetailView: View {
                         }
                     }
                     .onChange(of: focusedEpisodeID) { _, newID in
+                        // The header follows the card under focus.
+                        if let newID, !isPhonePortrait { hoveredEpisodeID = newID }
                         // "Show Details" was picked and focus restored to the row: bounce up to Play. Two-step write forces a real transition (same-value write is a no-op).
                         if pendingPlayFocusAfterMenu, newID != nil {
                             pendingPlayFocusAfterMenu = false
@@ -2775,9 +2806,10 @@ struct SeriesDetailView: View {
                 HStack(spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
                     ForEach(0..<6, id: \.self) { _ in
                         let size = SeasonTab.posterSize(hSizeClass)
+                        let covers = dependencies.appearancePreferences.showSeasonPosters
                         RoundedRectangle(cornerRadius: ArtworkCorner.radius)
                             .fill(Color.Theme.surface)
-                            .frame(width: size.width, height: size.height)
+                            .frame(width: size.width, height: covers ? size.height : 50)
                     }
                 }
                 .padding(.horizontal, metrics.rowInset)

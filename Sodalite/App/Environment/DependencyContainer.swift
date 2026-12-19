@@ -89,6 +89,8 @@ final class DependencyContainer {
     /// Sodalite#79. One store for the whole app so a title enriched in a Home row is already known
     /// when the same title shows up in a grid.
     let posterBadgeStore: PosterBadgeStore
+    /// Hackmanit: season and show scores derived from the episodes, for the covers.
+    let derivedRatingStore = DerivedRatingStore()
     /// The active profile's Trakt connection. Lazy because it needs the finished container as its
     /// session store.
     @ObservationIgnored @MainActor lazy var trakt: TraktService = {
