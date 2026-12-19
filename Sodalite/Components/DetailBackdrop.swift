@@ -994,58 +994,79 @@ enum DetailTextColumn {
 /// 1080 pt screen; the iPad and Mac get the same layout a size down.
 enum InfuseMetrics {
     #if os(tvOS)
-    static let topInset: CGFloat = 50
+    static let topInset: CGFloat = 40
     static let titleSize: CGFloat = 52
-    static let subtitleSize: CGFloat = 32
-    static let metaSize: CGFloat = 24
-    static let buttonHeight: CGFloat = 58
-    static let buttonSpacing: CGFloat = 16
-    static let buttonCorner: CGFloat = 12
-    static let iconSize: CGFloat = 26
-    static let gridWidth: CGFloat = 900
+    static let subtitleSize: CGFloat = 34
+    static let metaSize: CGFloat = 27
+    static let synopsisSize: CGFloat = 26
+    static let logoWidth: CGFloat = 520
+    static let buttonHeight: CGFloat = 70
+    static let buttonSpacing: CGFloat = 26
+    static let iconSize: CGFloat = 28
+    static let iconButtonWidth: CGFloat = 132
+    static let gridWidth: CGFloat = 780
     #else
-    static let topInset: CGFloat = 28
+    static let topInset: CGFloat = 24
     static let titleSize: CGFloat = 34
-    static let subtitleSize: CGFloat = 21
-    static let metaSize: CGFloat = 15
+    static let subtitleSize: CGFloat = 22
+    static let metaSize: CGFloat = 17
+    static let synopsisSize: CGFloat = 16
+    static let logoWidth: CGFloat = 340
     static let buttonHeight: CGFloat = 44
-    static let buttonSpacing: CGFloat = 10
-    static let buttonCorner: CGFloat = 10
+    static let buttonSpacing: CGFloat = 14
     static let iconSize: CGFloat = 18
-    static let gridWidth: CGFloat = 560
+    static let iconButtonWidth: CGFloat = 72
+    static let gridWidth: CGFloat = 520
     #endif
 }
 
-/// Infuse's detail buttons: a translucent plate at rest, the accent for Play, and on focus the plate
-/// turns white with dark content and lifts, the tvOS idiom the Siri Remote expects.
+/// Infuse's detail buttons: capsules of frosted glass at rest (Play in the accent), and on focus
+/// the capsule turns white with dark content and lifts, the tvOS idiom the Siri Remote expects.
+/// `progress` fills the capsule from the left in a lighter glass, Infuse's "Resume 00:01:39".
 struct InfuseButtonStyle: ButtonStyle {
     var isProminent: Bool = false
+    var progress: Double? = nil
     @Environment(\.isFocused) private var isFocused
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: InfuseMetrics.buttonCorner, style: .continuous)
-        return configuration.label
+        configuration.label
             .foregroundStyle(isFocused ? Color.black : Color.white)
             .frame(maxWidth: .infinity)
             .frame(height: InfuseMetrics.buttonHeight)
-            .background {
-                if isFocused {
-                    shape.fill(Color.white)
-                } else if isProminent {
-                    shape.fill(.tint)
+            .background { plate }
+            .contentShape(Capsule())
+            .scaleEffect(isFocused ? 1.08 : (configuration.isPressed ? 0.96 : 1))
+            .shadow(color: .black.opacity(isFocused ? 0.4 : 0), radius: 16, y: 8)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+
+    @ViewBuilder
+    private var plate: some View {
+        if isFocused {
+            Capsule().fill(Color.white)
+        } else {
+            ZStack(alignment: .leading) {
+                if isProminent {
+                    Capsule().fill(.tint)
                 } else {
-                    shape.fill(Color.white.opacity(0.16))
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(Color.white.opacity(0.12))
+                }
+                if let progress, progress > 0 {
+                    GeometryReader { proxy in
+                        Rectangle()
+                            .fill(Color.white.opacity(0.28))
+                            .frame(width: proxy.size.width * min(progress, 1))
+                    }
+                    .clipShape(Capsule())
                 }
             }
-            .contentShape(shape)
-            .scaleEffect(isFocused ? 1.06 : (configuration.isPressed ? 0.97 : 1))
-            .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: 12, y: 6)
-            .animation(.easeOut(duration: 0.15), value: isFocused)
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+        }
     }
 }
 
-/// One button of the Infuse grid: an icon alone (the top row) or an icon with a title (Play,
-/// Trailer). `progress` draws a thin resume bar along the bottom edge.
+/// One button of the Infuse grid: an icon alone (the top row) or a title (Play, Trailer).
 struct InfuseActionButton: View {
     let systemImage: String
     var title: LocalizedStringKey? = nil
@@ -1058,43 +1079,61 @@ struct InfuseActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            ZStack(alignment: .bottom) {
-                HStack(spacing: 12) {
-                    if isLoading {
-                        ProgressView()
-                    } else {
-                        Image(systemName: systemImage)
-                            .font(.system(size: InfuseMetrics.iconSize, weight: .semibold))
-                    }
-                    if let title {
-                        Text(title)
-                            .font(.system(size: InfuseMetrics.iconSize, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let progress, progress > 0 {
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(Color.white.opacity(0.85))
-                            .frame(width: proxy.size.width * min(progress, 1), height: 4)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                    .frame(height: 4)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 7)
+            HStack(spacing: 12) {
+                if isLoading {
+                    ProgressView()
+                } else if let title {
+                    Text(title)
+                        .font(.system(size: InfuseMetrics.iconSize, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: InfuseMetrics.iconSize, weight: .semibold))
                 }
             }
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .buttonStyle(InfuseButtonStyle(isProminent: isProminent))
+        .buttonStyle(InfuseButtonStyle(isProminent: isProminent, progress: progress))
+        // Icon capsules keep Infuse's compact width; the titled ones share the row.
+        .frame(width: title == nil ? InfuseMetrics.iconButtonWidth : nil)
         .accessibilityLabel(Text(accessibilityTitle ?? title ?? ""))
+    }
+}
+
+/// Infuse's facts line, plain text: "48 min   Jul 26, 2007   [TV-14]   1080p   DTS-HD MA 5.1".
+/// Only the age rating is boxed.
+struct InfuseFactsLine: View {
+    var runtime: String? = nil
+    var date: String? = nil
+    var ageRating: String? = nil
+    var formats: [String] = []
+
+    var body: some View {
+        HStack(spacing: 22) {
+            if let runtime { Text(verbatim: runtime) }
+            if let date { Text(verbatim: date) }
+            if let ageRating {
+                Text(verbatim: ageRating)
+                    .font(.system(size: InfuseMetrics.metaSize * 0.8, weight: .bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 1)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white, lineWidth: 2))
+            }
+            ForEach(formats, id: \.self) { format in
+                Text(verbatim: format)
+            }
+        }
+        .lineLimit(1)
     }
 }
 
 /// The text block of the Infuse header: title, a subtitle line (the episode), the facts line with
 /// its boxed badges, genres, the ratings and three lines of synopsis.
-struct InfuseHeaderText<Facts: View, Ratings: View, Synopsis: View>: View {
-    let title: String
+struct InfuseHeaderText<Logo: View, Facts: View, Ratings: View, Synopsis: View>: View {
+    /// The title: the clear logo where the library has one, Infuse's way, else the name as text.
+    @ViewBuilder let logo: () -> Logo
     var subtitle: String? = nil
     var genres: [String] = []
     @ViewBuilder let facts: () -> Facts
@@ -1102,12 +1141,13 @@ struct InfuseHeaderText<Facts: View, Ratings: View, Synopsis: View>: View {
     @ViewBuilder let synopsis: () -> Synopsis
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: title)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 14) {
+                logo()
                     .font(.system(size: InfuseMetrics.titleSize, weight: .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .frame(maxWidth: InfuseMetrics.logoWidth, alignment: .leading)
                 if let subtitle, !subtitle.isEmpty {
                     Text(verbatim: subtitle)
                         .font(.system(size: InfuseMetrics.subtitleSize, weight: .semibold))
@@ -1115,17 +1155,18 @@ struct InfuseHeaderText<Facts: View, Ratings: View, Synopsis: View>: View {
                 }
             }
             facts()
-                .font(.system(size: InfuseMetrics.metaSize, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: InfuseMetrics.metaSize, weight: .regular))
             if !genres.isEmpty {
-                Text(verbatim: genres.prefix(5).joined(separator: "  ·  "))
-                    .font(.system(size: InfuseMetrics.metaSize))
-                    .foregroundStyle(.secondary)
+                Text(verbatim: genres.prefix(4).joined(separator: ", "))
+                    .font(.system(size: InfuseMetrics.metaSize, weight: .medium))
                     .lineLimit(1)
             }
             ratings()
-                .font(.system(size: InfuseMetrics.metaSize, weight: .semibold))
+                .font(.system(size: InfuseMetrics.metaSize, weight: .medium))
             synopsis()
+                .font(.system(size: InfuseMetrics.synopsisSize))
+                .lineLimit(3)
+                .padding(.top, 4)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: DetailTextColumn.maxWidth, alignment: .leading)
