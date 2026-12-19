@@ -98,6 +98,11 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
     /// upright iPhone. Only for items with a real upright poster to fall back on (films, series,
     /// collections); an episode still or a home video's thumb is wide.
     var portraitHero: Bool = false
+    /// Hackmanit's Infuse layout off the iPhone's upright column: the primary block hangs from the
+    /// top of the first page (title first) instead of sitting on its bottom edge, the hero slot is
+    /// not drawn (the title is text in the block), and a left and bottom gradient replaces the band
+    /// scrim, so the artwork stays bright on the right half.
+    var infuseStyle: Bool = false
     @ViewBuilder let hero: () -> Hero
     @ViewBuilder let primary: () -> Primary
     @ViewBuilder let content: () -> Content
@@ -199,6 +204,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         heroPosterURL: URL? = nil,
         heroTallImageURL: URL? = nil,
         portraitHero: Bool = false,
+        infuseStyle: Bool = false,
         @ViewBuilder hero: @escaping () -> Hero = { EmptyView() },
         @ViewBuilder primary: @escaping () -> Primary,
         @ViewBuilder content: @escaping () -> Content
@@ -207,6 +213,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         self.heroPosterURL = heroPosterURL
         self.heroTallImageURL = heroTallImageURL
         self.portraitHero = portraitHero
+        self.infuseStyle = infuseStyle
         self.hero = hero
         self.primary = primary
         self.content = content
@@ -234,6 +241,8 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                 if Primary.self == EmptyView.self {
                     Color.clear.frame(height: heroWindow)
                     gradientWithHero
+                } else if infuseStyle {
+                    infuseFirstPage
                 } else {
                     // First page one viewport tall, hero + primary bottom-aligned; the Spacer hands leftover space to the backdrop so the button row ends flush with the fold.
                     VStack(alignment: .leading, spacing: 0) {
@@ -367,6 +376,29 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         // The colour arrives after the first paint (the artwork has to decode first), so it fades in
         // rather than switching.
         .animation(.easeInOut(duration: 0.4), value: artworkPalette)
+    }
+
+    /// The Infuse first page: the block from the top, at least one viewport tall so the content
+    /// below starts under the fold, and allowed to grow rather than overlap it where a short window
+    /// cannot hold it all.
+    private var infuseFirstPage: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            primary()
+                .padding(.top, InfuseMetrics.topInset)
+                .padding(.leading, safeLeading)
+                .padding(.trailing, safeTrailing)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 0)
+        }
+        .padding(.bottom, ScrollHintPolicy.primaryBottomInset(reservesHint: reservesScrollHint))
+        .frame(minHeight: containerHeight > 0 ? containerHeight : nil, alignment: .top)
+        .overlay(alignment: .bottom) {
+            if reservesScrollHint {
+                ScrollHintLayer(scroll: scroll, belowFoldHeight: belowFoldHeight, hasSettled: hintSettled)
+                    .padding(.bottom, 10)
+            }
+        }
+        .background { InfuseScrim() }
     }
 
     // MARK: - iPhone portrait
@@ -952,5 +984,176 @@ enum DetailTextColumn {
         #else
         640
         #endif
+    }
+}
+
+// MARK: - Infuse-style detail header (Hackmanit)
+
+/// Sizes of the Infuse-style first page: title column, button grid, shelves. One place, so the
+/// series and the movie page cannot drift apart. tvOS values fit title to episode shelf into one
+/// 1080 pt screen; the iPad and Mac get the same layout a size down.
+enum InfuseMetrics {
+    #if os(tvOS)
+    static let topInset: CGFloat = 50
+    static let titleSize: CGFloat = 52
+    static let subtitleSize: CGFloat = 32
+    static let metaSize: CGFloat = 24
+    static let buttonHeight: CGFloat = 58
+    static let buttonSpacing: CGFloat = 16
+    static let buttonCorner: CGFloat = 12
+    static let iconSize: CGFloat = 26
+    static let gridWidth: CGFloat = 900
+    #else
+    static let topInset: CGFloat = 28
+    static let titleSize: CGFloat = 34
+    static let subtitleSize: CGFloat = 21
+    static let metaSize: CGFloat = 15
+    static let buttonHeight: CGFloat = 44
+    static let buttonSpacing: CGFloat = 10
+    static let buttonCorner: CGFloat = 10
+    static let iconSize: CGFloat = 18
+    static let gridWidth: CGFloat = 560
+    #endif
+}
+
+/// Infuse's detail buttons: a translucent plate at rest, the accent for Play, and on focus the plate
+/// turns white with dark content and lifts, the tvOS idiom the Siri Remote expects.
+struct InfuseButtonStyle: ButtonStyle {
+    var isProminent: Bool = false
+    @Environment(\.isFocused) private var isFocused
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: InfuseMetrics.buttonCorner, style: .continuous)
+        return configuration.label
+            .foregroundStyle(isFocused ? Color.black : Color.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: InfuseMetrics.buttonHeight)
+            .background {
+                if isFocused {
+                    shape.fill(Color.white)
+                } else if isProminent {
+                    shape.fill(.tint)
+                } else {
+                    shape.fill(Color.white.opacity(0.16))
+                }
+            }
+            .contentShape(shape)
+            .scaleEffect(isFocused ? 1.06 : (configuration.isPressed ? 0.97 : 1))
+            .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: 12, y: 6)
+            .animation(.easeOut(duration: 0.15), value: isFocused)
+    }
+}
+
+/// One button of the Infuse grid: an icon alone (the top row) or an icon with a title (Play,
+/// Trailer). `progress` draws a thin resume bar along the bottom edge.
+struct InfuseActionButton: View {
+    let systemImage: String
+    var title: LocalizedStringKey? = nil
+    var isProminent: Bool = false
+    var isLoading: Bool = false
+    var progress: Double? = nil
+    /// Read by VoiceOver for an icon-only button.
+    var accessibilityTitle: LocalizedStringKey? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .bottom) {
+                HStack(spacing: 12) {
+                    if isLoading {
+                        ProgressView()
+                    } else {
+                        Image(systemName: systemImage)
+                            .font(.system(size: InfuseMetrics.iconSize, weight: .semibold))
+                    }
+                    if let title {
+                        Text(title)
+                            .font(.system(size: InfuseMetrics.iconSize, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let progress, progress > 0 {
+                    GeometryReader { proxy in
+                        Capsule()
+                            .fill(Color.white.opacity(0.85))
+                            .frame(width: proxy.size.width * min(progress, 1), height: 4)
+                            .frame(maxHeight: .infinity, alignment: .bottom)
+                    }
+                    .frame(height: 4)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 7)
+                }
+            }
+        }
+        .buttonStyle(InfuseButtonStyle(isProminent: isProminent))
+        .accessibilityLabel(Text(accessibilityTitle ?? title ?? ""))
+    }
+}
+
+/// The text block of the Infuse header: title, a subtitle line (the episode), the facts line with
+/// its boxed badges, genres, the ratings and three lines of synopsis.
+struct InfuseHeaderText<Facts: View, Ratings: View, Synopsis: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var genres: [String] = []
+    @ViewBuilder let facts: () -> Facts
+    @ViewBuilder let ratings: () -> Ratings
+    @ViewBuilder let synopsis: () -> Synopsis
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title)
+                    .font(.system(size: InfuseMetrics.titleSize, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle)
+                        .font(.system(size: InfuseMetrics.subtitleSize, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            facts()
+                .font(.system(size: InfuseMetrics.metaSize, weight: .medium))
+                .foregroundStyle(.secondary)
+            if !genres.isEmpty {
+                Text(verbatim: genres.prefix(5).joined(separator: "  ·  "))
+                    .font(.system(size: InfuseMetrics.metaSize))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            ratings()
+                .font(.system(size: InfuseMetrics.metaSize, weight: .semibold))
+            synopsis()
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: DetailTextColumn.maxWidth, alignment: .leading)
+        .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
+    }
+}
+
+/// Infuse's shading over the backdrop: dark on the left where the text stands, clear on the right
+/// where the artwork shows, and a floor under the shelves.
+struct InfuseScrim: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.82), location: 0),
+                    .init(color: .black.opacity(0.55), location: 0.4),
+                    .init(color: .black.opacity(0), location: 0.75)
+                ],
+                startPoint: .leading, endPoint: .trailing
+            )
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0), location: 0.45),
+                    .init(color: .black.opacity(0.75), location: 1)
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+        }
+        .allowsHitTesting(false)
     }
 }

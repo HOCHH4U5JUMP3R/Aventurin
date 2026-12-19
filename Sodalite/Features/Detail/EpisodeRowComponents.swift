@@ -26,7 +26,7 @@ struct SeasonTab: View {
     /// screen width above the episodes.
     static func posterSize(_ hSizeClass: UserInterfaceSizeClass?) -> CGSize {
         let base = LayoutMetrics.current(hSizeClass).posterSize
-        return CGSize(width: (base.width * 0.7).rounded(), height: (base.height * 0.7).rounded())
+        return CGSize(width: (base.width * 0.6).rounded(), height: (base.height * 0.6).rounded())
     }
 
     private var size: CGSize { Self.posterSize(hSizeClass) }
@@ -209,6 +209,10 @@ struct EpisodeLandscapeCard: View {
     /// the posters (Infuse's episode shelf).
     var rating: Double? = nil
 
+    /// Infuse's episode shelf: "2 · Mailman" over a shade at the bottom of the still, nothing
+    /// under the card.
+    var captionOverlay: Bool = false
+
     /// Set for an episode only Seerr knows: the artwork dims and a label says why it cannot play.
     var seerrBadge: SeerrEpisodeBadge?
 
@@ -263,6 +267,10 @@ struct EpisodeLandscapeCard: View {
                         .animation(.easeInOut(duration: 0.2), value: isFocused)
                 )
 
+                if captionOverlay {
+                    overlayCaption
+                }
+
                 if let fraction = resumeFraction {
                     ResumeProgressBar(fraction: fraction,
                                       remaining: remainingLabel,
@@ -302,6 +310,7 @@ struct EpisodeLandscapeCard: View {
             // The ring's room, inside the card rather than outside it.
             .padding(EpisodeCardStroke.ringMargin)
 
+            if !captionOverlay {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     // No separator glyph: the accent colour is what sets the token off the title here.
@@ -341,7 +350,27 @@ struct EpisodeLandscapeCard: View {
             // Inset with the artwork above it, so the episode number still starts on its left edge.
             .frame(width: artworkSize.width, alignment: .leading)
             .padding(.horizontal, EpisodeCardStroke.ringMargin)
+            }
         }
+    }
+
+    /// "2 · Mailman" on a shade along the still's bottom edge, above the resume bar.
+    private var overlayCaption: some View {
+        let number = episode.indexNumber.map { "\($0) · " } ?? ""
+        let title = spoilerPolicy.visibleTitle(of: episode) ?? (number.isEmpty ? spoilerPolicy.displayName(of: episode) : "")
+        return ZStack(alignment: .bottom) {
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+            Text(verbatim: number + title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                .padding(.horizontal, 12)
+                .padding(.bottom, resumeFraction == nil ? 12 : 26)
+        }
+        .frame(width: artworkSize.width, height: artworkSize.height)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .allowsHitTesting(false)
     }
 
     /// Capsule and label go together, and both read the session's own mark-watched rather than
