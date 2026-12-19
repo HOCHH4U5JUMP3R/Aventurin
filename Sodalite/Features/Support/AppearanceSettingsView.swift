@@ -235,6 +235,15 @@ struct AppearanceSettingsView: View {
                                set: { appearance.showSeasonPosters = $0 })
             )
 
+            // Hackmanit: who an anime's cast row names first.
+            boolRow(
+                icon: "person.2",
+                title: "settings.appearance.animeCharacters",
+                subtitle: "settings.appearance.animeCharacters.subtitle",
+                value: Binding(get: { appearance.animeCastShowsCharacters },
+                               set: { appearance.animeCastShowsCharacters = $0 })
+            )
+
             // Sodalite#146 round 4. Next to the scores because it is the same kind of choice: a
             // line of scraped copy on a detail page that a viewer may not want there.
             boolRow(

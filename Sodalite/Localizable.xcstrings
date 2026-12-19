@@ -200615,6 +200615,42 @@
         }
       }
     },
+    "settings.appearance.animeCharacters" : {
+      "comment" : "Appearance toggle: anime cast shows characters",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anime: Charaktere statt Sprecher"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anime: characters instead of voice actors"
+          }
+        }
+      }
+    },
+    "settings.appearance.animeCharacters.subtitle" : {
+      "comment" : "Subtitle of the anime cast toggle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt bei Animes in der Besetzung die Charakternamen, darunter die Sprecher. Die Bilder bleiben die der Sprecher."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows character names in an anime's cast, the voice actors below. The pictures stay the voice actors'."
+          }
+        }
+      }
+    },
     "settings.appearance.communityRating" : {
       "comment" : "Appearance toggle: show the community star score on detail screens and in the catalog",
       "extractionState" : "manual",

@@ -912,7 +912,8 @@ struct SeriesDetailView: View {
                             from: people,
                             imageService: dependencies.artworkService,
                             imageWidth: metrics.castImageWidth,
-                            serverID: vm.item.serverID
+                            serverID: vm.item.serverID,
+                showsCharacters: dependencies.appearancePreferences.animeCastShowsCharacters && vm.item.isAnime
                         )
                         MediaCastRow(
                             members: cast,
