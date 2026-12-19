@@ -108,7 +108,7 @@ struct MultiviewView: View {
         // The sound follows focus 0.3 s later; the glyph shows with the info so both arrive together.
         let showSpeaker = overlays.isVisible(tile.id) && failure == nil && session.tiles.count > 1
         let showSpinner = vm.isLoading && failure == nil
-        return ZStack(alignment: .bottomLeading) {
+        let chainHead = ZStack(alignment: .bottomLeading) {
             AetherPlayerSurface(engine: vm.player)
             // The player's own spinner rule, so a tile says it is loading instead of sitting black.
             ProgressView()
@@ -144,6 +144,8 @@ struct MultiviewView: View {
         .background(Color.black)
         .clipShape(shape)
         .overlay(shape.stroke(.tint, lineWidth: 4).opacity(isFocused ? 1 : 0))
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        return chainHead
         .animation(.easeOut(duration: 0.2), value: isFocused)
         .focusableSurface(true)
         .focused($focusedTile, equals: tile.id)

@@ -227,6 +227,12 @@ struct FilteredGridView: View {
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage4(bodyStage3(bodyStage2(bodyStage1)))
+    }
+
+    private var bodyStage1: some View {
         // The page width for the cards' fit comes from here: a GeometryReader takes the space it is
         // offered and never grows with what it holds, so a width caught mid-transition cannot size
         // the cards, widen the scroll view and keep itself (see `MyMediaTabView.content`).
@@ -405,6 +411,10 @@ struct FilteredGridView: View {
         // iOS keeps the bar: the grid is pushed there, and the bar carries its way back.
         .hidesNavigationBarChrome()
         .hidesShellTabBar(!isTabRoot)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .detailDestination(item: $selectedItem) { item in
             DetailRouterView(item: item, autoPlay: selectedPlays, autoPlayFromBeginning: selectedPlaysFromBeginning)
         }
@@ -463,6 +473,10 @@ struct FilteredGridView: View {
             )
         }
         // The fix for an off-network server, offered where the failure is (Sodalite#122).
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .addExternalAddressSheet(isPresented: $showAddURLSheet)
         .onChange(of: reloadKey) { _, _ in
             // Drop the now-mismatched grid immediately (else stale-while-revalidate briefly shows watched items under "Unwatched", or the old order under a new sort); the keyed task refetches.
@@ -505,6 +519,10 @@ struct FilteredGridView: View {
             guard let key, let item = items.first(where: { $0.originKey == key }) else { return }
             gridLetter = AlphabetIndex.letter(for: item.sortName ?? item.name)
         }
+    }
+
+    private func bodyStage4(_ content: some View) -> some View {
+        content
         .onChange(of: store.firstPage) { _, state in
             guard usesSparseGrid else { return }
             switch state {

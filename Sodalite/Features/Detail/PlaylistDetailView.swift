@@ -40,6 +40,12 @@ struct PlaylistDetailView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         Group {
             if let vm = viewModel {
                 contentView(vm: vm)
@@ -78,6 +84,10 @@ struct PlaylistDetailView: View {
             guard let vm = viewModel else { return }
             Task { await vm.loadPlaylistItems() }
         }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .navigationDestination(item: $selectedItem) { item in
             DetailRouterView(item: item)
                 .detailCoverPush()

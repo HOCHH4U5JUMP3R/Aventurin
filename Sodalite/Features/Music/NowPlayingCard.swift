@@ -24,7 +24,7 @@ struct NowPlayingCard: View {
             ? min(max(coordinator.currentTime / coordinator.duration, 0), 1)
             : 0
 
-        HStack(spacing: hSizeClass == .compact ? 14 : 24) {
+        let chainHead = HStack(spacing: hSizeClass == .compact ? 14 : 24) {
             coverArt(item: item)
 
             VStack(alignment: .leading, spacing: 6) {
@@ -55,6 +55,8 @@ struct NowPlayingCard: View {
         // Not a `FocusResponse` role: the cover casts a RESTING shadow that focus deepens, where
         // every role here goes from no shadow to one. Its 1.01 is the album art's own step (#130).
         .scaleEffect(cardFocused ? 1.01 : 1.0)
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        chainHead
         .shadow(color: .black.opacity(cardFocused ? 0.35 : 0.15), radius: 18, y: 6)
         .focusableSurface(true)
         .focused($cardFocused)

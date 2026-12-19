@@ -307,6 +307,12 @@ struct TabRootView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         styledTabShell
         // Fresh TabView (fresh UITabBar) when the active server changes while TabRootView stays mounted (deleting the active server auto-promotes a survivor; isAuthenticated never drops, so the view isn't recreated). A fresh bar reads the tinted appearance at creation. NOT bumped on detail return: detail immersion now alpha-hides the bar instead of removing it, so the bar is never re-templated gray and never needs a rebuild.
         .id(appState.activeServer?.id)
@@ -421,6 +427,10 @@ struct TabRootView: View {
             await probeOptionalTabs { signal == lastProbedServerSwitch }
         }
         // A Favorites tab selected under a server that has none (Plex) goes back to Home.
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .onChange(of: offersFavorites, initial: true) {
             selectedTab = FavoritesAvailability.selection(selectedTab, favorites: .favorites, home: .home, offered: offersFavorites)
         }
@@ -453,6 +463,10 @@ struct TabRootView: View {
             loginProbeTask?.cancel()
             loginProbeTask = Task { await recoverOptionalTabs() }
         }
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .onChange(of: dependencies.sessionRegistry.routesRevision) { _, _ in
             loginProbeTask?.cancel()
             loginProbeTask = Task { await recoverOptionalTabs() }

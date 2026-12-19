@@ -45,7 +45,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        ThemeNavigationStack {
+        let chainHead = ThemeNavigationStack {
             VStack(spacing: 0) {
                 #if os(tvOS)
                 // SwiftUI's own search, not a UISearchContainerViewController in a representable: on
@@ -131,6 +131,8 @@ struct SearchView: View {
             // Re-run the active query so the Seerr half catches up without retyping.
             viewModel?.scheduleSearch()
         }
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        chainHead
         .onChange(of: appState.activeUser?.id) { _, newValue in
             // Profile switch: drop the VM so .onAppear rebuilds for the new user (mirrors HomeView); keeping it pins the old userID into /Users/{id}/Items searches, 403ing the new token.
             viewModel = nil

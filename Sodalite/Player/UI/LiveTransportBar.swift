@@ -80,6 +80,12 @@ struct LiveTransportBar: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         VStack(spacing: 16) {
             if viewModel.isScrubbing, let preview = viewModel.scrubPreview.previewImage {
                 liveScrubPreviewArea(image: preview)
@@ -143,6 +149,10 @@ struct LiveTransportBar: View {
         .animation(.easeInOut(duration: 0.2), value: viewModel.isScrubbing)
         .animation(.easeInOut(duration: 0.2), value: viewModel.isAtLiveEdge)
         .animation(.smooth(duration: 0.25), value: viewModel.isPlaying)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .animation(.smooth(duration: 0.32), value: viewModel.controlsFocus)
         .animation(.smooth(duration: 0.32), value: viewModel.trackDropdown)
     }

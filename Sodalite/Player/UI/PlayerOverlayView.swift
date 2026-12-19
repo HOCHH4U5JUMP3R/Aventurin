@@ -15,6 +15,12 @@ struct PlayerOverlayView: View {
     let tintColor: Color
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         ZStack {
             #if os(iOS)
             // Bottom gesture layer: catches taps / swipes on the empty video area; the controls and
@@ -281,6 +287,10 @@ struct PlayerOverlayView: View {
         .animation(.easeInOut(duration: 0.3), value: viewModel.showControls)
         .animation(.easeInOut(duration: 0.3), value: viewModel.showNextEpisodeOverlay)
         .animation(.easeInOut(duration: 0.25), value: viewModel.activeSkipSegment)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .animation(.easeInOut(duration: 0.25), value: viewModel.showStatsOverlay)
         .animation(.easeInOut(duration: 0.3), value: viewModel.subtitleSearchVisible)
         .animation(.easeInOut(duration: 0.25), value: viewModel.isSubtitleDeletePromptVisible)
