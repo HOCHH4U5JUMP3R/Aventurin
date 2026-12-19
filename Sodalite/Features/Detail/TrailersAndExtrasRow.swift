@@ -28,6 +28,7 @@ struct TrailersAndExtrasRow: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
     @Environment(\.openURL) private var openURL
+    @Environment(\.rowTitleDesign) private var rowTitleDesign
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat {
         shellPaysLeading ? metrics.rowLeading(shellPaysLeading: true) : metrics.rowInset
@@ -48,6 +49,7 @@ struct TrailersAndExtrasRow: View {
             Text(title ?? Self.title(hasTrailers: hasTrailers, hasExtras: !extras.isEmpty))
                 .font(.title3)
                 .fontWeight(.semibold)
+                .fontDesign(rowTitleDesign)
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
 

@@ -30,6 +30,7 @@ struct HorizontalMediaRow: View {
     private var leadingInset: CGFloat {
         shellPaysLeading ? metrics.rowLeading(shellPaysLeading: true) : rowInset
     }
+    @Environment(\.rowTitleDesign) private var rowTitleDesign
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -42,6 +43,7 @@ struct HorizontalMediaRow: View {
             }
             .font(.rowHeading)
             .fontWeight(.semibold)
+            .fontDesign(rowTitleDesign)
             .padding(.leading, leadingInset)
             .padding(.trailing, rowInset)
 

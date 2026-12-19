@@ -512,6 +512,8 @@ struct MovieDetailView: View {
             }) {
                 pageContent(vm: vm)
             }
+            // Row headings in the header's rounded face.
+            .environment(\.rowTitleDesign, isPhonePortrait ? nil : .rounded)
         }
     }
 
