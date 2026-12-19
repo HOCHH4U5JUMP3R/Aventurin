@@ -886,8 +886,11 @@ struct MovieDetailView: View {
             }
         }
         .frame(maxWidth: InfuseMetrics.gridWidth)
-        // One section, so Up out of any row enters it and lands on Play, the only button left in
-        // the focus engine while focus is below.
+        // One section the full width of the page, so Up out of any row enters it, from a cast card
+        // far right of the buttons too, and lands on Play, the only button left in the focus engine
+        // while focus is below. At the buttons' own width a card past their right edge found
+        // nothing above it and the move went nowhere.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .focusSectionCompat()
         .onChange(of: focusedAction) { _, action in
             if action != nil { focusRow = nil }
