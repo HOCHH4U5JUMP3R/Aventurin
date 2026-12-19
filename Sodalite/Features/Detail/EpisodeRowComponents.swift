@@ -397,10 +397,10 @@ struct EpisodeLandscapeCard: View {
         let title = spoilerPolicy.visibleTitle(of: episode) ?? (number.isEmpty ? spoilerPolicy.displayName(of: episode) : "")
         return ZStack(alignment: .bottom) {
             LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
-            Text(verbatim: number + title)
+            // Runs past under focus when too long, like every card title.
+            MarqueeText(text: number + title, isActive: isFocused)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
-                .lineLimit(1)
                 .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
                 .padding(.horizontal, 12)
                 .padding(.bottom, resumeFraction == nil ? 12 : 26)

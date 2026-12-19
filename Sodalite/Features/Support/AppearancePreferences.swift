@@ -106,6 +106,7 @@ final class AppearancePreferences {
         static let showIMDbRating = "appearance.showIMDbRating"
         static let showTMDBRating = "appearance.showTMDBRating"
         static let showSeasonPosters = "appearance.showSeasonPosters"
+        static let animeCastShowsCharacters = "appearance.animeCastShowsCharacters"
         static let showTagline = "appearance.showTagline"
     }
 
@@ -234,6 +235,11 @@ final class AppearancePreferences {
     /// Hackmanit: the series page's season shelf as covers (no names under them) or as names only.
     var showSeasonPosters: Bool {
         didSet { store.set(showSeasonPosters, forKey: Keys.showSeasonPosters) }
+    }
+
+    /// Hackmanit: an anime's cast row leads with the characters instead of the voice actors.
+    var animeCastShowsCharacters: Bool {
+        didSet { store.set(animeCastShowsCharacters, forKey: Keys.animeCastShowsCharacters) }
     }
 
     /// Sodalite#127. The Rotten Tomatoes tomatometer, wherever it is drawn.
@@ -390,6 +396,7 @@ final class AppearancePreferences {
         self.showIMDbRating = store.object(forKey: Keys.showIMDbRating) as? Bool ?? communityDefault
         self.showTMDBRating = store.object(forKey: Keys.showTMDBRating) as? Bool ?? communityDefault
         self.showSeasonPosters = store.object(forKey: Keys.showSeasonPosters) as? Bool ?? true
+        self.animeCastShowsCharacters = store.object(forKey: Keys.animeCastShowsCharacters) as? Bool ?? false
         self.showTagline = store.object(forKey: Keys.showTagline) as? Bool ?? true
         self.navigationStyle = store.string(forKey: Keys.navigationStyle)
             .flatMap(NavigationStyle.init(rawValue:)) ?? .topBar
