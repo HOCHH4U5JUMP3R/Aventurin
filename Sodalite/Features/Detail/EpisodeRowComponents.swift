@@ -16,6 +16,8 @@ struct SeasonTab: View {
     var rating: Double? = nil
     /// Every episode watched: the check in the top-right corner, as on every other poster.
     var isPlayed: Bool = false
+    /// Hackmanit: the cover alone, or (off) the season's name alone, as the settings choose.
+    var showsPoster: Bool = true
     var focusedID: FocusState<String?>.Binding
     let action: () -> Void
 
@@ -34,25 +36,41 @@ struct SeasonTab: View {
 
     var body: some View {
         Button { action() } label: {
-            VStack(spacing: 10) {
+            if showsPoster {
                 poster
-                HStack(spacing: 6) {
-                    if isAnnounced {
-                        Image(systemName: "calendar")
-                            .font(.caption2)
-                    }
-                    Text(name)
-                        .lineLimit(1)
-                }
-                .font(.caption)
-                .fontWeight(isSelected ? .semibold : .regular)
-                .foregroundStyle(isSelected || isFocused ? .primary : .secondary)
-                .frame(width: size.width)
+            } else {
+                nameLabel
             }
         }
         .buttonStyle(SeasonTabButtonStyle())
         .focused(focusedID, equals: id)
+        .accessibilityLabel(Text(name))
         .accessibilityValue(rating.map { RatingPickerSheet.label($0) } ?? "")
+    }
+
+    /// The season's name on its own, for the shelf without covers.
+    private var nameLabel: some View {
+        HStack(spacing: 6) {
+            if isAnnounced {
+                Image(systemName: "calendar")
+                    .font(.caption2)
+            }
+            Text(name)
+                .lineLimit(1)
+        }
+        .font(.callout)
+        .fontWeight(isSelected ? .semibold : .regular)
+        .foregroundStyle(isSelected || isFocused ? .primary : .secondary)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.Theme.surface))
+        .overlay {
+            if isSelected && !isFocused {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 2)
+            }
+        }
+        .overlay(MediaFocusRing(cornerRadius: 12, isFocused: isFocused))
     }
 
     private var poster: some View {
@@ -73,10 +91,13 @@ struct SeasonTab: View {
         .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
         .overlay(alignment: .topLeading) {
             if let rating {
+                // As tall and as far in as the check opposite, its mirror image.
                 PosterBadgePills(
                     pills: [],
                     fontSize: PosterBadgeMetrics.fontSize(posterWidth: tierPosterWidth, scale: 1),
-                    rating: rating
+                    rating: rating,
+                    markSize: PosterBadgeMetrics.checkDiameter(posterWidth: tierPosterWidth, scale: 1),
+                    markInset: PosterBadgeMetrics.checkInset(posterWidth: tierPosterWidth, scale: 1)
                 )
             }
         }
@@ -286,11 +307,14 @@ struct EpisodeLandscapeCard: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
 
                 if seerrBadge == nil, let rating {
+                    // As tall and as far in as the check opposite, its mirror image.
+                    let tierWidth = LayoutMetrics.current(hSizeClass).posterSize.width
                     PosterBadgePills(
                         pills: [],
-                        fontSize: PosterBadgeMetrics.fontSize(
-                            posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width, scale: 1),
-                        rating: rating
+                        fontSize: PosterBadgeMetrics.fontSize(posterWidth: tierWidth, scale: 1),
+                        rating: rating,
+                        markSize: PosterBadgeMetrics.checkDiameter(posterWidth: tierWidth, scale: 1),
+                        markInset: PosterBadgeMetrics.checkInset(posterWidth: tierWidth, scale: 1)
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
