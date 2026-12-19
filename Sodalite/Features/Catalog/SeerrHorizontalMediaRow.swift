@@ -15,11 +15,14 @@ struct SeerrHorizontalMediaRow: View {
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var leadingInset: CGFloat { metrics.rowLeading(shellPaysLeading: shellPaysLeading) }
 
+    @Environment(\.rowTitleDesign) private var rowTitleDesign
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
                 .font(.rowHeading)
                 .fontWeight(.semibold)
+                .fontDesign(rowTitleDesign)
                 .padding(.leading, leadingInset)
                 .padding(.trailing, metrics.rowInset)
 
