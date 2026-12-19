@@ -101,12 +101,12 @@ final class ASSRenderCoordinator {
         if Self.allFontsPresent(fonts, in: fontsDir) {
             installRenderer(fontsDir: fontsDir, fullScript: false)
         } else {
-            Task.detached(priority: .userInitiated) { [weak self] in
-                Self.writeFontAttachments(fonts, to: fontsDir)
-                await MainActor.run {
-                    guard let self, self.activationGeneration == generation else { return }
-                    self.installRenderer(fontsDir: fontsDir, fullScript: false)
-                }
+            // A main-actor task that awaits the writes off the main actor, rather than a detached
+            // task hopping back with MainActor.run: Xcode 26.2 rejects sending `self` into that hop.
+            Task(priority: .userInitiated) { [weak self] in
+                await Self.writeFontAttachmentsInBackground(fonts, to: fontsDir)
+                guard let self, self.activationGeneration == generation else { return }
+                self.installRenderer(fontsDir: fontsDir, fullScript: false)
             }
         }
         let builder = ASSScriptBuilder(header: header)
@@ -158,12 +158,10 @@ final class ASSRenderCoordinator {
     private func fontsDidArrive(_ fonts: [FontAttachment], fontsDir: URL, generation: Int) {
         guard activationGeneration == generation,
               !Self.allFontsPresent(fonts, in: fontsDir) else { return }
-        Task.detached(priority: .userInitiated) { [weak self] in
-            Self.writeFontAttachments(fonts, to: fontsDir)
-            await MainActor.run {
-                guard let self, self.activationGeneration == generation else { return }
-                self.reinstallRenderer(fontsDir: fontsDir)
-            }
+        Task(priority: .userInitiated) { [weak self] in
+            await Self.writeFontAttachmentsInBackground(fonts, to: fontsDir)
+            guard let self, self.activationGeneration == generation else { return }
+            self.reinstallRenderer(fontsDir: fontsDir)
         }
     }
 
@@ -315,6 +313,11 @@ final class ASSRenderCoordinator {
             guard !safeName.isEmpty else { return true }
             return FileManager.default.fileExists(atPath: dir.appendingPathComponent(safeName).path)
         }
+    }
+
+    /// The writes off the main actor: dozens of 5-20 MB font files must not stall the UI.
+    @concurrent private nonisolated static func writeFontAttachmentsInBackground(_ fonts: [FontAttachment], to dir: URL) async {
+        writeFontAttachments(fonts, to: dir)
     }
 
     private nonisolated static func writeFontAttachments(_ fonts: [FontAttachment], to dir: URL) {
