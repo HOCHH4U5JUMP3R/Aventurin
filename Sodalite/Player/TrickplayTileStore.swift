@@ -41,8 +41,17 @@ final class TrickplayTileStore {
     private var failedAt: [Int: ContinuousClock.Instant] = [:]
     private let retryAfter: Duration
 
+    /// The production store, fetching through `download`. Its own initializer rather than a default
+    /// argument: Xcode 26.2's compiler crashes (DefaultInitializerIsolation) working out the isolation
+    /// of a default argument that names this class's `@concurrent` static function.
+    convenience init(tileSet: TrickplayTileSet, tileURL: @escaping (Int) -> URL?, retryAfter: Duration = .seconds(10),
+                     sheetLimit: Int = TrickplayTileStore.decodedSheetLimit) {
+        self.init(tileSet: tileSet, tileURL: tileURL, retryAfter: retryAfter, sheetLimit: sheetLimit,
+                  fetch: { url in await TrickplayTileStore.download(url) })
+    }
+
     init(tileSet: TrickplayTileSet, tileURL: @escaping (Int) -> URL?, retryAfter: Duration = .seconds(10), sheetLimit: Int = TrickplayTileStore.decodedSheetLimit,
-         fetch: @escaping Fetch = TrickplayTileStore.download) {
+         fetch: @escaping Fetch) {
         self.retryAfter = retryAfter
         self.sheetLimit = sheetLimit
         self.tileSet = tileSet
