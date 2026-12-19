@@ -162,6 +162,18 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
 
     /// The reserved band and the hint itself are tvOS only: a scrollable page is self-evident on a
     /// touch device (Sodalite#53).
+    /// Hackmanit, the film page: the first page stops this far short of the screen, so the next
+    /// row's title already shows at the bottom edge and moving down to it scrolls a row's height
+    /// rather than a whole screen.
+    private var firstPagePeek: CGFloat {
+        guard scrollsOverBackdrop, hasBelowFoldContent else { return 0 }
+        #if os(tvOS)
+        return 120
+        #else
+        return 70
+        #endif
+    }
+
     private var reservesScrollHint: Bool {
         // Hackmanit: no bouncing arrow on the film page.
         if scrollsOverBackdrop { return false }
@@ -407,7 +419,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(.bottom, ScrollHintPolicy.primaryBottomInset(reservesHint: reservesScrollHint))
-        .frame(minHeight: containerHeight > 0 ? containerHeight : nil, alignment: .top)
+        .frame(minHeight: containerHeight > 0 ? containerHeight - firstPagePeek : nil, alignment: .top)
         .overlay(alignment: .bottom) {
             if reservesScrollHint {
                 ScrollHintLayer(scroll: scroll, belowFoldHeight: belowFoldHeight, hasSettled: hintSettled)
