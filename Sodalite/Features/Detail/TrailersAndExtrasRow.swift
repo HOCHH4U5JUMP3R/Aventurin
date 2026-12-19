@@ -16,6 +16,14 @@ struct TrailersAndExtrasRow: View {
     let fallbackURLProvider: (MediaItem) -> URL?
     let onItemSelected: (MediaItem) -> Void
     let onYouTubeSelected: (YouTubeTrailer) -> Void
+    /// Hackmanit: the page's handle on the row's cards, so its Trailer button can bring focus (and
+    /// with it the scroll) here instead of picking one trailer itself.
+    var focusedID: FocusState<String?>.Binding? = nil
+
+    /// The card a jump to the row lands on: the first one, as the row orders them.
+    static func firstCardID(localTrailers: [MediaItem], youTubeTrailers: [YouTubeTrailer], extras: [MediaItem]) -> String? {
+        localTrailers.first?.originKey ?? youTubeTrailers.first?.id ?? extras.first?.originKey
+    }
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
@@ -53,6 +61,7 @@ struct TrailersAndExtrasRow: View {
                         } content: { isFocused in
                             YouTubeTrailerCard(trailer: trailer, isFocused: isFocused)
                         }
+                        .modifier(OptionalCardFocus(binding: focusedID, id: trailer.id))
                         #if !os(tvOS)
                         .contextMenu {
                             Button("detail.trailer.openInYouTube", systemImage: "arrow.up.forward.app") {
@@ -80,7 +89,22 @@ struct TrailersAndExtrasRow: View {
                 isFocused: isFocused
             )
         }
+        .modifier(OptionalCardFocus(binding: focusedID, id: item.originKey))
         .mediaContextMenu(for: item) { onItemSelected($0) }
+    }
+}
+
+/// `.focused(_:equals:)` where the page hands a binding in, nothing where it does not.
+private struct OptionalCardFocus: ViewModifier {
+    let binding: FocusState<String?>.Binding?
+    let id: String
+
+    func body(content: Content) -> some View {
+        if let binding {
+            content.focused(binding, equals: id)
+        } else {
+            content
+        }
     }
 }
 

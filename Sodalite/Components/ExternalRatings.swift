@@ -87,3 +87,54 @@ struct RottenTomatoesLabel: View {
         }
     }
 }
+
+
+/// Hackmanit: the film page's rating line draws its sources as marks of one height instead of words.
+/// Drawn rather than shipped as artwork: TMDB's teal-to-blue plate and IMDb's yellow one with the
+/// name set in them, which reads as the brand at the size of a line of text.
+struct RatingSourceMark: View {
+    enum Source { case tmdb, imdb }
+    let source: Source
+    let height: CGFloat
+
+    var body: some View {
+        switch source {
+        case .tmdb:
+            Text(verbatim: "TMDB")
+                .font(.system(size: height * 0.58, weight: .black))
+                .foregroundStyle(Color(red: 0.05, green: 0.15, blue: 0.25))
+                .padding(.horizontal, height * 0.28)
+                .frame(height: height)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.56, green: 0.81, blue: 0.63), Color(red: 0.0, green: 0.71, blue: 0.89)],
+                        startPoint: .leading, endPoint: .trailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: height * 0.22, style: .continuous)
+                )
+        case .imdb:
+            Text(verbatim: "IMDb")
+                .font(.system(size: height * 0.6, weight: .black))
+                .foregroundStyle(.black)
+                .padding(.horizontal, height * 0.24)
+                .frame(height: height)
+                .background(Color(red: 0.96, green: 0.77, blue: 0.09),
+                            in: RoundedRectangle(cornerRadius: height * 0.18, style: .continuous))
+        }
+    }
+}
+
+/// A score behind a mark of the line's icon height: the source marks, the community star, the
+/// Tomatometer and the viewer's own white star all line up at one size.
+struct IconScoreLabel<Icon: View>: View {
+    let score: String
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        HStack(spacing: 8) {
+            icon()
+            Text(verbatim: score)
+                .monospacedDigit()
+        }
+    }
+}

@@ -53,6 +53,10 @@ struct MovieDetailView: View {
     @FocusState private var focusedAction: DetailAction?
     /// Which cast card holds focus, for the row's entry aim (Sodalite#146 round 2).
     @FocusState private var focusedCastID: String?
+    /// Hackmanit: the trailer row's cards, so the Trailer button can take focus (and the page) there.
+    @FocusState private var focusedExtraID: String?
+    /// The whole synopsis, open over the page after a press on the teaser.
+    @State private var synopsisOverlayText: String?
     /// One-shot, so only the row's FIRST entry is aimed; after that it remembers where the viewer
     /// left it, the way every other row on tvOS does.
     @State private var castEntryAimed = false
@@ -487,6 +491,7 @@ struct MovieDetailView: View {
                 heroTallImageURL: vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero),
                 portraitHero: vm.item.kind == .movie,
                 infuseStyle: !isPhonePortrait,
+                scrollsOverBackdrop: !isPhonePortrait,
                 hero: {
                 DetailHeroLogo(viewModel: vm)
             }, primary: {
@@ -539,22 +544,10 @@ struct MovieDetailView: View {
                 // cast row. Hence `active:` rather than a modifier on one row.
                 let hasCast = !(vm.item.people?.isEmpty ?? true)
 
-                if let people = vm.item.people, !people.isEmpty {
-                    let cast = jellyfinCastMembers(
-                        from: people,
-                        imageService: dependencies.artworkService,
-                        imageWidth: metrics.castImageWidth,
-                        serverID: vm.item.serverID
-                    )
-                    MediaCastRow(
-                        members: cast,
-                        focusedID: $focusedCastID,
-                        onSelect: { handlePersonTap($0) }
-                    )
-                    .onFocusMoveUp(active: true) { playButtonFocused = true }
-                    .onChange(of: focusedCastID) { _, newID in
-                        aimFirstCastEntry(at: newID, in: cast)
-                    }
+                // Off the upright iPhone the cast sits on the first page (`infusePrimary`); the
+                // extras row under the fold then moves up into it, as before.
+                if isPhonePortrait {
+                    castRow(vm: vm)
                 }
 
                 if vm.hasTrailersOrExtras {
@@ -672,39 +665,89 @@ struct MovieDetailView: View {
 
     // MARK: - Infuse layout (Hackmanit)
 
-    /// The first page as Infuse draws a film: title column and the button grid over the backdrop.
+    /// The first page as Infuse draws a film: title column and the button grid over the backdrop,
+    /// and the cast along the bottom of the same screen, so the page is not half empty.
     private func infusePrimary(vm: DetailViewModel) -> some View {
-        VStack(alignment: .leading, spacing: 22) {
-            InfuseHeaderText(
-                title: vm.item.kind == .episode ? (vm.item.seriesName ?? vm.item.name) : vm.item.name,
-                subtitle: infuseSubtitle(vm: vm),
-                genres: vm.item.genres ?? [],
-                facts: { infuseFacts(vm: vm) },
-                ratings: {
-                    ItemMetadataRow(
-                        item: vm.item,
-                        externalRatings: vm.externalRatings,
-                        awaitingExternalRatings: vm.isAwaitingExternalRatings,
-                        userRating: vm.rating,
-                        ratingsOnly: true
-                    )
-                },
-                synopsis: {
-                    DetailHeroSynopsis(
-                        text: vm.item.overview,
-                        isPending: !vm.hasFullDetail,
-                        spoilerItem: vm.item,
-                        onTap: { openMoreDetails(vm: vm) }
-                    )
-                }
-            )
-            infuseButtons(vm: vm)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 30) {
+                InfuseHeaderText(
+                    title: vm.item.kind == .episode ? (vm.item.seriesName ?? vm.item.name) : vm.item.name,
+                    subtitle: infuseSubtitle(vm: vm),
+                    genres: vm.item.genres ?? [],
+                    facts: { infuseFacts(vm: vm) },
+                    ratings: {
+                        ItemMetadataRow(
+                            item: vm.item,
+                            externalRatings: vm.externalRatings,
+                            awaitingExternalRatings: vm.isAwaitingExternalRatings,
+                            userRating: vm.rating,
+                            ratingsOnly: true,
+                            iconHeight: InfuseMetrics.metaSize * 1.15
+                        )
+                    },
+                    synopsis: { infuseSynopsis(vm: vm) }
+                )
+                infuseButtons(vm: vm)
+            }
+            .padding(.horizontal, metrics.rowInset)
+
+            Spacer(minLength: 40)
+
+            castRow(vm: vm)
+
             if !hasBelowFoldSections(vm: vm), let caption = techFacts(vm: vm).caption {
                 DetailFileCaption(caption: caption)
-                    .padding(.horizontal, -metrics.rowInset)
             }
         }
-        .padding(.horizontal, metrics.rowInset)
+    }
+
+    @ViewBuilder
+    private func castRow(vm: DetailViewModel) -> some View {
+        if let people = vm.item.people, !people.isEmpty {
+            let cast = jellyfinCastMembers(
+                from: people,
+                imageService: dependencies.artworkService,
+                imageWidth: metrics.castImageWidth,
+                serverID: vm.item.serverID
+            )
+            MediaCastRow(
+                members: cast,
+                focusedID: $focusedCastID,
+                onSelect: { handlePersonTap($0) }
+            )
+            .onFocusMoveUp(active: true) { playButtonFocused = true }
+            .onChange(of: focusedCastID) { _, newID in
+                aimFirstCastEntry(at: newID, in: cast)
+            }
+        }
+    }
+
+    /// The teaser is a focus stop on the TV: a press opens the whole text over the page. While
+    /// spoilers veil it the press goes to More Details, which is where the veil is lifted.
+    private func infuseSynopsis(vm: DetailViewModel) -> some View {
+        Button {
+            if isSynopsisVeiled(vm: vm) || (vm.item.overview ?? "").isEmpty {
+                openMoreDetails(vm: vm)
+            } else {
+                synopsisOverlayText = vm.item.overview
+            }
+        } label: {
+            DetailHeroSynopsis(
+                text: vm.item.overview,
+                isPending: !vm.hasFullDetail,
+                spoilerItem: vm.item
+            )
+        }
+        .buttonStyle(SynopsisButtonStyle())
+        .fullScreenCoverCompat(isPresented: Binding(
+            get: { synopsisOverlayText != nil },
+            set: { if !$0 { synopsisOverlayText = nil } }
+        )) {
+            TextOverlay(text: synopsisOverlayText ?? "", isPresented: Binding(
+                get: { synopsisOverlayText != nil },
+                set: { if !$0 { synopsisOverlayText = nil } }
+            ))
+        }
     }
 
     /// An episode opened on its own reads like the show page: "S4 • E2 - Mailman" under the show.
@@ -732,12 +775,13 @@ struct MovieDetailView: View {
             if let runtimeLabel {
                 Text(verbatim: runtimeLabel).textCase(.uppercase)
             }
-            HStack(spacing: 8) {
+            // Boxes in the line's own size; the age rating coloured by its band.
+            HStack(spacing: 10) {
                 if let ageRating = vm.item.officialRating {
-                    Text(verbatim: ageRating).metadataBox()
+                    InfuseFactBadge(text: ageRating, fill: AgeRatingTone.color(for: ageRating))
                 }
-                if !pills.isEmpty {
-                    FormatBadgeRow(pills: pills)
+                ForEach(pills, id: \.self) { pill in
+                    InfuseFactBadge(text: pill)
                 }
             }
         }
@@ -750,7 +794,7 @@ struct MovieDetailView: View {
         VStack(spacing: InfuseMetrics.buttonSpacing) {
             HStack(spacing: InfuseMetrics.buttonSpacing) {
                 InfuseActionButton(
-                    systemImage: vm.isPlayed ? "checkmark.circle.fill" : "checkmark",
+                    systemImage: vm.isPlayed ? "checkmark" : "eye",
                     accessibilityTitle: vm.isPlayed ? "detail.markUnwatched" : "detail.markWatched",
                     action: { Task { await vm.togglePlayed() } }
                 )
@@ -798,7 +842,7 @@ struct MovieDetailView: View {
     @ViewBuilder
     private func infuseSecondButton(vm: DetailViewModel) -> some View {
         if vm.hasTrailer {
-            InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { playTrailer(vm: vm) }
+            InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { jumpToTrailers(vm: vm) }
                 .focused($focusedAction, equals: .trailer)
         } else if hasProgress(vm: vm) {
             InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
@@ -809,6 +853,21 @@ struct MovieDetailView: View {
             Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: InfuseMetrics.buttonHeight)
+        }
+    }
+
+    /// Trailer takes focus to the trailer row under the fold, so a film with several trailers shows
+    /// them all instead of the button picking one. Before the row has its cards, the single trailer
+    /// plays as before.
+    private func jumpToTrailers(vm: DetailViewModel) {
+        if vm.hasTrailersOrExtras, let first = TrailersAndExtrasRow.firstCardID(
+            localTrailers: vm.localTrailers,
+            youTubeTrailers: vm.remoteTrailers,
+            extras: vm.specialFeatures
+        ) {
+            focusedExtraID = first
+        } else {
+            playTrailer(vm: vm)
         }
     }
 
@@ -973,7 +1032,7 @@ struct MovieDetailView: View {
     /// Whether anything below the fold is a section rather than the closing caption line. It decides
     /// where that line is drawn, and through it whether the page is scrollable at all.
     private func hasBelowFoldSections(vm: DetailViewModel) -> Bool {
-        !(vm.item.people?.isEmpty ?? true) || vm.hasTrailersOrExtras
+        (isPhonePortrait && !(vm.item.people?.isEmpty ?? true)) || vm.hasTrailersOrExtras
             || !vm.similarItems.isEmpty || !vm.catalogSimilar.isEmpty
     }
 
@@ -991,7 +1050,8 @@ struct MovieDetailView: View {
             },
             onYouTubeSelected: { trailer in
                 youTubeTrailer = trailer
-            }
+            },
+            focusedID: $focusedExtraID
         )
     }
 
@@ -1240,9 +1300,8 @@ struct MovieDetailView: View {
     private func playButtonTitle(vm: DetailViewModel) -> LocalizedStringKey {
         let state = vm.effectiveState(of: vm.item)
         switch PlayActionState.resolve(position: state.position, isPlayed: state.isPlayed) {
-        case .fresh: return "detail.play"
-        case .resume: return "detail.resume"
-        case .again: return "detail.playAgain"
+        // Hackmanit: always "Play". The bar in the button already says how far in the film is.
+        case .fresh, .resume, .again: return "detail.play"
         }
     }
 
