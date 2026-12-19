@@ -363,6 +363,13 @@ extension View {
             .environment(\.mediaCardMarqueeTitle, true)
             .environment(\.mediaCardCentersInfo, true)
     }
+
+    /// Hackmanit: the catalog in the app's rounded face, its cards like the library's.
+    func catalogTypography() -> some View {
+        libraryGridCardText()
+            .environment(\.rowTitleDesign, .rounded)
+            .fontDesign(.rounded)
+    }
 }
 
 /// One line of text that, while `isActive` and only when it does not fit, runs left to show its

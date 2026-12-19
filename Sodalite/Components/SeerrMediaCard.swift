@@ -56,10 +56,7 @@ struct SeerrMediaCard: View {
         // covers the neighbour drawn before it (discussion #98).
         .contentShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
         .overlay(alignment: .topTrailing) {
-            if let status = mediaInfo?.displayStatus, status != .unknown {
-                SeerrStatusBadge(status: status, compact: true, progress: mediaInfo?.downloadProgress)
-                    .padding(8)
-            }
+            statusMark
         }
         .overlay(
             MediaFocusRing(
@@ -68,6 +65,25 @@ struct SeerrMediaCard: View {
             )
         )
         .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
+    }
+
+    /// A running download keeps its progress badge; otherwise the mark sits where the library's
+    /// watched check does, at its size.
+    @ViewBuilder
+    private var statusMark: some View {
+        let posterWidth = LayoutMetrics.current(hSizeClass).posterSize.width
+        if let status = mediaInfo?.displayStatus, status != .unknown {
+            let downloading = mediaInfo?.downloadProgress != nil
+                && (status == .processing || status == .partiallyAvailable)
+            if !downloading, let kind = CatalogStateMark.kind(for: status) {
+                CatalogStateMark(kind: kind,
+                                 diameter: PosterBadgeMetrics.checkDiameter(posterWidth: posterWidth, scale: scale))
+                    .padding(PosterBadgeMetrics.checkInset(posterWidth: posterWidth, scale: scale))
+            } else {
+                SeerrStatusBadge(status: status, compact: true, progress: mediaInfo?.downloadProgress)
+                    .padding(8)
+            }
+        }
     }
 
     @Environment(\.mediaCardMarqueeTitle) private var marqueeTitle
