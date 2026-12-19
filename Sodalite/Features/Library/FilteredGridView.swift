@@ -82,13 +82,28 @@ struct FilteredGridView: View {
     /// The plain grid's slots (Sodalite#86); merged and smart-provider grids keep `items`.
     @State private var store: SparseGridStore
     @FocusState private var focusedSlot: Int?
-    /// Hackmanit: the header buttons take focus by name, so Down from them can land on the first
-    /// card and Up out of the grid on the button last used, instead of the nearest one.
+    /// Hackmanit: deterministic focus between the header buttons and the grid. tvOS picks the
+    /// nearest element on its own, so while focus is in the header every card but the entry card is
+    /// out of the focus engine, and while it is in the grid every button but the last one used. The
+    /// header and the grid are both focus sections, so a move into either finds that one candidate.
     @FocusState private var focusedControl: HeaderControl?
     @State private var lastControl: HeaderControl = .watchFilter
-    /// Set while focus is in the grid, so the next arrival at the header is known to come from it.
-    @State private var gridHadFocus = false
+    /// The first-row card focus last left the grid from; nil means the first card.
+    @State private var gridEntryKey: String?
+    @State private var gridEntrySlot: Int?
     enum HeaderControl: Hashable { case watchFilter, shuffle, sort, filter }
+
+    private var headerHasFocus: Bool { focusedControl != nil }
+    private var gridHasFocus: Bool { focusedItemID != nil || focusedSlot != nil }
+    private var gridEntryTargetKey: String? { gridEntryKey ?? items.first?.originKey }
+    private var gridEntryTargetSlot: Int? { gridEntrySlot ?? store.visibleIndices.first }
+
+    /// A card in the first row is remembered as the way back in; any other card hands entry back
+    /// to the first one, which is the card on screen when focus reaches the header from further down.
+    private func isInFirstRow(position: Int?) -> Bool {
+        guard let position else { return false }
+        return position < max(1, gridGeometry.columns)
+    }
     /// The reload key the store was started under; a reappear with the same key revalidates instead.
     @State private var storeKey: ReloadKey?
     /// Alphabet rail (Sodalite#86): letter to slot, against the same query the grid pages.
@@ -334,6 +349,7 @@ struct FilteredGridView: View {
                                 }
                                 .buttonStyle(GridCardButtonStyle())
                                 .focused($focusedItemID, equals: item.originKey)
+                                .focusSuppressed(headerHasFocus && item.originKey != gridEntryTargetKey)
                                 .mediaContextMenu(for: item) { open($0) }
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                                     if gridGeometry.cellHeight != height { gridGeometry.cellHeight = height }
@@ -351,6 +367,9 @@ struct FilteredGridView: View {
                         // Hackmanit: one line per title, centred under the cover; a title too long
                         // for it runs past while the card has focus.
                         .libraryGridCardText()
+                        // Down from the header enters here as a whole and lands on the one card left
+                        // in the focus engine (see `focusedControl`).
+                        .focusSectionCompat()
                         .padding(.horizontal, metrics.gridInset)
                         .padding(.trailing, showsRail ? Self.railClearance : 0)
                         .padding(.vertical, 40)
@@ -507,7 +526,9 @@ struct FilteredGridView: View {
             land(on: held.raw, letter: held.letter, commit: held.commit)
         }
         .onChange(of: focusedSlot) { _, slot in
-            if slot != nil { gridHadFocus = true }
+            if let slot {
+                gridEntrySlot = isInFirstRow(position: store.visibleIndices.firstIndex(of: slot)) ? slot : nil
+            }
             if let target = pendingFocusSlot, let slot {
                 if slot != target {
                     // Set inside the engine's own transition the assignment is dropped; one turn
@@ -520,7 +541,9 @@ struct FilteredGridView: View {
             gridLetter = AlphabetIndex.letter(for: item.sortName ?? item.name)
         }
         .onChange(of: focusedItemID) { _, key in
-            if key != nil { gridHadFocus = true }
+            if let key {
+                gridEntryKey = isInFirstRow(position: items.firstIndex(where: { $0.originKey == key })) ? key : nil
+            }
             if let target = pendingFocusKey, let key, key != target {
                 Task { focusedItemID = target }
                 return
@@ -765,11 +788,13 @@ struct FilteredGridView: View {
             }
             .buttonStyle(GridCardButtonStyle())
             .focused($focusedSlot, equals: index)
+            .focusSuppressed(headerHasFocus && index != gridEntryTargetSlot)
             .mediaContextMenu(for: item) { open($0) }
         } else {
             Button {} label: { PlaceholderCard(style: style, isFocused: focusedSlot == index, fitWidth: cardFitWidth) }
                 .buttonStyle(GridCardButtonStyle())
                 .focused($focusedSlot, equals: index)
+                .focusSuppressed(headerHasFocus && index != gridEntryTargetSlot)
         }
     }
 
@@ -892,8 +917,10 @@ struct FilteredGridView: View {
             )
             .accessibilityHint(Text("library.watchFilter.title"))
             .focused($focusedControl, equals: .watchFilter)
+            .focusSuppressed(gridHasFocus && lastControl != .watchFilter)
             GlassActionButton(title: "action.shuffle", systemImage: "shuffle", action: shuffle)
                 .focused($focusedControl, equals: .shuffle)
+                .focusSuppressed(gridHasFocus && lastControl != .shuffle)
             if sortScope != nil {
                 GlassActionButton(
                     title: "library.sort.action",
@@ -901,6 +928,7 @@ struct FilteredGridView: View {
                     action: { showSortSheet = true }
                 )
                 .focused($focusedControl, equals: .sort)
+                .focusSuppressed(gridHasFocus && lastControl != .sort)
             }
             // On every grid, streaming tiles included: their two phases are both
             // narrowed, unlike a sort, which could only order one of them.
@@ -913,36 +941,11 @@ struct FilteredGridView: View {
                 action: openFilterMenu
             )
             .focused($focusedControl, equals: .filter)
+            .focusSuppressed(gridHasFocus && lastControl != .filter)
         }
-        .modifier(HeaderFocusRouting(
-            focusedControl: $focusedControl,
-            lastControl: $lastControl,
-            gridHadFocus: $gridHadFocus,
-            enterGrid: enterGridFromHeader
-        ))
-    }
-
-    /// Down from the header lands on the first card, wherever the button sits. The engine moves
-    /// geometrically first; the pending target makes the grid's own focus handlers correct the
-    /// landing one turn later, the same path an alphabet jump uses.
-    private func enterGridFromHeader() {
-        #if os(tvOS)
-        if usesSparseGrid {
-            guard let slot = store.visibleIndices.first else { return }
-            pendingFocusSlot = slot
-            Task {
-                try? await Task.sleep(for: .milliseconds(500))
-                if pendingFocusSlot == slot { pendingFocusSlot = nil }
-            }
-        } else {
-            guard let key = items.first?.originKey else { return }
-            pendingFocusKey = key
-            Task {
-                try? await Task.sleep(for: .milliseconds(500))
-                if pendingFocusKey == key { pendingFocusKey = nil }
-            }
+        .onChange(of: focusedControl) { _, control in
+            if let control { lastControl = control }
         }
-        #endif
     }
 
     private func shuffle() {
@@ -1354,40 +1357,6 @@ struct FilteredGridView: View {
                 merged, filterKey: scope.key, identity: scope.identity
             )
         }
-    }
-}
-
-/// Hackmanit: the header's own focus rules on tvOS. Down goes to the first card (`enterGrid`); an
-/// arrival from the grid is sent on to the button used last, not the one nearest the card.
-private struct HeaderFocusRouting: ViewModifier {
-    var focusedControl: FocusState<FilteredGridView.HeaderControl?>.Binding
-    @Binding var lastControl: FilteredGridView.HeaderControl
-    @Binding var gridHadFocus: Bool
-    let enterGrid: () -> Void
-
-    func body(content: Content) -> some View {
-        #if os(tvOS)
-        content
-            .onMoveCommand { direction in
-                if direction == .down { enterGrid() }
-            }
-            .onChange(of: focusedControl.wrappedValue) { previous, control in
-                guard let control else { return }
-                if previous == nil, gridHadFocus {
-                    gridHadFocus = false
-                    if control != lastControl {
-                        let target = lastControl
-                        // Set inside the engine's own transition the assignment is dropped; one
-                        // turn of the main actor later it sticks.
-                        Task { focusedControl.wrappedValue = target }
-                    }
-                    return
-                }
-                lastControl = control
-            }
-        #else
-        content
-        #endif
     }
 }
 
