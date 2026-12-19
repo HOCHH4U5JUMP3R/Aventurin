@@ -8,6 +8,9 @@ import SwiftUI
 struct PosterBadgeOverlay: View {
     let item: MediaItem
     let fontSize: CGFloat
+    /// The watched check's diameter and inset, which the rating pill mirrors (`PosterBadgePills`).
+    var markSize: CGFloat? = nil
+    var markInset: CGFloat? = nil
 
     @Environment(\.dependencies) private var dependencies
 
@@ -16,7 +19,7 @@ struct PosterBadgeOverlay: View {
         let pills = appearance.showPosterBadges ? dependencies.posterBadgeStore.badges(for: item).pills : []
         let rating = appearance.showPosterRating ? item.userState?.rating : nil
         if !pills.isEmpty || rating != nil {
-            PosterBadgePills(pills: pills, fontSize: fontSize, rating: rating)
+            PosterBadgePills(pills: pills, fontSize: fontSize, rating: rating, markSize: markSize, markInset: markInset)
         }
     }
 }
