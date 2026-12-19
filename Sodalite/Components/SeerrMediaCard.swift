@@ -70,16 +70,26 @@ struct SeerrMediaCard: View {
         .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
     }
 
+    @Environment(\.mediaCardMarqueeTitle) private var marqueeTitle
+    @Environment(\.mediaCardCentersInfo) private var centersInfo
+
     private var itemInfo: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(media.displayTitle)
-                .font(.caption)
-                .lineLimit(1)
+        VStack(alignment: centersInfo ? .center : .leading, spacing: 2) {
+            if marqueeTitle {
+                MarqueeText(text: media.displayTitle, isActive: isFocused,
+                            alignment: centersInfo ? .center : .leading)
+                    .font(.caption)
+            } else {
+                Text(media.displayTitle)
+                    .font(.caption)
+                    .lineLimit(1)
+            }
 
             if let year = media.displayYear {
                 Text(year)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: centersInfo ? .infinity : nil, alignment: .center)
             }
         }
     }

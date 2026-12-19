@@ -33,6 +33,7 @@ struct SeerrHorizontalMediaRow: View {
                         } content: { isFocused in
                             SeerrMediaCard(media: media, isFocused: isFocused)
                         }
+                        .rowGated(id: media.stableKey)
                         .onAppear {
                             if index >= items.count - prefetchThreshold {
                                 onNeedsMore?()

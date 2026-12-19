@@ -163,10 +163,12 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
     /// The reserved band and the hint itself are tvOS only: a scrollable page is self-evident on a
     /// touch device (Sodalite#53).
     private var reservesScrollHint: Bool {
+        // Hackmanit: no bouncing arrow on the film page.
+        if scrollsOverBackdrop { return false }
         #if os(tvOS)
-        true
+        return true
         #else
-        false
+        return false
         #endif
     }
 
@@ -1054,7 +1056,8 @@ struct InfuseButtonStyle: ButtonStyle {
                 }
             }
             .contentShape(shape)
-            .scaleEffect(isFocused ? 1.06 : (configuration.isPressed ? 0.97 : 1))
+            // A light lift: at 1.06 the focused button crowded its neighbours.
+            .scaleEffect(isFocused ? 1.025 : (configuration.isPressed ? 0.98 : 1))
             .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: 12, y: 6)
             .animation(.easeOut(duration: 0.15), value: isFocused)
     }
@@ -1116,32 +1119,36 @@ struct InfuseHeaderText<Facts: View, Ratings: View, Synopsis: View>: View {
     @ViewBuilder let facts: () -> Facts
     @ViewBuilder let ratings: () -> Ratings
     @ViewBuilder let synopsis: () -> Synopsis
+    /// Hackmanit: the film page sets the block in SF Pro Rounded and gives its lines more air.
+    var design: Font.Design = .default
+    var spacing: CGFloat = 10
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: spacing) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title)
-                    .font(.system(size: InfuseMetrics.titleSize, weight: .bold))
+                    .font(.system(size: InfuseMetrics.titleSize, weight: .bold, design: design))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 if let subtitle, !subtitle.isEmpty {
                     Text(verbatim: subtitle)
-                        .font(.system(size: InfuseMetrics.subtitleSize, weight: .semibold))
+                        .font(.system(size: InfuseMetrics.subtitleSize, weight: .semibold, design: design))
                         .lineLimit(1)
                 }
             }
             facts()
-                .font(.system(size: InfuseMetrics.metaSize, weight: .medium))
+                .font(.system(size: InfuseMetrics.metaSize, weight: .medium, design: design))
                 .foregroundStyle(.secondary)
             if !genres.isEmpty {
                 Text(verbatim: genres.prefix(5).joined(separator: "  ·  "))
-                    .font(.system(size: InfuseMetrics.metaSize))
+                    .font(.system(size: InfuseMetrics.metaSize, design: design))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             ratings()
-                .font(.system(size: InfuseMetrics.metaSize, weight: .semibold))
+                .font(.system(size: InfuseMetrics.metaSize, weight: .semibold, design: design))
             synopsis()
+                .fontDesign(design)
         }
         .foregroundStyle(.white)
         .frame(maxWidth: DetailTextColumn.maxWidth, alignment: .leading)
@@ -1180,14 +1187,16 @@ struct InfuseScrim: View {
 struct InfuseFactBadge: View {
     let text: String
     var fill: Color? = nil
+    /// The box's whole height, the line height of the text beside it.
+    var height: CGFloat = InfuseMetrics.metaSize * 1.15
 
     var body: some View {
         Text(verbatim: text)
-            .fontWeight(.semibold)
+            .font(.system(size: height * 0.56, weight: .bold, design: .rounded))
             .lineLimit(1)
             .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 2)
+            .padding(.horizontal, height * 0.28)
+            .frame(height: height)
             .background {
                 if let fill {
                     RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill)

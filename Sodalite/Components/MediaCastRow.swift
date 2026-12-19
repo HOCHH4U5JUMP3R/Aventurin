@@ -117,8 +117,10 @@ struct MediaCastRow: View {
     private func bindingFocus(_ card: some View, to id: String) -> some View {
         if let focusedID {
             card.focused(focusedID, equals: id)
+                .rowGated(id: id)
         } else {
             card
+                .rowGated(id: id)
         }
     }
 }
