@@ -31,6 +31,14 @@ struct MediaCard: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     /// Two in a library grid, where a title has the column to itself; one in a row.
     @Environment(\.mediaCardTitleLines) private var titleLines
+    /// Next Up: the episode's number and title sit in the still, the show and season below it.
+    @Environment(\.mediaCardEpisodeTitleInImage) private var episodeTitleInImage
+    /// Latest rows: a title too long for the card runs past while the card has focus.
+    @Environment(\.mediaCardMarqueeTitle) private var marqueeTitle
+
+    private var showsEpisodeTitleInImage: Bool {
+        episodeTitleInImage && style == .landscape && item.kind == .episode
+    }
 
     /// Enlarge factor from Appearance settings (1.0 normal), applied to every style so rows stay proportional.
     private var scale: CGFloat { dependencies.appearancePreferences.cardScale }
@@ -122,6 +130,11 @@ struct MediaCard: View {
         // up on one row and not the rest.
         .contentShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
         .overlay(alignment: .bottom) {
+            if showsEpisodeTitleInImage {
+                imageCaption
+            }
+        }
+        .overlay(alignment: .bottom) {
             progressOverlay
         }
     }
@@ -150,7 +163,77 @@ struct MediaCard: View {
         .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
     }
 
+    /// "2 · Mailman" on a shade along the still's bottom edge, as on the series page's episode
+    /// shelf. Runs past while the card has focus when it is longer than the card.
+    private var imageCaption: some View {
+        ZStack(alignment: .bottomLeading) {
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+            MarqueeText(text: imageCaptionText, isActive: isFocused)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                .padding(.horizontal, 12)
+                .padding(.bottom, resumeFraction == nil ? 12 : 26)
+        }
+        .frame(width: cardWidth, height: cardHeight)
+        .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+        .allowsHitTesting(false)
+    }
+
+    private var imageCaptionText: String {
+        let policy = dependencies.spoilerPolicy(userID: appState.activeUser?.id)
+        let title = policy.visibleTitle(of: item)
+        guard let number = item.indexNumber else { return title ?? policy.displayName(of: item) }
+        guard let title, !title.isEmpty else { return String(number) }
+        return "\(number) · \(title)"
+    }
+
+    /// "Staffel 1", written out, on its own line under the show's name.
+    private var seasonLine: String {
+        var parts: [String] = []
+        if let season = item.parentIndexNumber {
+            parts.append(String(
+                format: String(localized: "catalog.allRequests.edit.season.format", defaultValue: "Season %d"),
+                season
+            ))
+        }
+        if let serverLabel { parts.append(serverLabel) }
+        return parts.isEmpty ? " " : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
     private var itemInfo: some View {
+        if showsEpisodeTitleInImage {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: item.seriesName ?? " ")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text(verbatim: seasonLine)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        } else if marqueeTitle {
+            ZStack(alignment: .topLeading) {
+                Self.infoLines(title: " ", subtitle: " ", titleLines: titleLines, reservesSpace: true)
+                    .hidden()
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    MarqueeText(text: displayTitle, isActive: isFocused)
+                        .font(.caption)
+                    Text(verbatim: displaySubtitle ?? " ")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        } else {
+            standardItemInfo
+        }
+    }
+
+    private var standardItemInfo: some View {
         // Always render the subtitle slot (even empty) so cards keep equal height; otherwise subtitle-less items stagger title y-positions across the row.
         // The reserve keeps every card in a grid row the same height, which the alphabet rail's jump
         // relies on (one cellHeight, Sodalite#86). It sits behind the text instead of inside the
@@ -252,4 +335,65 @@ extension EnvironmentValues {
     /// How many lines a card's title may take. A grid reserves both lines on every card, below the
     /// subtitle, so a row of cards keeps one height whether a title wraps or not.
     @Entry var mediaCardTitleLines: Int = 1
+}
+
+extension EnvironmentValues {
+    /// Next Up's layout: the episode title in the still, show and season under it.
+    @Entry var mediaCardEpisodeTitleInImage: Bool = false
+    /// The Latest rows: a long title scrolls while its card has focus.
+    @Entry var mediaCardMarqueeTitle: Bool = false
+}
+
+/// One line of text that, while `isActive` and only when it does not fit, runs left to show its
+/// end, pauses, and comes back. At rest it truncates like any other line.
+struct MarqueeText: View {
+    let text: String
+    let isActive: Bool
+
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var offset: CGFloat = 0
+
+    private var scrolls: Bool { isActive && textWidth > containerWidth + 1 }
+
+    var body: some View {
+        Text(verbatim: text)
+            .lineLimit(1)
+            .opacity(scrolls ? 0 : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(alignment: .leading) {
+                Text(verbatim: text)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.width
+                    } action: { width in
+                        textWidth = width
+                    }
+                    .offset(x: offset)
+                    .opacity(scrolls ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                containerWidth = width
+            }
+            .clipped()
+            .task(id: scrolls) {
+                offset = 0
+                guard scrolls else { return }
+                let distance = textWidth - containerWidth
+                let duration = max(Double(distance) / 45, 1.5)
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1.2))
+                    if Task.isCancelled { break }
+                    withAnimation(.linear(duration: duration)) { offset = -distance }
+                    try? await Task.sleep(for: .seconds(duration + 1.2))
+                    if Task.isCancelled { break }
+                    withAnimation(.easeOut(duration: 0.3)) { offset = 0 }
+                    try? await Task.sleep(for: .seconds(0.3))
+                }
+            }
+    }
 }

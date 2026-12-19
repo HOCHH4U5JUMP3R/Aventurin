@@ -549,6 +549,10 @@ struct HomeView: View {
                             ? dependencies.appearancePreferences.continueWatchingImage
                             : .still
                         let rowStyle = ArtworkShape.style(for: row.items, default: row.type.cardStyle)
+                        // Hackmanit: Next Up carries the episode title in the still; the Latest rows
+                        // scroll a title too long for its card while it has focus.
+                        let episodeTitleInImage = row.type == .nextUp
+                        let marqueeTitles = row.type == .latestMovies || row.type == .latestShows
                         HorizontalMediaRow(
                             title: row.type.localizedTitle,
                             verbatimTitle: vm.customTitle(forRow: row.id)
@@ -603,6 +607,8 @@ struct HomeView: View {
                         .environment(\.removeSeriesHistory, row.type == .continueWatching || row.type == .nextUp
                             ? DropSeriesAction { historyRemovalItem = $0 }
                             : nil)
+                        .environment(\.mediaCardEpisodeTitleInImage, episodeTitleInImage)
+                        .environment(\.mediaCardMarqueeTitle, marqueeTitles)
                         .focused($focusedRowIndex, equals: idx)
 
                     case .tags(let tagRow):
