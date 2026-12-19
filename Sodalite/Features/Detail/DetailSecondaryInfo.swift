@@ -37,13 +37,18 @@ func jellyfinCastMembers(
     from people: [Person],
     imageService: ArtworkService,
     imageWidth: Int,
-    serverID: String? = nil
+    serverID: String? = nil,
+    showsCharacters: Bool = false
 ) -> [CastMember] {
     people.prefix(15).map { person in
-        CastMember(
+        // Hackmanit: an anime can lead with the character, the voice actor under it. The portrait
+        // stays the actor's: Jellyfin keeps no character images.
+        let character = person.role.flatMap { $0.isEmpty ? nil : $0 }
+        let swaps = showsCharacters && character != nil
+        return CastMember(
             id: person.id,
-            name: person.name,
-            role: person.role,
+            name: swaps ? (character ?? person.name) : person.name,
+            role: swaps ? person.name : person.role,
             imageURL: imageService.personImageURL(
                 personID: person.id,
                 tag: person.artwork?.tag,
@@ -53,6 +58,13 @@ func jellyfinCastMembers(
             personID: nil,
             jellyfinPersonID: person.id
         )
+    }
+}
+
+extension MediaItem {
+    /// Hackmanit: tagged Anime by the server's metadata, which is what the anime cast setting reads.
+    var isAnime: Bool {
+        (genres ?? []).contains { $0.localizedCaseInsensitiveContains("anime") }
     }
 }
 
