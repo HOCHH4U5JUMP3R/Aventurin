@@ -103,6 +103,9 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
     /// not drawn (the title is text in the block), and a left and bottom gradient replaces the band
     /// scrim, so the artwork stays bright on the right half.
     var infuseStyle: Bool = false
+    /// Hackmanit, the film page: everything scrolls over the backdrop, which stays in sight under a
+    /// fixed shade, instead of the content dissolving into the artwork's colour below the fold.
+    var scrollsOverBackdrop: Bool = false
     @ViewBuilder let hero: () -> Hero
     @ViewBuilder let primary: () -> Primary
     @ViewBuilder let content: () -> Content
@@ -205,6 +208,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         heroTallImageURL: URL? = nil,
         portraitHero: Bool = false,
         infuseStyle: Bool = false,
+        scrollsOverBackdrop: Bool = false,
         @ViewBuilder hero: @escaping () -> Hero = { EmptyView() },
         @ViewBuilder primary: @escaping () -> Primary,
         @ViewBuilder content: @escaping () -> Content
@@ -214,6 +218,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         self.heroTallImageURL = heroTallImageURL
         self.portraitHero = portraitHero
         self.infuseStyle = infuseStyle
+        self.scrollsOverBackdrop = scrollsOverBackdrop
         self.hero = hero
         self.primary = primary
         self.content = content
@@ -317,17 +322,25 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                                 // own. Reading the overscroll from scroll geometry and sizing a fixed
                                 // band instead does not work, the state update never reaches the
                                 // overlay while the drag is in flight (measured, height stayed 0).
-                                artworkPalette.far
+                                (scrollsOverBackdrop ? Color.clear : artworkPalette.far)
                                     .frame(height: 600)
                                     .offset(y: 600)
                                     .allowsHitTesting(false)
                             }
                     }
                 }
-                .background(alignment: .top) { TuckGround(palette: artworkPalette) }
+                .background(alignment: .top) {
+                    if !scrollsOverBackdrop { TuckGround(palette: artworkPalette) }
+                }
             }
         }
-        .background { ScrollDimLayer(scroll: scroll) }
+        .background {
+            ZStack {
+                // Fixed, so the shade under the text holds while the page scrolls over the artwork.
+                if scrollsOverBackdrop { InfuseScrim() }
+                ScrollDimLayer(scroll: scroll)
+            }
+        }
         .onScrollGeometryChange(for: Double.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, offset in
@@ -387,8 +400,9 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                 .padding(.top, InfuseMetrics.topInset)
                 .padding(.leading, safeLeading)
                 .padding(.trailing, safeTrailing)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Spacer(minLength: 0)
+                // The whole first page, so a primary with a Spacer of its own (the film page, which
+                // seats its cast row at the bottom of the first screen) can spread out over it.
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(.bottom, ScrollHintPolicy.primaryBottomInset(reservesHint: reservesScrollHint))
         .frame(minHeight: containerHeight > 0 ? containerHeight : nil, alignment: .top)
@@ -398,7 +412,9 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                     .padding(.bottom, 10)
             }
         }
-        .background { InfuseScrim() }
+        .background {
+            if !scrollsOverBackdrop { InfuseScrim() }
+        }
     }
 
     // MARK: - iPhone portrait
@@ -1155,5 +1171,76 @@ struct InfuseScrim: View {
             )
         }
         .allowsHitTesting(false)
+    }
+}
+
+
+/// Hackmanit: a box on the film page's facts line in the line's own type size, so the age rating
+/// and the format boxes stand as tall as the words beside them. `fill` colours the box solid.
+struct InfuseFactBadge: View {
+    let text: String
+    var fill: Color? = nil
+
+    var body: some View {
+        Text(verbatim: text)
+            .fontWeight(.semibold)
+            .lineLimit(1)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 2)
+            .background {
+                if let fill {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill)
+                }
+            }
+            .overlay {
+                if fill == nil {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 2)
+                }
+            }
+    }
+}
+
+/// The age rating's colour: under 16 dark green, 16 light blue, 18 red. Numbers are read from the
+/// label ("FSK-16", "DE-12", "16"); the US labels without one are placed by what they mean.
+enum AgeRatingTone {
+    static let young = Color(red: 0.05, green: 0.45, blue: 0.2)
+    static let sixteen = Color(red: 0.2, green: 0.62, blue: 0.95)
+    static let adult = Color(red: 0.85, green: 0.12, blue: 0.12)
+
+    static func color(for rating: String) -> Color {
+        if let age = minimumAge(rating) {
+            return age >= 18 ? adult : (age >= 16 ? sixteen : young)
+        }
+        switch rating.uppercased().trimmingCharacters(in: .whitespaces) {
+        case "R", "TV-MA", "X", "XXX", "NC17": return adult
+        default: return young
+        }
+    }
+
+    /// The first number in the label, if it has one.
+    static func minimumAge(_ rating: String) -> Int? {
+        let digits = rating.drop(while: { !$0.isNumber }).prefix(while: { $0.isNumber })
+        return Int(digits)
+    }
+}
+
+/// The film page's synopsis as a focus stop: a soft plate under focus and nothing at rest.
+struct SynopsisButtonStyle: ButtonStyle {
+    @Environment(\.isFocused) private var isFocused
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.white.opacity(isFocused ? 0.16 : 0))
+            }
+            .padding(.horizontal, -16)
+            .padding(.vertical, -10)
+            .scaleEffect(isFocused ? 1.02 : (configuration.isPressed ? 0.99 : 1))
+            .animation(.easeOut(duration: 0.15), value: isFocused)
     }
 }

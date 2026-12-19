@@ -30,6 +30,9 @@ struct ItemMetadataRow: View {
     /// Only the scores, for the Infuse header's own ratings line; year, runtime and age rating sit
     /// on the facts line above it there.
     var ratingsOnly: Bool = false
+    /// Hackmanit, the film page: every score behind a mark of this height (TMDB and IMDb as their
+    /// marks, the viewer's own as the white star the posters carry). nil keeps the text labels.
+    var iconHeight: CGFloat? = nil
 
     @Environment(\.dependencies) private var dependencies
 
@@ -48,16 +51,27 @@ struct ItemMetadataRow: View {
         return !bordered[index] && !bordered[index - 1]
     }
 
+    @ViewBuilder
     var body: some View {
+        if iconHeight != nil {
+            // The film page's line takes the header's own type size, so the marks and the numbers
+            // beside them are one height.
+            row(spacing: 28)
+        } else {
+            row(spacing: 12)
+                .font(.subheadline)
+        }
+    }
+
+    private func row(spacing: CGFloat) -> some View {
         let all = segments
         let bordered = all.map(\.isBordered)
-        HStack(spacing: 12) {
+        return HStack(spacing: spacing) {
             ForEach(Array(all.enumerated()), id: \.offset) { index, segment in
                 if Self.needsSeparator(before: index, bordered: bordered) { separator }
                 segment.view
             }
         }
-        .font(.subheadline)
         .foregroundStyle(.primary)
     }
 
@@ -90,6 +104,13 @@ struct ItemMetadataRow: View {
             external: externalRatings,
             awaitingExternal: awaitingExternalRatings
         )
+        if let iconHeight {
+            out.append(contentsOf: iconSegments(ratings, height: iconHeight))
+            guard !ratingsOnly else { return out }
+            out.append(contentsOf: extras.map { Segment(view: $0) })
+            out.append(contentsOf: badges.map { Segment(view: $0, isBordered: true) })
+            return out
+        }
         if dependencies.appearancePreferences.showCommunityRating {
             if let tmdb = ratings.tmdb {
                 out.append(Segment(view: AnyView(NamedScoreLabel(source: "TMDB", score: tmdb))))
@@ -114,6 +135,49 @@ struct ItemMetadataRow: View {
         out.append(contentsOf: extras.map { Segment(view: $0) })
         out.append(contentsOf: badges.map { Segment(view: $0, isBordered: true) })
 
+        return out
+    }
+
+    /// The scores as marks of one height. Bordered, so the row sets them apart by spacing alone.
+    private func iconSegments(_ ratings: RatingDisplay, height: CGFloat) -> [Segment] {
+        var out: [Segment] = []
+        let format = { (score: Double) in String(format: "%.1f", score) }
+        if dependencies.appearancePreferences.showCommunityRating {
+            if let tmdb = ratings.tmdb {
+                out.append(Segment(view: AnyView(IconScoreLabel(score: format(tmdb)) {
+                    RatingSourceMark(source: .tmdb, height: height)
+                }), isBordered: true))
+            }
+            if let imdb = ratings.imdb {
+                out.append(Segment(view: AnyView(IconScoreLabel(score: format(imdb)) {
+                    RatingSourceMark(source: .imdb, height: height)
+                }), isBordered: true))
+            }
+            if let star = ratings.community {
+                out.append(Segment(view: AnyView(IconScoreLabel(score: format(star)) {
+                    Image(systemName: "star.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: height, height: height)
+                        .foregroundStyle(.yellow)
+                }), isBordered: true))
+            }
+        }
+        if let critic = ratings.rottenTomatoes,
+           dependencies.appearancePreferences.showCriticRating {
+            out.append(Segment(view: AnyView(RottenTomatoesLabel(score: critic, iconHeight: height)), isBordered: true))
+        }
+        if let userRating {
+            out.append(Segment(view: AnyView(IconScoreLabel(score: PosterBadgePills.ratingText(userRating)) {
+                Image(systemName: "star.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: height, height: height)
+                    .foregroundStyle(.white)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(RatingPickerSheet.label(userRating)))), isBordered: true))
+        }
         return out
     }
 
