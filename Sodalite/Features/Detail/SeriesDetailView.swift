@@ -78,6 +78,10 @@ struct SeriesDetailView: View {
     /// Play speak about it, so moving along the row changes the text at once. Cleared when the
     /// player closes, so the page goes back to the next unwatched episode.
     @State private var hoveredEpisodeID: String?
+    /// The shelves under the fold remember their card the way the film page's do (`RowFocusGate`).
+    @State private var focusRow: PageRow?
+    @State private var rowMemory: [PageRow: String] = [:]
+    enum PageRow: Hashable { case cast, extras, similar, catalog }
     @State private var isPresentingDeleteSheet: Bool = false
     @State private var metadataEditorTarget: MetadataEditorTarget?
     @State private var isPresentingMoreDetails = false
@@ -823,6 +827,10 @@ struct SeriesDetailView: View {
         }
         // Row headings in the header's rounded face.
         .environment(\.rowTitleDesign, isPhonePortrait ? nil : .rounded)
+        // Focus back on the first page closes the lower shelves' gates again.
+        .onChange(of: shelvesHaveFocus || focusedAction != nil) { _, onFirstPage in
+            if onFirstPage { focusRow = nil }
+        }
         .modifier(PageScrollProxyCapture(proxy: $pageScrollProxy))
         .transition(.opacity)
     }
@@ -915,6 +923,7 @@ struct SeriesDetailView: View {
                         .onChange(of: focusedCastID) { _, newID in
                             aimFirstCastEntry(at: newID, in: cast)
                         }
+                        .environment(\.rowFocusGate, rowGate(.cast, ids: cast.mergingDuplicatePeople().map(\.id)))
                     }
 
                     // Sodalite#179 and #195. The show's trailers and extras, not an episode's, so
@@ -934,6 +943,7 @@ struct SeriesDetailView: View {
                             focusedID: $focusedExtraID
                         )
                         .libraryGridCardText()
+                        .environment(\.rowFocusGate, rowGate(.extras, ids: extraCardIDs(vm: vm)))
                         .onFocusMoveUp(active: !seasonBlockIsFirst && !hasCast) { playButtonFocused = true }
                     }
 
@@ -946,6 +956,7 @@ struct SeriesDetailView: View {
                             cardStyle: .poster
                         )
                         .libraryGridCardText()
+                        .environment(\.rowFocusGate, rowGate(.similar, ids: vm.similarItems.map(\.originKey)))
                         .onFocusMoveUp(active: !seasonBlockIsFirst && !hasCast && !showsExtras) { playButtonFocused = true }
                     }
 
@@ -958,6 +969,7 @@ struct SeriesDetailView: View {
                             onItemSelected: { navigateToSeerrRequest = $0 }
                         )
                         .libraryGridCardText()
+                        .environment(\.rowFocusGate, rowGate(.catalog, ids: vm.catalogSimilar.map(\.stableKey)))
                         .onFocusMoveUp(active: !seasonBlockIsFirst && !hasCast && !showsExtras && vm.similarItems.isEmpty) {
                             playButtonFocused = true
                         }
@@ -979,6 +991,25 @@ struct SeriesDetailView: View {
     }
 
     // MARK: - Infuse layout (Hackmanit)
+
+    /// A lower shelf's gate on the TV; nil on the upright iPhone, which keeps stock navigation.
+    private func rowGate(_ row: PageRow, ids: [String]) -> RowFocusGate? {
+        guard !isPhonePortrait, let first = ids.first else { return nil }
+        // A remembered card the row no longer holds would leave it with no way in.
+        let remembered = rowMemory[row].flatMap { ids.contains($0) ? $0 : nil }
+        return RowFocusGate(
+            isClosed: focusRow != row,
+            entryID: remembered ?? first,
+            remember: { id in
+                rowMemory[row] = id
+                if focusRow != row { focusRow = row }
+            }
+        )
+    }
+
+    private func extraCardIDs(vm: DetailViewModel) -> [String] {
+        vm.localTrailers.map(\.originKey) + vm.remoteTrailers.map(\.id) + vm.specialFeatures.map(\.originKey)
+    }
 
     /// The first page as Infuse draws it: title column, the button grid, the season shelf and the
     /// episode shelf, all on one screen over the backdrop.
@@ -1302,7 +1333,8 @@ struct SeriesDetailView: View {
             youTubeTrailers: vm.remoteTrailers,
             extras: vm.specialFeatures
         ) {
-            focusedExtraID = first
+            let ids = extraCardIDs(vm: vm)
+            focusedExtraID = rowMemory[.extras].flatMap { ids.contains($0) ? $0 : nil } ?? first
         } else {
             playTrailer(vm: vm)
         }
@@ -2319,7 +2351,8 @@ struct SeriesDetailView: View {
         EpisodeLandscapeCard(
             episode: episode,
             imageURL: dependencies.artworkService.episodeThumbnailURL(for: episode),
-            isPlayTarget: playTargetID == episode.id,
+            // The Infuse layout marks no card: focus is the only ring there.
+            isPlayTarget: isPhonePortrait && playTargetID == episode.id,
             isFocused: focusedEpisodeID == episode.id,
             isPlayed: vm.isPlayed(episode),
             isFavorite: vm.isFavorite(episode),
@@ -2629,6 +2662,9 @@ struct SeriesDetailView: View {
                         .padding(.vertical, 16)
                     }
                     .scrollPosition($episodeRowPosition)
+                    // Its own section, so Up from the cast always enters the row (on the one card
+                    // left open) instead of passing over it to the season shelf.
+                    .focusSectionCompat()
                     .onChange(of: vm.selectedSeasonID) { _, _ in
                         // Back to the row's own start, NOT scrollTo(first, anchor: .leading): that parks the
                         // first card's leading edge on the viewport edge, which eats the row inset and leaves
@@ -2669,9 +2705,15 @@ struct SeriesDetailView: View {
                             // the row stopped short of the focused card, so it jumps there instead.
                             pendingEpisodeFocusIsReturn = false
                             episodeProxy.scrollTo(target, anchor: .center)
-                        } else {
+                        } else if isPhonePortrait {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 episodeProxy.scrollTo(target, anchor: .center)
+                            }
+                        } else {
+                            // The card is where the viewer left it; only scroll as far as it takes
+                            // to show it, never re-centre the row.
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                episodeProxy.scrollTo(target)
                             }
                         }
                         deferOnMain {
