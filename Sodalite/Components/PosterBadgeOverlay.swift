@@ -17,12 +17,16 @@ struct PosterBadgeOverlay: View {
     var body: some View {
         let appearance = dependencies.appearancePreferences
         let pills = appearance.showPosterBadges ? dependencies.posterBadgeStore.badges(for: item).pills : []
-        var rating = appearance.showPosterRating ? item.userState?.rating : nil
-        // A show's and a season's score is derived from their children, and shows whole, also when
-        // the server still holds an older fractional mirror.
-        if item.kind == .series || item.kind == .season { rating = rating.map { $0.rounded() } }
+        let rating = appearance.showPosterRating ? displayedRating : nil
         if !pills.isEmpty || rating != nil {
             PosterBadgePills(pills: pills, fontSize: fontSize, rating: rating, markSize: markSize, markInset: markInset)
         }
+    }
+
+    /// A show's and a season's score is derived from their children and shows whole, also when the
+    /// server still holds an older fractional mirror.
+    private var displayedRating: Double? {
+        guard let rating = item.userState?.rating else { return nil }
+        return item.kind == .series || item.kind == .season ? rating.rounded() : rating
     }
 }
