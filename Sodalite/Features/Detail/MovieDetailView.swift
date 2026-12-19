@@ -57,6 +57,12 @@ struct MovieDetailView: View {
     @FocusState private var focusedExtraID: String?
     /// The whole synopsis, open over the page after a press on the teaser.
     @State private var synopsisOverlayText: String?
+    /// Hackmanit: fixed focus routes on the TV. The row focus is in (nil: the buttons or above), and
+    /// per row the card focus last left it from. Up from any row lands on Play, and a move into a
+    /// row lands on its remembered card, else its first (see `RowFocusGate`).
+    @State private var focusRow: PageRow?
+    @State private var rowMemory: [PageRow: String] = [:]
+    enum PageRow: Hashable { case cast, extras, similar, catalog }
     /// One-shot, so only the row's FIRST entry is aimed; after that it remembers where the viewer
     /// left it, the way every other row on tvOS does.
     @State private var castEntryAimed = false
@@ -552,7 +558,9 @@ struct MovieDetailView: View {
 
                 if vm.hasTrailersOrExtras {
                     extrasRow(vm: vm)
-                        .onFocusMoveUp(active: !hasCast) { playButtonFocused = true }
+                        .onFocusMoveUp(active: isPhonePortrait && !hasCast) { playButtonFocused = true }
+                        .environment(\.rowFocusGate, rowGate(.extras, ids: extraCardIDs(vm: vm)))
+                        .libraryGridCardText()
                 }
 
                 if !vm.similarItems.isEmpty {
@@ -563,7 +571,9 @@ struct MovieDetailView: View {
                         onItemSelected: { navigateToItem = $0 },
                         cardStyle: .poster
                     )
-                    .onFocusMoveUp(active: !hasCast && !vm.hasTrailersOrExtras) { playButtonFocused = true }
+                    .onFocusMoveUp(active: isPhonePortrait && !hasCast && !vm.hasTrailersOrExtras) { playButtonFocused = true }
+                    .environment(\.rowFocusGate, rowGate(.similar, ids: vm.similarItems.map(\.originKey)))
+                    .libraryGridCardText()
                 }
 
                 // Same split the search screen teaches: what the server has on top, what it would have
@@ -574,9 +584,11 @@ struct MovieDetailView: View {
                         items: vm.catalogSimilar,
                         onItemSelected: { navigateToSeerrRequest = $0 }
                     )
-                    .onFocusMoveUp(active: !hasCast && !vm.hasTrailersOrExtras && vm.similarItems.isEmpty) {
+                    .onFocusMoveUp(active: isPhonePortrait && !hasCast && !vm.hasTrailersOrExtras && vm.similarItems.isEmpty) {
                         playButtonFocused = true
                     }
+                    .environment(\.rowFocusGate, rowGate(.catalog, ids: vm.catalogSimilar.map(\.stableKey)))
+                    .libraryGridCardText()
                 }
 
                 // Sodalite#146, after Infuse: one non-focusable line closing the page with what the
@@ -669,7 +681,7 @@ struct MovieDetailView: View {
     /// and the cast along the bottom of the same screen, so the page is not half empty.
     private func infusePrimary(vm: DetailViewModel) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 30) {
+            VStack(alignment: .leading, spacing: 36) {
                 InfuseHeaderText(
                     title: vm.item.kind == .episode ? (vm.item.seriesName ?? vm.item.name) : vm.item.name,
                     subtitle: infuseSubtitle(vm: vm),
@@ -685,7 +697,9 @@ struct MovieDetailView: View {
                             iconHeight: InfuseMetrics.metaSize * 1.15
                         )
                     },
-                    synopsis: { infuseSynopsis(vm: vm) }
+                    synopsis: { infuseSynopsis(vm: vm) },
+                    design: .rounded,
+                    spacing: 20
                 )
                 infuseButtons(vm: vm)
             }
@@ -715,11 +729,41 @@ struct MovieDetailView: View {
                 focusedID: $focusedCastID,
                 onSelect: { handlePersonTap($0) }
             )
-            .onFocusMoveUp(active: true) { playButtonFocused = true }
+            .onFocusMoveUp(active: isPhonePortrait) { playButtonFocused = true }
             .onChange(of: focusedCastID) { _, newID in
                 aimFirstCastEntry(at: newID, in: cast)
             }
+            .environment(\.rowFocusGate, rowGate(.cast, ids: cast.mergingDuplicatePeople().map(\.id)))
         }
+    }
+
+    /// A row's gate on the TV; nil on the upright iPhone, which keeps stock navigation.
+    private func rowGate(_ row: PageRow, ids: [String]) -> RowFocusGate? {
+        guard !isPhonePortrait, let first = ids.first else { return nil }
+        // A remembered card the row no longer holds would leave it with no way in.
+        let remembered = rowMemory[row].flatMap { ids.contains($0) ? $0 : nil }
+        return RowFocusGate(
+            isClosed: focusRow != row,
+            entryID: remembered ?? first,
+            remember: { id in
+                rowMemory[row] = id
+                if focusRow != row { focusRow = row }
+            }
+        )
+    }
+
+    private func extraCardIDs(vm: DetailViewModel) -> [String] {
+        vm.localTrailers.map(\.originKey) + vm.remoteTrailers.map(\.id) + vm.specialFeatures.map(\.originKey)
+    }
+
+    /// "1 Std. 40 Min." in German, the system's own abbreviation elsewhere.
+    private func runtimeText(_ length: Duration) -> String {
+        guard Locale.current.language.languageCode == .german else { return length.durationDisplay }
+        let minutes = Int(length.components.seconds / 60)
+        let hours = minutes / 60
+        let rest = minutes % 60
+        if hours == 0 { return "\(rest) Min." }
+        return rest == 0 ? "\(hours) Std." : "\(hours) Std. \(rest) Min."
     }
 
     /// The teaser is a focus stop on the TV: a press opens the whole text over the page. While
@@ -739,6 +783,7 @@ struct MovieDetailView: View {
             )
         }
         .buttonStyle(SynopsisButtonStyle())
+        .focusSuppressed(focusRow != nil)
         .fullScreenCoverCompat(isPresented: Binding(
             get: { synopsisOverlayText != nil },
             set: { if !$0 { synopsisOverlayText = nil } }
@@ -764,7 +809,7 @@ struct MovieDetailView: View {
     /// Year, runtime, age rating and the file's format boxes.
     private func infuseFacts(vm: DetailViewModel) -> some View {
         var runtime: String? = nil
-        if let length = vm.item.runtime, length > .zero { runtime = length.durationDisplay }
+        if let length = vm.item.runtime, length > .zero { runtime = runtimeText(length) }
         let runtimeLabel = runtime
         let year = vm.item.productionYear.map { String($0) }
         let pills = formatBadgePills(vm: vm)
@@ -773,7 +818,7 @@ struct MovieDetailView: View {
                 Text(verbatim: year)
             }
             if let runtimeLabel {
-                Text(verbatim: runtimeLabel).textCase(.uppercase)
+                Text(verbatim: runtimeLabel)
             }
             // Boxes in the line's own size; the age rating coloured by its band.
             HStack(spacing: 10) {
@@ -799,6 +844,7 @@ struct MovieDetailView: View {
                     action: { Task { await vm.togglePlayed() } }
                 )
                 .focused($focusedAction, equals: .watched)
+                .focusSuppressed(focusRow != nil)
                 if dependencies.capabilities(for: vm.item).userRating {
                     InfuseActionButton(
                         systemImage: vm.rating == nil ? "star" : "star.fill",
@@ -806,6 +852,7 @@ struct MovieDetailView: View {
                         action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
                     )
                     .focused($focusedAction, equals: .rating)
+                    .focusSuppressed(focusRow != nil)
                 }
                 if vm.item.kind != .episode, FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
                     InfuseActionButton(
@@ -814,11 +861,13 @@ struct MovieDetailView: View {
                         action: { Task { await vm.toggleFavorite() } }
                     )
                     .focused($focusedAction, equals: .favorite)
+                    .focusSuppressed(focusRow != nil)
                 }
                 InfuseActionButton(systemImage: "ellipsis", accessibilityTitle: "detail.more") {
                     morePanel.open(infuseMoreActions(vm: vm))
                 }
                 .focused($focusedAction, equals: .more)
+                .focusSuppressed(focusRow != nil)
                 #if os(iOS)
                 DownloadActionButton(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item), target: $downloadTarget)
                 #endif
@@ -837,6 +886,12 @@ struct MovieDetailView: View {
             }
         }
         .frame(maxWidth: InfuseMetrics.gridWidth)
+        // One section, so Up out of any row enters it and lands on Play, the only button left in
+        // the focus engine while focus is below.
+        .focusSectionCompat()
+        .onChange(of: focusedAction) { _, action in
+            if action != nil { focusRow = nil }
+        }
     }
 
     @ViewBuilder
@@ -844,11 +899,13 @@ struct MovieDetailView: View {
         if vm.hasTrailer {
             InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { jumpToTrailers(vm: vm) }
                 .focused($focusedAction, equals: .trailer)
+                .focusSuppressed(focusRow != nil)
         } else if hasProgress(vm: vm) {
             InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
                 requestPlay(fromBeginning: true)
             }
             .focused($focusedAction, equals: .replay)
+            .focusSuppressed(focusRow != nil)
         } else {
             Color.clear
                 .frame(maxWidth: .infinity)
@@ -865,7 +922,9 @@ struct MovieDetailView: View {
             youTubeTrailers: vm.remoteTrailers,
             extras: vm.specialFeatures
         ) {
-            focusedExtraID = first
+            // The row's entry card is the one left in the focus engine, so focus can land on it.
+            let ids = extraCardIDs(vm: vm)
+            focusedExtraID = rowMemory[.extras].flatMap { ids.contains($0) ? $0 : nil } ?? first
         } else {
             playTrailer(vm: vm)
         }

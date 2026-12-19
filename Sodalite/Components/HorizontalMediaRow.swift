@@ -63,6 +63,7 @@ struct HorizontalMediaRow: View {
                                 serverLabel: itemLabel?(item)
                             )
                         }
+                        .rowGated(id: item.originKey)
                         .mediaContextMenu(for: item) { onItemSelected?($0) }
                     }
                     if let onShowAll {

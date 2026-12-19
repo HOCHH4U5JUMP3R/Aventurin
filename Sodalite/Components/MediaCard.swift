@@ -420,3 +420,36 @@ struct MarqueeText: View {
             }
     }
 }
+
+/// Hackmanit: a row's focus entry, set by the page. While focus is outside the row only its entry
+/// card (the one focus last left it from, else the first) is in the focus engine, so a move into
+/// the row lands there instead of on the card nearest geometrically.
+struct RowFocusGate {
+    var isClosed: Bool
+    var entryID: String?
+    var remember: (String) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var rowFocusGate: RowFocusGate? = nil
+}
+
+/// One card under a row's `RowFocusGate`. Without a gate in the environment it changes nothing.
+struct RowGatedCard: ViewModifier {
+    let id: String
+    @Environment(\.rowFocusGate) private var gate
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .focusSuppressed(gate.map { $0.isClosed && $0.entryID != id } ?? false)
+            .onChange(of: isFocused) { _, focused in
+                if focused { gate?.remember(id) }
+            }
+    }
+}
+
+extension View {
+    func rowGated(id: String) -> some View { modifier(RowGatedCard(id: id)) }
+}
