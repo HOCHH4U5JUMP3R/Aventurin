@@ -111,14 +111,17 @@ struct ItemMetadataRow: View {
             out.append(contentsOf: badges.map { Segment(view: $0, isBordered: true) })
             return out
         }
-        if dependencies.appearancePreferences.showCommunityRating {
-            if let tmdb = ratings.tmdb {
+        // Hackmanit: one switch per source. TMDB's covers the server's star, which comes from
+        // TMDB or TVDB depending on the server's metadata provider.
+        let prefs = dependencies.appearancePreferences
+        do {
+            if prefs.showTMDBRating, let tmdb = ratings.tmdb {
                 out.append(Segment(view: AnyView(NamedScoreLabel(source: "TMDB", score: tmdb))))
             }
-            if let imdb = ratings.imdb {
+            if prefs.showIMDbRating, let imdb = ratings.imdb {
                 out.append(Segment(view: AnyView(NamedScoreLabel(source: "IMDb", score: imdb))))
             }
-            if let star = ratings.community {
+            if prefs.showTMDBRating, let star = ratings.community {
                 out.append(Segment(view: AnyView(StarScoreLabel(score: star))))
             }
         }
@@ -142,18 +145,21 @@ struct ItemMetadataRow: View {
     private func iconSegments(_ ratings: RatingDisplay, height: CGFloat) -> [Segment] {
         var out: [Segment] = []
         let format = { (score: Double) in String(format: "%.1f", score) }
-        if dependencies.appearancePreferences.showCommunityRating {
-            if let tmdb = ratings.tmdb {
+        // Hackmanit: one switch per source. TMDB's covers the server's star, which comes from
+        // TMDB or TVDB depending on the server's metadata provider.
+        let prefs = dependencies.appearancePreferences
+        do {
+            if prefs.showTMDBRating, let tmdb = ratings.tmdb {
                 out.append(Segment(view: AnyView(IconScoreLabel(score: format(tmdb)) {
                     RatingSourceMark(source: .tmdb, height: height)
                 }), isBordered: true))
             }
-            if let imdb = ratings.imdb {
+            if prefs.showIMDbRating, let imdb = ratings.imdb {
                 out.append(Segment(view: AnyView(IconScoreLabel(score: format(imdb)) {
                     RatingSourceMark(source: .imdb, height: height)
                 }), isBordered: true))
             }
-            if let star = ratings.community {
+            if prefs.showTMDBRating, let star = ratings.community {
                 out.append(Segment(view: AnyView(IconScoreLabel(score: format(star)) {
                     Image(systemName: "star.fill")
                         .resizable()

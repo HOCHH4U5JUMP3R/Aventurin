@@ -27,7 +27,10 @@ enum StoreKitServiceError: LocalizedError {
 
 @MainActor
 protocol StoreKitServiceProtocol: AnyObject {
+    /// Every feature the Supporter Pack used to unlock. Hackmanit is free, so this is always true.
     var isSupporter: Bool { get }
+    /// Whether this Apple ID actually bought the pack, for the badge and the purchase screen only.
+    var ownsSupporterPack: Bool { get }
     var tipProducts: [Product] { get }
     var supporterPackProduct: Product? { get }
     var hasLoadedProducts: Bool { get }
@@ -46,7 +49,9 @@ final class StoreKitService: StoreKitServiceProtocol {
 
     // MARK: - Observable State
 
-    private(set) var isSupporter: Bool
+    /// Hackmanit is free for now: no background, theme or accent sits behind a purchase.
+    var isSupporter: Bool { true }
+    private(set) var ownsSupporterPack: Bool
     private(set) var tipProducts: [Product] = []
     private(set) var supporterPackProduct: Product?
     /// True once a `Product.products(for:)` call finished (success or fail); lets the UI tell "loading" from "loaded with nothing".
@@ -66,7 +71,7 @@ final class StoreKitService: StoreKitServiceProtocol {
 
     init(store: UserDefaults = .standard) {
         self.store = store
-        self.isSupporter = store.bool(forKey: Keys.cachedIsSupporter)
+        self.ownsSupporterPack = store.bool(forKey: Keys.cachedIsSupporter)
         // Listener lives for the process lifetime (no cancel/deinit bookkeeping); captures self weakly.
         Self.startTransactionListener { [weak self] transaction in
             await self?.handle(transaction: transaction)
@@ -152,7 +157,7 @@ final class StoreKitService: StoreKitServiceProtocol {
     }
 
     private func setSupporter(_ value: Bool) {
-        isSupporter = value
+        ownsSupporterPack = value
         store.set(value, forKey: Keys.cachedIsSupporter)
     }
 

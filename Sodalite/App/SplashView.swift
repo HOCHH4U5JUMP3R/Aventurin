@@ -42,7 +42,7 @@ struct SplashView: View {
 
     @ViewBuilder
     private var logo: some View {
-        if dependencies.storeKitService.isSupporter {
+        if dependencies.storeKitService.ownsSupporterPack {
             Image("PremiumLogo_Hero")
                 .resizable()
         } else {

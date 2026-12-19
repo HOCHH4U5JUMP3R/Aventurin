@@ -143,12 +143,12 @@ struct SupportDevelopmentView: View {
                     }
                 }
             case .pack:
-                if service.supporterPackProduct == nil && !service.isSupporter {
+                if service.supporterPackProduct == nil && !service.ownsSupporterPack {
                     unavailableCard(reason: .empty)
                 } else {
                     SupporterPackRow(
                         product: service.supporterPackProduct,
-                        isUnlocked: service.isSupporter,
+                        isUnlocked: service.ownsSupporterPack,
                         isPurchasing: purchasing == service.supporterPackProduct?.id,
                         isAnyPurchasing: purchasing != nil
                     ) {
@@ -325,7 +325,7 @@ struct SupportDevelopmentView: View {
 
         do {
             try await service.restorePurchases()
-            if service.isSupporter {
+            if service.ownsSupporterPack {
                 show(.success, text: String(
                     localized: "support.restore.success",
                     defaultValue: "Supporter Pack restored."

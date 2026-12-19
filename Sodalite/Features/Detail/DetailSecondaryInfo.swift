@@ -243,16 +243,19 @@ struct DetailInfoRows<LeftPrimary: View>: View {
 /// that is not cosmetic: see `DetailContentOverlay.hasBelowFoldContent`.
 struct DetailFileCaption: View {
     let caption: String
+    /// Hackmanit, the film page: smaller and set against the right edge, as the page's last line.
+    var trailing = false
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
 
     var body: some View {
         Text(caption)
-            .font(.caption)
+            .font(trailing ? .caption2 : .caption)
             .foregroundStyle(.tertiary)
             .lineLimit(1)
             .truncationMode(.middle)
+            .frame(maxWidth: trailing ? .infinity : nil, alignment: .trailing)
             .padding(.horizontal, metrics.rowInset)
     }
 }

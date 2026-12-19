@@ -5,6 +5,9 @@ struct AppearanceSettingsView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
     @State private var confirmHideReveals = false
+    /// Hackmanit: the library grids' collection grouping, also here and not only under Home's
+    /// customisation, where it was hard to find. Same stored value as that row.
+    @State private var collectionGrouping: CollectionGrouping = .system
 
     private var appearance: AppearancePreferences { dependencies.appearancePreferences }
     private var playback: PlaybackPreferences { dependencies.playbackPreferences }
@@ -86,6 +89,26 @@ struct AppearanceSettingsView: View {
                                    set: { appearance.continueWatchingImage = $0 }),
                 label: { $0.title }
             )
+
+            // Films in their collections, as Jellyfin's own "Group movies into collections" shows them.
+            ValuePickerRow(
+                icon: "rectangle.stack",
+                title: "home.customize.collectionGrouping",
+                subtitle: "home.customize.collectionGrouping.subtitle",
+                options: CollectionGrouping.allCases,
+                selection: Binding(
+                    get: { collectionGrouping },
+                    set: { newValue in
+                        collectionGrouping = newValue
+                        HomeRowConfig.setCollectionGrouping(newValue, scope: appState.profileKey?.storageScope ?? "")
+                        NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
+                    }
+                ),
+                label: { $0.localizedLabel }
+            )
+            .onAppear {
+                collectionGrouping = HomeRowConfig.collectionGrouping(scope: appState.profileKey?.storageScope ?? "")
+            }
 
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .phone {
@@ -178,12 +201,21 @@ struct AppearanceSettingsView: View {
 
             // Sodalite#127. On by default, one row per source: the star is a community average,
             // the percentage is the tomatometer, and a viewer can object to either alone.
+            // Hackmanit: one switch per source instead of the shared community one.
             boolRow(
                 icon: "star",
-                title: "settings.appearance.communityRating",
-                subtitle: "settings.appearance.communityRating.subtitle",
-                value: Binding(get: { appearance.showCommunityRating },
-                               set: { appearance.showCommunityRating = $0 })
+                title: "settings.appearance.tmdbRating",
+                subtitle: "settings.appearance.tmdbRating.subtitle",
+                value: Binding(get: { appearance.showTMDBRating },
+                               set: { appearance.showTMDBRating = $0 })
+            )
+
+            boolRow(
+                icon: "star.square",
+                title: "settings.appearance.imdbRating",
+                subtitle: "settings.appearance.imdbRating.subtitle",
+                value: Binding(get: { appearance.showIMDbRating },
+                               set: { appearance.showIMDbRating = $0 })
             )
 
             boolRow(
