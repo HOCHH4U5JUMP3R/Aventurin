@@ -63,6 +63,9 @@ struct MovieDetailView: View {
     @State private var focusRow: PageRow?
     @State private var rowMemory: [PageRow: String] = [:]
     enum PageRow: Hashable { case cast, extras, similar, catalog }
+    /// Down from the synopsis goes back to the icon button it was left from, not the nearest one.
+    @FocusState private var synopsisFocused: Bool
+    @State private var lastIconAction: DetailAction = .watched
     /// One-shot, so only the row's FIRST entry is aimed; after that it remembers where the viewer
     /// left it, the way every other row on tvOS does.
     @State private var castEntryAimed = false
@@ -597,7 +600,7 @@ struct MovieDetailView: View {
                 // a screen. On a page with no rows at all it moves into the first viewport instead,
                 // see `hasBelowFoldSections`.
                 if hasBelowFoldSections(vm: vm), let caption = techFacts(vm: vm).caption {
-                    DetailFileCaption(caption: caption)
+                    DetailFileCaption(caption: caption, trailing: !isPhonePortrait)
                 }
     }
 
@@ -710,7 +713,7 @@ struct MovieDetailView: View {
             castRow(vm: vm)
 
             if !hasBelowFoldSections(vm: vm), let caption = techFacts(vm: vm).caption {
-                DetailFileCaption(caption: caption)
+                DetailFileCaption(caption: caption, trailing: true)
             }
         }
     }
@@ -783,6 +786,7 @@ struct MovieDetailView: View {
             )
         }
         .buttonStyle(SynopsisButtonStyle())
+        .focused($synopsisFocused)
         .focusSuppressed(focusRow != nil)
         .fullScreenCoverCompat(isPresented: Binding(
             get: { synopsisOverlayText != nil },
@@ -844,7 +848,7 @@ struct MovieDetailView: View {
                     action: { Task { await vm.togglePlayed() } }
                 )
                 .focused($focusedAction, equals: .watched)
-                .focusSuppressed(focusRow != nil)
+                .focusSuppressed(focusRow != nil || (synopsisFocused && lastIconAction != .watched))
                 if dependencies.capabilities(for: vm.item).userRating {
                     InfuseActionButton(
                         systemImage: vm.rating == nil ? "star" : "star.fill",
@@ -852,7 +856,7 @@ struct MovieDetailView: View {
                         action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
                     )
                     .focused($focusedAction, equals: .rating)
-                    .focusSuppressed(focusRow != nil)
+                    .focusSuppressed(focusRow != nil || (synopsisFocused && lastIconAction != .rating))
                 }
                 if vm.item.kind != .episode, FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
                     InfuseActionButton(
@@ -861,13 +865,13 @@ struct MovieDetailView: View {
                         action: { Task { await vm.toggleFavorite() } }
                     )
                     .focused($focusedAction, equals: .favorite)
-                    .focusSuppressed(focusRow != nil)
+                    .focusSuppressed(focusRow != nil || (synopsisFocused && lastIconAction != .favorite))
                 }
                 InfuseActionButton(systemImage: "ellipsis", accessibilityTitle: "detail.more") {
                     morePanel.open(infuseMoreActions(vm: vm))
                 }
                 .focused($focusedAction, equals: .more)
-                .focusSuppressed(focusRow != nil)
+                .focusSuppressed(focusRow != nil || (synopsisFocused && lastIconAction != .more))
                 #if os(iOS)
                 DownloadActionButton(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item), target: $downloadTarget)
                 #endif
@@ -882,6 +886,7 @@ struct MovieDetailView: View {
                 )
                 .focused($focusedAction, equals: .play)
                 .focused($playButtonFocused)
+                .focusSuppressed(synopsisFocused)
                 infuseSecondButton(vm: vm)
             }
         }
@@ -894,6 +899,9 @@ struct MovieDetailView: View {
         .focusSectionCompat()
         .onChange(of: focusedAction) { _, action in
             if action != nil { focusRow = nil }
+            if let action, [.watched, .rating, .favorite, .more].contains(action) {
+                lastIconAction = action
+            }
         }
     }
 
@@ -902,13 +910,13 @@ struct MovieDetailView: View {
         if vm.hasTrailer {
             InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { jumpToTrailers(vm: vm) }
                 .focused($focusedAction, equals: .trailer)
-                .focusSuppressed(focusRow != nil)
+                .focusSuppressed(focusRow != nil || synopsisFocused)
         } else if hasProgress(vm: vm) {
             InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
                 requestPlay(fromBeginning: true)
             }
             .focused($focusedAction, equals: .replay)
-            .focusSuppressed(focusRow != nil)
+            .focusSuppressed(focusRow != nil || synopsisFocused)
         } else {
             Color.clear
                 .frame(maxWidth: .infinity)

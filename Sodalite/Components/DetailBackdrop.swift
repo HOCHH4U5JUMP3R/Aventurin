@@ -313,7 +313,9 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                     // column past the screen and shove the whole content block off-center (section
                     // titles were being clipped on the left). Matches the primary slot's constraint.
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, hasBelowFoldContent ? 80 : 0)
+                    // The film page ends on its file line, at the screen's bottom edge once
+                    // scrolled all the way, so it keeps only a small margin and no filler.
+                    .padding(.bottom, hasBelowFoldContent ? (scrollsOverBackdrop ? 36 : 80) : 0)
 
                     // Trailing filler so a short content block doesn't end in a hard edge; sized
                     // past any 4K tvOS safe-area inset.
@@ -324,7 +326,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                     // zeroed filler still drew 10 pt. That is not a rounding error, it is scroll
                     // travel, and the focus engine took all ten of it: measured at exactly offset 10
                     // on a page that should not have been scrollable at all (Apple TV, 2026-09-15).
-                    if hasBelowFoldContent {
+                    if hasBelowFoldContent && !scrollsOverBackdrop {
                         Color.clear
                             .frame(minHeight: trailingFiller)
                             .overlay(alignment: .bottom) {

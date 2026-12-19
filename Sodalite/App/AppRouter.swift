@@ -693,7 +693,7 @@ struct AppRouter: View {
             rememberedCount: dependencies.listRememberedUsers(serverID: server.id).count
         )
         guard possible else { return }
-        PrivacyShield.raise(isSupporter: dependencies.storeKitService.isSupporter)
+        PrivacyShield.raise(isSupporter: dependencies.storeKitService.ownsSupporterPack)
     }
     #endif
 

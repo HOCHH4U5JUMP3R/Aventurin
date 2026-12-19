@@ -103,6 +103,8 @@ final class AppearancePreferences {
         static let showPosterRating = "appearance.showPosterRating"
         static let showCommunityRating = "appearance.showCommunityRating"
         static let showCriticRating = "appearance.showCriticRating"
+        static let showIMDbRating = "appearance.showIMDbRating"
+        static let showTMDBRating = "appearance.showTMDBRating"
         static let showTagline = "appearance.showTagline"
     }
 
@@ -215,6 +217,17 @@ final class AppearancePreferences {
     /// come from different places and someone may object to only one of them.
     var showCommunityRating: Bool {
         didSet { store.set(showCommunityRating, forKey: Keys.showCommunityRating) }
+    }
+
+    /// Hackmanit: IMDb's score, a switch of its own beside TMDB's and the Tomatometer.
+    var showIMDbRating: Bool {
+        didSet { store.set(showIMDbRating, forKey: Keys.showIMDbRating) }
+    }
+
+    /// Hackmanit: TMDB's score, and the server's own star where Seerr gave no named one (TMDB or
+    /// TVDB, whichever the server's metadata provider is).
+    var showTMDBRating: Bool {
+        didSet { store.set(showTMDBRating, forKey: Keys.showTMDBRating) }
     }
 
     /// Sodalite#127. The Rotten Tomatoes tomatometer, wherever it is drawn.
@@ -366,6 +379,10 @@ final class AppearancePreferences {
         self.showPosterRating = store.object(forKey: Keys.showPosterRating) as? Bool ?? true
         self.showCommunityRating = store.object(forKey: Keys.showCommunityRating) as? Bool ?? true
         self.showCriticRating = store.object(forKey: Keys.showCriticRating) as? Bool ?? true
+        // A viewer who had turned the shared community switch off keeps both sources off.
+        let communityDefault = store.object(forKey: Keys.showCommunityRating) as? Bool ?? true
+        self.showIMDbRating = store.object(forKey: Keys.showIMDbRating) as? Bool ?? communityDefault
+        self.showTMDBRating = store.object(forKey: Keys.showTMDBRating) as? Bool ?? communityDefault
         self.showTagline = store.object(forKey: Keys.showTagline) as? Bool ?? true
         self.navigationStyle = store.string(forKey: Keys.navigationStyle)
             .flatMap(NavigationStyle.init(rawValue:)) ?? .topBar
