@@ -992,7 +992,7 @@ struct SeriesDetailView: View {
         let episode = headerEpisode(vm: vm)
         let userRating: Double? = episode.flatMap { vm.rating(of: $0) } ?? vm.seriesRating
         return InfuseHeaderText(
-            title: vm.item.name,
+            logo: { DetailHeroLogo(viewModel: vm) },
             subtitle: episode.map { infuseEpisodeLine($0) },
             genres: vm.item.genres ?? [],
             facts: { infuseFacts(vm: vm, episode: episode) },
@@ -1048,24 +1048,12 @@ struct SeriesDetailView: View {
         let date: String? = episode.flatMap { EpisodeAirDate.label(for: $0.premiereDay, locale: .current) }
             ?? vm.item.productionYear.map { String($0) }
         let ageRating = episode?.officialRating ?? vm.item.officialRating
-        let pills = infuseFormatPills(episode: episode)
-        return HStack(spacing: 18) {
-            if let runtimeLabel {
-                Text(verbatim: runtimeLabel).textCase(.uppercase)
-            }
-            if let date {
-                Text(verbatim: date)
-            }
-            HStack(spacing: 8) {
-                if let ageRating {
-                    Text(verbatim: ageRating).metadataBox()
-                }
-                if !pills.isEmpty {
-                    FormatBadgeRow(pills: pills)
-                }
-            }
-        }
-        .lineLimit(1)
+        return InfuseFactsLine(
+            runtime: runtimeLabel,
+            date: date,
+            ageRating: ageRating,
+            formats: infuseFormatPills(episode: episode)
+        )
     }
 
     private func infuseFormatPills(episode: MediaItem?) -> [String] {
@@ -1080,16 +1068,16 @@ struct SeriesDetailView: View {
         )
     }
 
-    /// Infuse's grid: watched, rating, favourite and More as icons, then Play and a second wide
+    /// Infuse's grid: watched, favourite, rating and More as icons, then Play and a second wide
     /// button. Up and down move between the two rows, left and right along them, so every action is
     /// one or two presses from Play with the Siri Remote.
     private func infuseButtons(vm: DetailViewModel) -> some View {
         let episode = headerEpisode(vm: vm)
-        return VStack(spacing: InfuseMetrics.buttonSpacing) {
+        return VStack(alignment: .leading, spacing: InfuseMetrics.buttonSpacing) {
             HStack(spacing: InfuseMetrics.buttonSpacing) {
                 infuseWatchedButton(vm: vm, episode: episode)
-                infuseRatingButton(vm: vm, episode: episode)
                 infuseFavoriteButton(vm: vm)
+                infuseRatingButton(vm: vm, episode: episode)
                 InfuseActionButton(systemImage: "ellipsis", accessibilityTitle: "detail.more") {
                     morePanel.open(infuseMoreActions(vm: vm))
                 }
@@ -1117,14 +1105,14 @@ struct SeriesDetailView: View {
         if let episode {
             let played = vm.isPlayed(episode)
             InfuseActionButton(
-                systemImage: played ? "checkmark.circle.fill" : "checkmark",
+                systemImage: played ? "eye.fill" : "eye",
                 accessibilityTitle: played ? "detail.markUnwatched" : "detail.markWatched",
                 action: { Task { await vm.setEpisodePlayed(episode, isPlayed: !played) } }
             )
             .focused($focusedAction, equals: .watched)
         } else {
             InfuseActionButton(
-                systemImage: vm.isPlayed ? "checkmark.circle.fill" : "checkmark",
+                systemImage: vm.isPlayed ? "eye.fill" : "eye",
                 accessibilityTitle: vm.isPlayed ? "detail.markUnwatched" : "detail.markWatched",
                 action: { isConfirmingPlayedChange = true }
             )
@@ -2216,7 +2204,7 @@ struct SeriesDetailView: View {
             isFavorite: vm.isFavorite(episode),
             justMarkedPlayed: vm.wasMarkedPlayedInSession(episode),
             rating: vm.rating(of: episode),
-            captionOverlay: !isPhonePortrait
+            infuseCaption: !isPhonePortrait
         )
     }
 
@@ -2269,7 +2257,7 @@ struct SeriesDetailView: View {
                     episode: episode,
                     imageURL: still,
                     isFocused: focusedEpisodeID == episode.id,
-                    captionOverlay: !isPhonePortrait,
+                    infuseCaption: !isPhonePortrait,
                     seerrBadge: SeerrSeasonSchedule.isUpcoming(episode, now: Date(), calendar: .current)
                         ? .upcoming : .notInLibrary
                 )
@@ -2430,9 +2418,20 @@ struct SeriesDetailView: View {
             #if os(tvOS)
             Color.clear
                 .frame(maxWidth: .infinity)
-                .frame(height: 24)
+                .frame(height: 56)
                 .focusableSurface()
                 .focused($focusBridgeActive)
+                // Infuse heads the episode shelf with the season's name ("Season 1"). Drawn over the
+                // bridge so it costs no extra height and is never a focus stop of its own.
+                .overlay(alignment: .bottomLeading) {
+                    if let seasonName = vm.selectedSeasonTab?.name {
+                        Text(verbatim: seasonName)
+                            .font(.system(size: InfuseMetrics.subtitleSize, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.leading, metrics.rowInset)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .onChange(of: focusBridgeActive) { _, active in
                     guard active else { return }
                     // FocusState writes need a defer past the tick committing the bridge's own focus or tvOS swallows them (season case). The episode case writes plain @State (pendingEpisodeFocus), not subject to the race, so it fires immediately (shaves the 30ms "fast press needs two clicks" latency).
