@@ -486,9 +486,23 @@ struct MovieDetailView: View {
                 heroPosterURL: vm.heroPosterURL(for: vm.item),
                 heroTallImageURL: vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero),
                 portraitHero: vm.item.kind == .movie,
+                infuseStyle: !isPhonePortrait,
                 hero: {
                 DetailHeroLogo(viewModel: vm)
             }, primary: {
+                if isPhonePortrait {
+                    legacyPrimary(vm: vm)
+                } else {
+                    infusePrimary(vm: vm)
+                }
+            }) {
+                pageContent(vm: vm)
+            }
+        }
+    }
+
+    /// The upright iPhone keeps the column it was designed for.
+    private func legacyPrimary(vm: DetailViewModel) -> some View {
                 // Glass panel + action buttons as the bottom-aligned first-page block (Sodalite#15 round 6), mirroring SeriesDetailView.
                 VStack(alignment: .leading, spacing: 24) {
                     glassPanel(vm: vm)
@@ -508,7 +522,11 @@ struct MovieDetailView: View {
                     }
                 }
                 .padding(.horizontal, metrics.rowInset)
-            }) {
+    }
+
+    /// Everything under the first page.
+    @ViewBuilder
+    private func pageContent(vm: DetailViewModel) -> some View {
                 // No synopsis block here any more (Sodalite#146). Three lines of it sit in the
                 // first viewport and the whole of it is behind More Details, so a third copy under
                 // the fold was the page saying the same thing twice with a focus stop between.
@@ -576,8 +594,6 @@ struct MovieDetailView: View {
                 if hasBelowFoldSections(vm: vm), let caption = techFacts(vm: vm).caption {
                     DetailFileCaption(caption: caption)
                 }
-            }
-        }
     }
 
     // MARK: - Glass Panel
@@ -652,6 +668,216 @@ struct MovieDetailView: View {
             onTap: { openMoreDetails(vm: vm) },
             expandsInPlace: isPhonePortrait
         )
+    }
+
+    // MARK: - Infuse layout (Hackmanit)
+
+    /// The first page as Infuse draws a film: title column and the button grid over the backdrop.
+    private func infusePrimary(vm: DetailViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
+            InfuseHeaderText(
+                title: vm.item.kind == .episode ? (vm.item.seriesName ?? vm.item.name) : vm.item.name,
+                subtitle: infuseSubtitle(vm: vm),
+                genres: vm.item.genres ?? [],
+                facts: { infuseFacts(vm: vm) },
+                ratings: {
+                    ItemMetadataRow(
+                        item: vm.item,
+                        externalRatings: vm.externalRatings,
+                        awaitingExternalRatings: vm.isAwaitingExternalRatings,
+                        userRating: vm.rating,
+                        ratingsOnly: true
+                    )
+                },
+                synopsis: {
+                    DetailHeroSynopsis(
+                        text: vm.item.overview,
+                        isPending: !vm.hasFullDetail,
+                        spoilerItem: vm.item,
+                        onTap: { openMoreDetails(vm: vm) }
+                    )
+                }
+            )
+            infuseButtons(vm: vm)
+            if !hasBelowFoldSections(vm: vm), let caption = techFacts(vm: vm).caption {
+                DetailFileCaption(caption: caption)
+                    .padding(.horizontal, -metrics.rowInset)
+            }
+        }
+        .padding(.horizontal, metrics.rowInset)
+    }
+
+    /// An episode opened on its own reads like the show page: "S4 • E2 - Mailman" under the show.
+    private func infuseSubtitle(vm: DetailViewModel) -> String? {
+        guard vm.item.kind == .episode else { return nil }
+        var parts: [String] = []
+        if let season = vm.item.parentIndexNumber, let number = vm.item.indexNumber {
+            parts.append("S\(season) • E\(number)")
+        }
+        parts.append(vm.item.name)
+        return parts.joined(separator: " - ")
+    }
+
+    /// Year, runtime, age rating and the file's format boxes.
+    private func infuseFacts(vm: DetailViewModel) -> some View {
+        var runtime: String? = nil
+        if let length = vm.item.runtime, length > .zero { runtime = length.durationDisplay }
+        let runtimeLabel = runtime
+        let year = vm.item.productionYear.map { String($0) }
+        let pills = formatBadgePills(vm: vm)
+        return HStack(spacing: 18) {
+            if let year {
+                Text(verbatim: year)
+            }
+            if let runtimeLabel {
+                Text(verbatim: runtimeLabel).textCase(.uppercase)
+            }
+            HStack(spacing: 8) {
+                if let ageRating = vm.item.officialRating {
+                    Text(verbatim: ageRating).metadataBox()
+                }
+                if !pills.isEmpty {
+                    FormatBadgeRow(pills: pills)
+                }
+            }
+        }
+        .lineLimit(1)
+    }
+
+    /// Watched, rating, favourite and More as icons over Play and Trailer (or Restart), the grid the
+    /// series page uses.
+    private func infuseButtons(vm: DetailViewModel) -> some View {
+        VStack(spacing: InfuseMetrics.buttonSpacing) {
+            HStack(spacing: InfuseMetrics.buttonSpacing) {
+                InfuseActionButton(
+                    systemImage: vm.isPlayed ? "checkmark.circle.fill" : "checkmark",
+                    accessibilityTitle: vm.isPlayed ? "detail.markUnwatched" : "detail.markWatched",
+                    action: { Task { await vm.togglePlayed() } }
+                )
+                .focused($focusedAction, equals: .watched)
+                if dependencies.capabilities(for: vm.item).userRating {
+                    InfuseActionButton(
+                        systemImage: vm.rating == nil ? "star" : "star.fill",
+                        accessibilityTitle: vm.rating == nil ? "detail.rate" : "detail.rating",
+                        action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
+                    )
+                    .focused($focusedAction, equals: .rating)
+                }
+                if vm.item.kind != .episode, FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
+                    InfuseActionButton(
+                        systemImage: vm.isFavorite ? "heart.fill" : "heart",
+                        accessibilityTitle: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
+                        action: { Task { await vm.toggleFavorite() } }
+                    )
+                    .focused($focusedAction, equals: .favorite)
+                }
+                InfuseActionButton(systemImage: "ellipsis", accessibilityTitle: "detail.more") {
+                    morePanel.open(infuseMoreActions(vm: vm))
+                }
+                .focused($focusedAction, equals: .more)
+                #if os(iOS)
+                DownloadActionButton(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item), target: $downloadTarget)
+                #endif
+            }
+            HStack(spacing: InfuseMetrics.buttonSpacing) {
+                InfuseActionButton(
+                    systemImage: "play.fill",
+                    title: playButtonTitle(vm: vm),
+                    isProminent: true,
+                    progress: playProgressFraction(vm: vm),
+                    action: { requestPlay(fromBeginning: false) }
+                )
+                .focused($focusedAction, equals: .play)
+                .focused($playButtonFocused)
+                infuseSecondButton(vm: vm)
+            }
+        }
+        .frame(maxWidth: InfuseMetrics.gridWidth)
+    }
+
+    @ViewBuilder
+    private func infuseSecondButton(vm: DetailViewModel) -> some View {
+        if vm.hasTrailer {
+            InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { playTrailer(vm: vm) }
+                .focused($focusedAction, equals: .trailer)
+        } else if hasProgress(vm: vm) {
+            InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
+                requestPlay(fromBeginning: true)
+            }
+            .focused($focusedAction, equals: .replay)
+        } else {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: InfuseMetrics.buttonHeight)
+        }
+    }
+
+    private func playTrailer(vm: DetailViewModel) {
+        if let remote = vm.remoteTrailer {
+            youTubeTrailer = remote
+            return
+        }
+        Task {
+            if let trailer = await vm.loadTrailer() {
+                extraItem = trailer
+                showExtra = true
+            }
+        }
+    }
+
+    /// What the grid has no button for, then the page's usual rarely-used actions.
+    private func infuseMoreActions(vm: DetailViewModel) -> [DetailMoreAction] {
+        var actions: [DetailMoreAction] = []
+        if VersionSelection.isOffered(for: vm.item) || !twins.isEmpty {
+            let sources = vm.item.selectableVersions
+            let serverName = session.server?.name
+            let currentTwins = twins
+            actions.append(DetailMoreAction(
+                id: .version,
+                title: "detail.version.button",
+                systemImage: "film.stack",
+                trailing: versionButtonSubtitle(vm: vm),
+                perform: {
+                    versionChoice = VersionPickerChoice(
+                        item: vm.item,
+                        sources: sources,
+                        selectedID: versionSelection.resolvedSource(for: vm.item)?.id,
+                        serverName: serverName,
+                        twins: currentTwins
+                    )
+                }
+            ))
+        }
+        if let source = versionSelection.resolvedSource(for: vm.item),
+           TrackPickSelection.isOffered(for: source) {
+            actions.append(DetailMoreAction(
+                id: .tracks,
+                title: "detail.tracks.button",
+                systemImage: "captions.bubble",
+                trailing: trackPick.pillSubtitle(for: vm.item, source: source),
+                perform: {
+                    trackChoice = TrackPickerChoice(item: vm.item, source: source, selection: trackPick)
+                }
+            ))
+        }
+        if vm.hasTrailer, hasProgress(vm: vm) {
+            actions.append(DetailMoreAction(
+                id: .replay,
+                title: "detail.replay",
+                systemImage: "arrow.counterclockwise",
+                perform: { requestPlay(fromBeginning: true) }
+            ))
+        }
+        if vm.item.kind == .episode, let seriesId = vm.item.seriesId {
+            let seriesName = vm.item.seriesName ?? ""
+            actions.append(DetailMoreAction(
+                id: .goToShow,
+                title: "detail.showSeries",
+                systemImage: "tv",
+                perform: { navigateToSeries = MediaItem(seriesStub: seriesId, name: seriesName) }
+            ))
+        }
+        return actions + moreActions(vm: vm)
     }
 
     /// Sodalite#145. Reads the version the page is showing, the same source id the tech strip below

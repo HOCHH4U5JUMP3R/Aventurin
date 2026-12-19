@@ -794,10 +794,26 @@ struct SeriesDetailView: View {
             heroPosterURL: vm.seriesHeroPosterURL(for: vm.item, episode: initialEpisode),
             heroTallImageURL: tallBackdropURL,
             portraitHero: true,
+            infuseStyle: !isPhonePortrait,
             hero: {
             // Series logo, both modes (episode has none); observes the VM so it appears once an episode deep-link's series stub loads its images, no scroll needed.
             DetailHeroLogo(viewModel: vm)
         }, primary: {
+            if isPhonePortrait {
+                legacyPrimary(vm: vm)
+            } else {
+                infusePrimary(vm: vm)
+            }
+        }) {
+            pageContent(vm: vm)
+        }
+        .modifier(PageScrollProxyCapture(proxy: $pageScrollProxy))
+        .transition(.opacity)
+    }
+
+    /// The upright iPhone keeps the column it was designed for: panel, buttons, then the shelves
+    /// below the fold.
+    private func legacyPrimary(vm: DetailViewModel) -> some View {
             // Glass panel + action buttons as the bottom-aligned first-page block (Sodalite#15 round 6), kept one unit so the id-rebuild and episode crossfade cover both.
             VStack(alignment: .leading, spacing: 24) {
                 glassPanel(vm: vm)
@@ -817,7 +833,10 @@ struct SeriesDetailView: View {
             // Keyed on item + load state only, NOT genre count: on an instant-paint episode deep-link the series genres land post-paint, flipping the count rebuilt the panel and broke scroll-to-top back to Play. Genres fill in via in-place diff.
             .id("\(vm.item.id)-\(vm.isLoading)")
             .animation(.easeInOut(duration: 0.3), value: selectedEpisode?.id)
-        }) {
+    }
+
+    /// Everything under the first page.
+    private func pageContent(vm: DetailViewModel) -> some View {
             // Captured proxy lets player-dismiss scroll the outer ScrollView back to the episode row, else tvOS's scroll-focus-into-view runs against a not-yet-rendered state and jumps to the top.
             ScrollViewReader { outerProxy in
                 VStack(alignment: .leading, spacing: 40) {
@@ -827,7 +846,9 @@ struct SeriesDetailView: View {
                     // between. The season bar is the first stop now, and the up-move out of it is
                     // handled the way #53 measured: the secondaries leave the focus engine while
                     // focus is not in the action row.
-                    if !vm.seasons.isEmpty {
+                    if !isPhonePortrait {
+                        // Infuse layout: the shelves live on the first page (infusePrimary).
+                    } else if !vm.seasons.isEmpty {
                         seasonSection(vm: vm)
                             .id("episodeRow")
                     } else if vm.isLoadingSeasons {
@@ -935,9 +956,370 @@ struct SeriesDetailView: View {
                     episodeRowScrollProxy = outerProxy
                 }
             }
+    }
+
+    // MARK: - Infuse layout (Hackmanit)
+
+    /// The first page as Infuse draws it: title column, the button grid, the season shelf and the
+    /// episode shelf, all on one screen over the backdrop.
+    private func infusePrimary(vm: DetailViewModel) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            infuseHeader(vm: vm)
+                .padding(.horizontal, metrics.rowInset)
+                .id(Self.pageTopAnchor)
+            infuseButtons(vm: vm)
+                .padding(.horizontal, metrics.rowInset)
+                .padding(.top, 22)
+            if !vm.seasons.isEmpty {
+                seasonSection(vm: vm)
+                    .id("episodeRow")
+                    .padding(.top, 6)
+            } else if vm.isLoadingSeasons {
+                seasonSectionSkeleton(vm: vm)
+                    .id("episodeRow")
+                    .padding(.top, 6)
+            }
         }
-        .modifier(PageScrollProxyCapture(proxy: $pageScrollProxy))
-        .transition(.opacity)
+    }
+
+    /// The episode the header speaks about: the open one, or on the show page the one Play starts,
+    /// the way Infuse leads a show with its next episode.
+    private func headerEpisode(vm: DetailViewModel) -> MediaItem? {
+        isShowingEpisode ? selectedEpisode : playTarget(vm: vm)
+    }
+
+    private func infuseHeader(vm: DetailViewModel) -> some View {
+        let episode = headerEpisode(vm: vm)
+        let userRating: Double? = episode.flatMap { vm.rating(of: $0) } ?? vm.seriesRating
+        return InfuseHeaderText(
+            title: vm.item.name,
+            subtitle: episode.map { infuseEpisodeLine($0) },
+            genres: vm.item.genres ?? [],
+            facts: { infuseFacts(vm: vm, episode: episode) },
+            ratings: {
+                ItemMetadataRow(
+                    item: vm.item,
+                    externalRatings: vm.externalRatings,
+                    awaitingExternalRatings: vm.isAwaitingExternalRatings,
+                    userRating: userRating,
+                    ratingsOnly: true
+                )
+            },
+            synopsis: {
+                DetailHeroSynopsis(
+                    text: infuseSynopsis(vm: vm, episode: episode),
+                    isPending: overviewMayStillLand,
+                    spoilerItem: episode ?? vm.item,
+                    onTap: openMoreDetails
+                )
+            }
+        )
+    }
+
+    /// "S4 • E2 - Mailman", with the title left out while spoilers veil it.
+    private func infuseEpisodeLine(_ episode: MediaItem) -> String {
+        var parts: [String] = []
+        if let season = episode.parentIndexNumber, let number = episode.indexNumber {
+            parts.append("S\(season) • E\(number)")
+        } else if let number = episode.indexNumber {
+            parts.append("E\(number)")
+        }
+        let policy = dependencies.spoilerPolicy(userID: appState.activeUser?.id)
+        if let title = policy.visibleTitle(of: episode), !title.isEmpty {
+            parts.append(title)
+        }
+        return parts.joined(separator: " - ")
+    }
+
+    private func infuseSynopsis(vm: DetailViewModel, episode: MediaItem?) -> String? {
+        if let text = episode?.overview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            return text
+        }
+        return isShowingEpisode ? displayOverview : vm.item.overview
+    }
+
+    /// Runtime, air date, age rating and the file's format boxes, as one line.
+    private func infuseFacts(vm: DetailViewModel, episode: MediaItem?) -> some View {
+        var runtime: String? = nil
+        if let length = episode?.runtime ?? vm.item.runtime, length > .zero {
+            runtime = length.durationDisplay
+        }
+        let runtimeLabel = runtime
+        let date: String? = episode.flatMap { EpisodeAirDate.label(for: $0.premiereDay, locale: .current) }
+            ?? vm.item.productionYear.map { String($0) }
+        let ageRating = episode?.officialRating ?? vm.item.officialRating
+        let pills = infuseFormatPills(episode: episode)
+        return HStack(spacing: 18) {
+            if let runtimeLabel {
+                Text(verbatim: runtimeLabel).textCase(.uppercase)
+            }
+            if let date {
+                Text(verbatim: date)
+            }
+            HStack(spacing: 8) {
+                if let ageRating {
+                    Text(verbatim: ageRating).metadataBox()
+                }
+                if !pills.isEmpty {
+                    FormatBadgeRow(pills: pills)
+                }
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private func infuseFormatPills(episode: MediaItem?) -> [String] {
+        guard let episode else { return [] }
+        let target = mediaDetail(for: episode)
+        let sourceID = versionSelection.preferredSourceID(for: target)
+        return FormatBadgeRow.pills(
+            for: target,
+            sourceID: sourceID,
+            enabled: dependencies.appearancePreferences.showDetailBadges,
+            carriesHDR10Plus: dependencies.hdr10PlusProbeStore.carriesHDR10Plus(item: target, sourceID: sourceID)
+        )
+    }
+
+    /// Infuse's grid: watched, rating, favourite and More as icons, then Play and a second wide
+    /// button. Up and down move between the two rows, left and right along them, so every action is
+    /// one or two presses from Play with the Siri Remote.
+    private func infuseButtons(vm: DetailViewModel) -> some View {
+        let episode = headerEpisode(vm: vm)
+        return VStack(spacing: InfuseMetrics.buttonSpacing) {
+            HStack(spacing: InfuseMetrics.buttonSpacing) {
+                infuseWatchedButton(vm: vm, episode: episode)
+                infuseRatingButton(vm: vm, episode: episode)
+                infuseFavoriteButton(vm: vm)
+                InfuseActionButton(systemImage: "ellipsis", accessibilityTitle: "detail.more") {
+                    morePanel.open(infuseMoreActions(vm: vm))
+                }
+                .focused($focusedAction, equals: .more)
+            }
+            HStack(spacing: InfuseMetrics.buttonSpacing) {
+                InfuseActionButton(
+                    systemImage: "play.fill",
+                    title: playTitle(vm: vm),
+                    isProminent: true,
+                    isLoading: playTarget(vm: vm) == nil,
+                    progress: playProgressFraction(vm: vm),
+                    action: { pressPlay(vm: vm) }
+                )
+                .focused($focusedAction, equals: .play)
+                .focused($playButtonFocused)
+                infuseSecondButton(vm: vm)
+            }
+        }
+        .frame(maxWidth: InfuseMetrics.gridWidth)
+    }
+
+    @ViewBuilder
+    private func infuseWatchedButton(vm: DetailViewModel, episode: MediaItem?) -> some View {
+        if let episode {
+            let played = vm.isPlayed(episode)
+            InfuseActionButton(
+                systemImage: played ? "checkmark.circle.fill" : "checkmark",
+                accessibilityTitle: played ? "detail.markUnwatched" : "detail.markWatched",
+                action: { Task { await vm.setEpisodePlayed(episode, isPlayed: !played) } }
+            )
+            .focused($focusedAction, equals: .watched)
+        } else {
+            InfuseActionButton(
+                systemImage: vm.isPlayed ? "checkmark.circle.fill" : "checkmark",
+                accessibilityTitle: vm.isPlayed ? "detail.markUnwatched" : "detail.markWatched",
+                action: { isConfirmingPlayedChange = true }
+            )
+            .focused($focusedAction, equals: .watched)
+        }
+    }
+
+    @ViewBuilder
+    private func infuseRatingButton(vm: DetailViewModel, episode: MediaItem?) -> some View {
+        if let episode, dependencies.capabilities(for: episode).userRating {
+            let rated = vm.rating(of: episode) != nil
+            InfuseActionButton(
+                systemImage: rated ? "star.fill" : "star",
+                accessibilityTitle: rated ? "detail.rating" : "detail.rate",
+                action: { ratingPrompt = RatingPrompt(itemID: episode.id) }
+            )
+            .focused($focusedAction, equals: .rating)
+        }
+    }
+
+    /// The show's heart on the show page, the episode's in the episode state.
+    @ViewBuilder
+    private func infuseFavoriteButton(vm: DetailViewModel) -> some View {
+        if isShowingEpisode, let ep = selectedEpisode {
+            if FavoritesAvailability.offersAction(dependencies.capabilities(for: ep)) {
+                let favorite = vm.isFavorite(ep)
+                InfuseActionButton(
+                    systemImage: favorite ? "heart.fill" : "heart",
+                    accessibilityTitle: favorite ? "detail.unfavorite" : "detail.favorite",
+                    action: { Task { await vm.setEpisodeFavorite(ep, isFavorite: !favorite) } }
+                )
+                .focused($focusedAction, equals: .favorite)
+            }
+        } else if FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
+            InfuseActionButton(
+                systemImage: vm.isFavorite ? "heart.fill" : "heart",
+                accessibilityTitle: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
+                action: { Task { await vm.toggleFavorite() } }
+            )
+            .focused($focusedAction, equals: .favorite)
+        }
+    }
+
+    /// Trailer where the show has one, else Restart for a started episode, else Shuffle.
+    @ViewBuilder
+    private func infuseSecondButton(vm: DetailViewModel) -> some View {
+        if !isShowingEpisode && vm.hasTrailer {
+            InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { playTrailer(vm: vm) }
+                .focused($focusedAction, equals: .trailer)
+        } else if let target = playTarget(vm: vm), vm.effectiveState(of: target).position > .zero {
+            InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
+                requestPlay(target, fromBeginning: true, fromPlayButton: true)
+            }
+            .focused($focusedAction, equals: .replay)
+        } else if !isShowingEpisode {
+            InfuseActionButton(systemImage: "shuffle", title: "action.shuffle", isLoading: isShuffleLoading) {
+                shuffleSeries(vm: vm)
+            }
+            .focused($focusedAction, equals: .shuffle)
+        } else {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: InfuseMetrics.buttonHeight)
+        }
+    }
+
+    private func pressPlay(vm: DetailViewModel) {
+        if let ep = playTarget(vm: vm) {
+            requestPlay(ep, fromBeginning: false, fromPlayButton: true)
+        } else {
+            pendingPlayRequest = true
+        }
+    }
+
+    private func playTrailer(vm: DetailViewModel) {
+        if let remote = vm.remoteTrailer {
+            youTubeTrailer = remote
+            return
+        }
+        Task {
+            if let trailer = await vm.loadTrailer() {
+                playItem = trailer
+                playFromBeginning = true
+                playOriginatedFromPlayButton = false
+                showPlayer = true
+            }
+        }
+    }
+
+    private func shuffleSeries(vm: DetailViewModel) {
+        guard let userID = sessionUserID else { return }
+        let seriesID = vm.item.id
+        isShuffleLoading = true
+        Task {
+            let queue = await VideoShuffleQueue.build(
+                parentID: seriesID,
+                itemTypes: [.episode],
+                service: session.backend.library,
+                userID: userID
+            )
+            isShuffleLoading = false
+            guard let first = queue.first else { return }
+            playItem = first
+            playQueue = queue
+            playFromBeginning = true
+            playOriginatedFromPlayButton = true
+            showPlayer = true
+        }
+    }
+
+    /// The More panel in the Infuse layout: what the grid has no button for, then the page's usual
+    /// rarely-used actions.
+    private func infuseMoreActions(vm: DetailViewModel) -> [DetailMoreAction] {
+        var actions: [DetailMoreAction] = []
+        let target = playTarget(vm: vm).map(mediaDetail(for:))
+
+        if let target, VersionSelection.isOffered(for: target) {
+            let sources = target.selectableVersions
+            let selected = versionSelection.resolvedSource(for: target)
+            actions.append(DetailMoreAction(
+                id: .version,
+                title: "detail.version.button",
+                systemImage: "film.stack",
+                trailing: selected.map(sources.distinguishingLabel),
+                perform: {
+                    versionChoice = VersionPickerChoice(item: target, sources: sources, selectedID: selected?.id)
+                }
+            ))
+        }
+        if let target, let source = versionSelection.resolvedSource(for: target),
+           TrackPickSelection.isOffered(for: source) {
+            actions.append(DetailMoreAction(
+                id: .tracks,
+                title: "detail.tracks.button",
+                systemImage: "captions.bubble",
+                trailing: trackPick.pillSubtitle(for: target, source: source),
+                perform: {
+                    trackChoice = TrackPickerChoice(item: target, source: source, selection: trackPick)
+                }
+            ))
+        }
+        let trailerInGrid = !isShowingEpisode && vm.hasTrailer
+        if trailerInGrid, let resumeTarget = playTarget(vm: vm), vm.effectiveState(of: resumeTarget).position > .zero {
+            actions.append(DetailMoreAction(
+                id: .replay,
+                title: "detail.replay",
+                systemImage: "arrow.counterclockwise",
+                perform: { requestPlay(resumeTarget, fromBeginning: true, fromPlayButton: true) }
+            ))
+        }
+        if !isShowingEpisode, trailerInGrid || playTarget(vm: vm).map({ vm.effectiveState(of: $0).position > .zero }) == true {
+            actions.append(DetailMoreAction(
+                id: .shuffle,
+                title: "action.shuffle",
+                systemImage: "shuffle",
+                perform: { shuffleSeries(vm: vm) }
+            ))
+        }
+        if isShowingEpisode || playTarget(vm: vm) != nil {
+            actions.append(DetailMoreAction(
+                id: .goToShow,
+                title: isShowingEpisode ? "detail.showSeries" : "detail.showEpisode",
+                systemImage: isShowingEpisode ? "tv" : "play.tv",
+                perform: {
+                    if isShowingEpisode {
+                        closeEpisodeState()
+                    } else if let target = playTarget(vm: vm) {
+                        withAnimation(.easeInOut(duration: 0.3)) { selectedEpisode = target }
+                        episodeOrigin.openedFromSeries()
+                    }
+                }
+            ))
+        }
+        // The grid's check marks the episode; the whole show is marked from here.
+        if !isShowingEpisode, headerEpisode(vm: vm) != nil {
+            actions.append(DetailMoreAction(
+                id: .watched,
+                title: vm.isPlayed ? "detail.markUnwatched" : "detail.markWatched",
+                systemImage: vm.isPlayed ? "checkmark.circle.fill" : "checkmark.circle",
+                trailing: vm.item.name,
+                perform: { isConfirmingPlayedChange = true }
+            ))
+        }
+        if !isShowingEpisode,
+           appState.isSeerrConnected,
+           let tmdbID = vm.item.tmdbID,
+           (shouldShowSeerrRequest(for: vm.item) || vm.seasonTabs.contains(where: \.isAnnounced)) {
+            actions.append(DetailMoreAction(
+                id: .request,
+                title: "detail.requestInSeerr",
+                systemImage: "tray.and.arrow.down",
+                perform: { openSeerrRequest(tmdbID: tmdbID, season: nil, vm: vm) }
+            ))
+        }
+        return actions + moreActions(vm: vm)
     }
 
     /// Trailers and extras are their own server items and always play from the start.
@@ -1104,7 +1486,7 @@ struct SeriesDetailView: View {
     /// where that line is drawn, and through it whether the page is scrollable at all. The season
     /// block counts while it is still loading: its skeleton holds the same room the real one will.
     private func hasBelowFoldSections(vm: DetailViewModel) -> Bool {
-        !vm.seasons.isEmpty || vm.isLoadingSeasons
+        (isPhonePortrait && (!vm.seasons.isEmpty || vm.isLoadingSeasons))
             || !(vm.item.people?.isEmpty ?? true)
             || (!isShowingEpisode && vm.hasTrailersOrExtras)
             || !vm.similarItems.isEmpty
@@ -1833,7 +2215,8 @@ struct SeriesDetailView: View {
             isPlayed: vm.isPlayed(episode),
             isFavorite: vm.isFavorite(episode),
             justMarkedPlayed: vm.wasMarkedPlayedInSession(episode),
-            rating: vm.rating(of: episode)
+            rating: vm.rating(of: episode),
+            captionOverlay: !isPhonePortrait
         )
     }
 
@@ -1886,6 +2269,7 @@ struct SeriesDetailView: View {
                     episode: episode,
                     imageURL: still,
                     isFocused: focusedEpisodeID == episode.id,
+                    captionOverlay: !isPhonePortrait,
                     seerrBadge: SeerrSeasonSchedule.isUpcoming(episode, now: Date(), calendar: .current)
                         ? .upcoming : .notInLibrary
                 )
@@ -1898,10 +2282,12 @@ struct SeriesDetailView: View {
             }
             #endif
 
-            EpisodeSynopsisBox(
-                episode: episode,
-                text: episode.overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            )
+            if isPhonePortrait {
+                EpisodeSynopsisBox(
+                    episode: episode,
+                    text: episode.overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                )
+            }
         }
     }
 
@@ -1926,7 +2312,8 @@ struct SeriesDetailView: View {
 
     private func seasonSection(vm: DetailViewModel) -> some View {
         // .focusSection (at the bottom) keeps up/down inside the season+episode block, else a far-right episode's up-swipe bypasses the season bar and lands on the overview textbox; the onMoveCommand redirect then snaps to the selected tab.
-        VStack(alignment: .leading, spacing: 20) {
+        // Tight in the Infuse layout, where both shelves share the first screen with the header.
+        VStack(alignment: .leading, spacing: isPhonePortrait ? 20 : 0) {
             if usesSeasonMenu {
                 seasonMenu(vm: vm)
             } else {
@@ -1973,7 +2360,7 @@ struct SeriesDetailView: View {
                         }
                         // Focus lift and tilt need vertical slack or the halo clips against the scroll-view edges.
                         .padding(.horizontal, metrics.rowInset)
-                        .padding(.vertical, 20)
+                        .padding(.vertical, isPhonePortrait ? 20 : 14)
                     }
                     .onChange(of: focusedSeasonID) { oldID, newID in
                         // Force focus back to the current season on entry from above (oldID nil), return from the episode row (episodesHadFocus), or fall-through.
@@ -2017,7 +2404,7 @@ struct SeriesDetailView: View {
             // round, 2026-12-13). Jellyfin fills Season.Overview from the metadata provider, so it
             // renders only where the library has one. A press on the selected tab uncovers it under
             // spoiler mode and opens the whole text after that (openSeasonSynopsis).
-            if let season = vm.selectedSeason, let seasonOverview = seasonOverview(vm: vm) {
+            if isPhonePortrait, let season = vm.selectedSeason, let seasonOverview = seasonOverview(vm: vm) {
                 SeasonSynopsisText(text: seasonOverview, season: season)
                     .padding(.horizontal, metrics.rowInset)
                     #if !os(tvOS)
@@ -2106,10 +2493,13 @@ struct SeriesDetailView: View {
                                     .contextMenu { episodeContextMenu(episode, vm: vm) }
 
                                     // Per-card synopsis box; reserves a fixed three-line height even when empty so every column stays the same height.
+                                    // Not in the Infuse layout, whose episode shelf is the cards alone.
+                                    if isPhonePortrait {
                                     EpisodeSynopsisBox(
                                         episode: episode,
                                         text: episode.overview?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                                     )
+                                    }
                                 }
                                 .id(episode.id)
                             }
