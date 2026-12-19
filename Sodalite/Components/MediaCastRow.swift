@@ -75,12 +75,15 @@ struct MediaCastRow: View {
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var rowInset: CGFloat { inset ?? metrics.rowInset }
 
+    @Environment(\.rowTitleDesign) private var rowTitleDesign
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
                 Text(title)
                     .font(.rowHeading)
                     .fontWeight(.semibold)
+                    .fontDesign(rowTitleDesign)
                     .padding(.horizontal, rowInset)
             }
 

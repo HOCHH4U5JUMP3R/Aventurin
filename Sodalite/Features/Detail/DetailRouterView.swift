@@ -50,7 +50,19 @@ struct DetailRouterView: View {
                     MovieDetailView(item: item, autoPlay: autoPlay, autoPlayFromBeginning: autoPlayFromBeginning)
                 }
             case .boxSet:
-                CollectionDetailView(item: item)
+                // Hackmanit: a collection opens as the Movies page does, a cover grid with the same
+                // header, cards and focus rules; a card opens the film's own page.
+                FilteredGridView(
+                    title: item.name,
+                    query: MediaQuery(
+                        parent: item.id,
+                        kinds: [.movie, .series],
+                        sort: [.title],
+                        direction: .ascending,
+                        page: .first(200),
+                        fields: .row
+                    )
+                )
             case .playlist:
                 PlaylistDetailView(item: item)
             default:

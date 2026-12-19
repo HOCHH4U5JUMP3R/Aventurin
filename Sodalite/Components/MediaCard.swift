@@ -453,3 +453,9 @@ struct RowGatedCard: ViewModifier {
 extension View {
     func rowGated(id: String) -> some View { modifier(RowGatedCard(id: id)) }
 }
+
+extension EnvironmentValues {
+    /// Hackmanit: the type design of a row's heading. The film page sets SF Pro Rounded, its
+    /// title's face, on Cast, Trailers, Similar and Catalog; nil keeps the system face.
+    @Entry var rowTitleDesign: Font.Design? = nil
+}
