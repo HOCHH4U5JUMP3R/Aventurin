@@ -1,47 +1,32 @@
 import Foundation
 import Observation
 
-/// One Jellyfin server's live session: a client and the services built on it (Sodalite#85). The
-/// active session wraps the container's own `jellyfinClient`, whose writers stay where they are.
+/// One server's live session, with the backend it talks through (Sodalite#85). The active session's
+/// backend is the container's `liveBackend`; when that is rebuilt for another kind of server, the
+/// registry builds a new active session around it.
 @MainActor
 @Observable
 final class ServerSession {
-    let client: JellyfinClient
-    let libraryService: JellyfinLibraryServiceProtocol
-    let itemService: JellyfinItemServiceProtocol
-    let playbackService: JellyfinPlaybackServiceProtocol
-    let liveTvService: JellyfinLiveTvServiceProtocol
-    let musicService: JellyfinMusicServiceProtocol
+    let backend: any MediaBackend
     let isActive: Bool
     private(set) var server: JellyfinServer?
     private(set) var userID: String
     /// A secondary's account as its server sees it, for the policy (Sodalite#202). nil until it has
     /// loaded, and always on the active session, whose user lives in `AppState`.
-    private(set) var user: JellyfinUser?
+    private(set) var user: UserProfile?
 
-    init(
-        client: JellyfinClient,
-        libraryService: JellyfinLibraryServiceProtocol,
-        itemService: JellyfinItemServiceProtocol,
-        playbackService: JellyfinPlaybackServiceProtocol,
-        liveTvService: JellyfinLiveTvServiceProtocol,
-        musicService: JellyfinMusicServiceProtocol,
-        isActive: Bool,
-        server: JellyfinServer?,
-        userID: String
-    ) {
-        self.client = client
-        self.libraryService = libraryService
-        self.itemService = itemService
-        self.playbackService = playbackService
-        self.liveTvService = liveTvService
-        self.musicService = musicService
+    init(backend: any MediaBackend, isActive: Bool, server: JellyfinServer?, userID: String) {
+        self.backend = backend
         self.isActive = isActive
         self.server = server
         self.userID = userID
     }
 
-    /// A secondary session on its own client over the shared Jellyfin HTTPClient, so the request
+    /// The address, token and gate the route resolve, the registry and the download backend work
+    /// through. App plumbing only; feature code goes through `backend`.
+    var connection: any BackendConnection { backend.connection }
+
+    /// A secondary session on its own connection over the shared HTTPClient, so the request
     /// limit stays one ceiling for every server.
     /// `routeGate` holds its token back from a LAN address until the route resolve has heard that
     /// address answer as this server (audit NET-201), so it starts unsettled.
@@ -51,31 +36,29 @@ final class ServerSession {
         httpClient: HTTPClientProtocol,
         routeGate: RouteGate? = nil
     ) -> ServerSession {
-        let client = JellyfinClient(httpClient: httpClient)
-        client.onAccessTokenSet = { LogSecrets.register($0) }
-        routeGate?.reset()
-        client.routeGate = routeGate
-        client.baseURL = baseURL
-        client.accessToken = candidate.credential.token
-        let libraryService = JellyfinLibraryService(client: client)
-        return ServerSession(
-            client: client,
-            libraryService: libraryService,
-            itemService: JellyfinItemService(client: client),
-            playbackService: JellyfinPlaybackService(client: client),
-            liveTvService: JellyfinLiveTvService(client: client),
-            musicService: JellyfinMusicService(client: client, libraryService: libraryService),
+        ServerSession(
+            backend: BackendFactory.make(
+                server: candidate.server, baseURL: baseURL, httpClient: httpClient,
+                routeGate: routeGate, token: candidate.credential.token),
             isActive: false,
             server: candidate.server,
             userID: candidate.credential.userID
         )
     }
 
+    var capabilities: BackendCapabilities { backend.capabilities }
+
     /// Loads `user` once; a server that is away gets asked again on the next refresh or route probe.
     func loadUserIfNeeded() async {
         guard !isActive, user == nil,
-              let loaded = try? await JellyfinAuthService(client: client).getCurrentUser() else { return }
+              let loaded = try? await backend.auth.getCurrentUser(userID: userID) else { return }
         user = loaded
+    }
+
+    /// The same server under a record the app rewrote (a Plex route winner or connection list).
+    func adoptRecord(_ server: JellyfinServer) {
+        self.server = server
+        connection.adopt(server)
     }
 
     func updateActive(server: JellyfinServer?, userID: String) {

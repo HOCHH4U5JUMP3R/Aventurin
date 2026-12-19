@@ -63,7 +63,7 @@ private struct MacAboutView: View {
                 .frame(width: 128, height: 128)
                 .accessibilityHidden(true)
 
-            Text(verbatim: "Sodalite")
+            Text(verbatim: "Hackmanit")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .padding(.top, 8)
 

@@ -9,7 +9,7 @@ import Foundation
 /// coalesced, because Home Customize posts one notification per toggle.
 @MainActor
 struct HomeConfigReloadTests {
-    final class MockLibraryService: JellyfinLibraryServiceProtocol, @unchecked Sendable {
+    final class MockLibraryService: LibraryBackend, @unchecked Sendable {
         /// loadContent() always starts with getLibraries, so this counts reloads.
         var getLibrariesCalls = 0
         /// Held inside getLibraries, so a test can reschedule while a load is running.
@@ -17,28 +17,28 @@ struct HomeConfigReloadTests {
 
         /// Decoded on the MainActor by the test and handed over, because the model's Decodable
         /// conformance is actor-isolated and these protocol methods are not. nil makes getItems throw.
-        var itemsResponse: JellyfinItemsResponse?
+        var itemsResponse: Page<MediaItem>?
 
         struct Unused: Error {}
 
         /// Throws so loadContent skips reconciliation and leaves the test's rowConfigs alone.
-        func getLibraries(userID: String) async throws -> [JellyfinLibrary] {
+        func getLibraries(userID: String) async throws -> [MediaLibrary] {
             getLibrariesCalls += 1
             if librariesDelay > .zero { try? await Task.sleep(for: librariesDelay) }
             throw Unused()
         }
 
-        func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
+        func getItems(userID: String, query: MediaQuery) async throws -> Page<MediaItem> {
             guard let itemsResponse else { throw Unused() }
             return itemsResponse
         }
-        func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse {
+        func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> Page<MediaItem> {
             throw Unused()
         }
-        func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse {
+        func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> Page<MediaItem> {
             throw Unused()
         }
-        func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem] {
+        func getLatestMedia(userID: String, parentID: String?, kinds: [MediaKind]?, limit: Int) async throws -> [MediaItem] {
             []
         }
         func getGenres(userID: String) async throws -> [NamedItem] { [] }
@@ -47,7 +47,7 @@ struct HomeConfigReloadTests {
     private func makeViewModel(service: MockLibraryService) -> HomeViewModel {
         let vm = HomeViewModel(
             libraryService: service,
-            imageService: JellyfinImageService(baseURLProvider: { nil }),
+            imageService: ArtworkService(baseURLProvider: { nil }),
             userID: "u1",
             serverID: "s1"
         )
@@ -106,7 +106,7 @@ struct HomeConfigReloadTests {
         let vm = makeViewModel(service: service)
 
         for index in 0..<5 {
-            vm.scheduleReload(applying: ("item-\(index)", Int64(index)))
+            vm.scheduleReload(applying: ("item-\(index)", Duration(jellyfinTicks: Int64(index))))
         }
         await waitForReload()
 
@@ -117,10 +117,10 @@ struct HomeConfigReloadTests {
     @Test func positionsAreReappliedAfterTheDebouncedReload() async throws {
         let service = MockLibraryService()
         let vm = try await viewModelShowingOneFavoriteEpisode(service: service)
-        vm.scheduleReload(applying: ("e1", 12_345))
+        vm.scheduleReload(applying: ("e1", Duration(jellyfinTicks: 12_345)))
         await waitForReload()
         let item = try #require(vm.rows.first { $0.type == .favoriteEpisodes }?.items.first)
-        #expect(item.userData?.playbackPositionTicks == 12_345)
+        #expect(item.userState?.position.jellyfinTicks == 12_345)
     }
 
     /// R-BROWSE-3: a request that lands while a scheduled load runs waits for it instead of cancelling it.
@@ -150,15 +150,15 @@ struct HomeConfigReloadTests {
     @Test func aSkippedReloadKeepsTheNewestPositionPerItem() async {
         let vm = makeViewModel(service: MockLibraryService())
         vm.isHidden = true
-        vm.scheduleReload(applying: ("a", 100))
+        vm.scheduleReload(applying: ("a", Duration(jellyfinTicks: 100)))
         await waitForReload()
-        #expect(vm.pendingPositions["a"] == 100)
-        vm.applyPlaybackPosition(itemID: "a", ticks: 400)
-        #expect(vm.pendingPositions["a"] == 400)
+        #expect(vm.pendingPositions["a"] == Duration(jellyfinTicks: 100))
+        vm.applyPlaybackPosition(itemID: "a", position: Duration(jellyfinTicks: 400))
+        #expect(vm.pendingPositions["a"] == Duration(jellyfinTicks: 400))
     }
 
-    private func decodeResponse(_ json: String) throws -> JellyfinItemsResponse {
-        try JSONDecoder().decode(JellyfinItemsResponse.self, from: Data(json.utf8))
+    private func decodeResponse(_ json: String) throws -> Page<MediaItem> {
+        try JSONDecoder().decodeJellyfinItemsResponse(from: Data(json.utf8))
     }
 
     private func viewModelShowingOneFavoriteEpisode(

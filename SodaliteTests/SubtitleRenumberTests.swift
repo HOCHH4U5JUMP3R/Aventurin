@@ -9,11 +9,11 @@ import Foundation
 struct SubtitleRenumberTests {
 
     private func stream(_ index: Int, language: String, external: Bool, codec: String = "subrip",
-                        title: String? = nil) -> MediaStream {
-        MediaStream(index: index, type: .subtitle, codec: codec, language: language,
+                        title: String? = nil) -> MediaTrack {
+        MediaTrack(index: index, kind: .subtitle, codec: codec, language: language,
                     displayTitle: nil, title: title, isDefault: nil, isForced: nil,
                     isExternal: external, height: nil, width: nil, channels: nil,
-                    videoRange: nil, videoRangeType: nil, averageFrameRate: nil,
+                    dynamicRange: nil, averageFrameRate: nil,
                     realFrameRate: nil, profile: nil, bitRate: nil, dvProfile: nil)
     }
 
@@ -56,8 +56,8 @@ struct SubtitleRenumberTests {
     }
 
     @Test func deletingAnExternalRefreshesBothListsAndTheActiveEmbeddedPick() throws {
-        let item = try JSONDecoder().decode(
-            JellyfinItem.self, from: Data(#"{"Id":"m","Name":"m","Type":"Movie"}"#.utf8))
+        let item = try JSONDecoder().decodeJellyfinItem(
+            from: Data(#"{"Id":"m","Name":"m","Type":"Movie"}"#.utf8))
         let vm = PlayerViewModel(
             item: item, startFromBeginning: false, playbackService: RecordingPlaybackService(), userID: "u",
             preferences: PlaybackPreferences(store: UserDefaults(suiteName: "test.renumber.\(UUID())")!))

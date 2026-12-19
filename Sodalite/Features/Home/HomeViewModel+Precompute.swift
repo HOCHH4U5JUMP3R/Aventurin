@@ -22,7 +22,7 @@ extension HomeViewModel {
         let disc = inputs.discoverService
         let uid = inputs.userID
 
-        // Build the TMDB map on MainActor first (tmdbID + CatalogProviders.networks are MainActor-isolated under default isolation). Slim fields on this 10 000-item all-library scan: only tmdbID + image tags are read, so homeRowFields + ProviderIds is all we need; defaultFields would pull People/MediaStreams/Chapters for the whole library, by far the biggest Home download (Sodalite#12).
+        // Build the TMDB map on MainActor first (tmdbID + CatalogProviders.networks are MainActor-isolated under default isolation). Slim fields on this 10 000-item all-library scan: only tmdbID + image tags are read, so the row field level + ProviderIds is all we need; defaultFields would pull People/MediaStreams/Chapters for the whole library, by far the biggest Home download (Sodalite#12).
         let allItemsQuery = ProviderMatchMerging.libraryScanQuery()
         // A failed/cancelled scan must NOT proceed with an empty tmdbMap: the resolve pass would then find only studio matches and overwrite good FilterCache with shrunken lists (TMDB-augment-only providers like Paramount+ would count 0 and hide for the session).
         guard let allItems = try? await lib.getItems(
@@ -34,11 +34,11 @@ extension HomeViewModel {
         // Only secondaries whose scan answered take part further down: a dead one would otherwise
         // cost one deadline per provider.
         var secondaries: [HomeSource] = []
-        var secondaryMaps: [[String: JellyfinItem]] = []
+        var secondaryMaps: [[String: MediaItem]] = []
         for source in inputs.secondaries {
             // Each scan is one of the app's biggest requests; a superseded pass must not start the next (BRW-206).
             guard !Task.isCancelled else { return }
-            let run: @MainActor @Sendable () async -> [JellyfinItem]? = {
+            let run: @MainActor @Sendable () async -> [MediaItem]? = {
                 try? await source.libraryService.getItems(userID: source.userID, query: allItemsQuery).items
             }
             guard let items = await Deadline.race(secondaryPassDeadline, { await run() }) ?? nil else { continue }
@@ -63,8 +63,8 @@ extension HomeViewModel {
         // Detached so the task-group closures don't inherit MainActor isolation.
         let resolveTask = Task.detached(priority: .utility) {
             await withTaskGroup(
-                of: (Int, [JellyfinItem]).self,
-                returning: [(Int, [JellyfinItem])].self
+                of: (Int, [MediaItem]).self,
+                returning: [(Int, [MediaItem])].self
             ) { group in
                 var iter = providerInfos.makeIterator()
                 let maxConcurrent = 4
@@ -80,7 +80,7 @@ extension HomeViewModel {
                         return (info.id, items)
                     }
                 }
-                var collected: [(Int, [JellyfinItem])] = []
+                var collected: [(Int, [MediaItem])] = []
                 while let result = await group.next() {
                     collected.append(result)
                     if let next = iter.next() {
@@ -100,7 +100,7 @@ extension HomeViewModel {
         // A detached task doesn't inherit cancellation on its own; without the handler, cancelling
         // providerCountsTask left this resolve running to completion (33 Jellyfin + ~190 Seerr
         // requests) while the replacement pass started a second one (Audit 2026-09-25 BROWSE-4).
-        let resolved: [(Int, [JellyfinItem])] = await withTaskCancellationHandler {
+        let resolved: [(Int, [MediaItem])] = await withTaskCancellationHandler {
             await resolveTask.value
         } onCancel: {
             resolveTask.cancel()
@@ -118,19 +118,19 @@ extension HomeViewModel {
             for index in combined.indices {
                 guard !Task.isCancelled else { return }
                 guard let info = providerInfos.first(where: { $0.id == combined[index].0 }) else { continue }
-                let studioQuery = ItemQuery(
-                    includeItemTypes: [.movie, .series],
-                    sortBy: "SortName",
-                    sortOrder: "Ascending",
-                    limit: 200,
+                let studioQuery = MediaQuery(
+                    kinds: [.movie, .series],
+                    sort: [.title],
+                    direction: .ascending,
+                    page: .first(200),
                     studioNames: info.studioNames,
-                    fields: JellyfinEndpoint.homeRowFields
+                    fields: .row
                 )
-                let run: @MainActor @Sendable () async -> [JellyfinItem]? = {
+                let run: @MainActor @Sendable () async -> [MediaItem]? = {
                     try? await source.libraryService.getItems(userID: source.userID, query: studioQuery).items
                 }
                 guard let studio = await Deadline.race(secondaryPassDeadline, { await run() }) ?? nil, !studio.isEmpty else { continue }
-                let stamped = studio.map { item -> JellyfinItem in
+                let stamped = studio.map { item -> MediaItem in
                     var copy = item
                     if copy.serverID == nil { copy.serverID = source.serverID }
                     return copy
@@ -144,7 +144,7 @@ extension HomeViewModel {
 
     private struct PassInputs {
         let pending: Bool
-        let libraryService: JellyfinLibraryServiceProtocol
+        let libraryService: LibraryBackend
         let discoverService: SeerrDiscoverServiceProtocol?
         let userID: String
         /// A combined Home's other servers (Sodalite#85); empty with one server.
@@ -161,7 +161,7 @@ extension HomeViewModel {
     static let secondaryPassDeadline: Duration = .seconds(60)
 
     /// MainActor: write counts + cache + sample backdrop per provider.
-    private func applyProviderCounts(_ resolved: [(Int, [JellyfinItem])], region: String) {
+    private func applyProviderCounts(_ resolved: [(Int, [MediaItem])], region: String) {
         for (providerID, items) in resolved {
             providerItemCounts[providerID] = items.count
             FilterCache.shared.setHomeFilterItems(
@@ -192,16 +192,16 @@ extension HomeViewModel {
         let genreNames = inputs.genreNames
         // A combined Home pre-warms the same merged first page its genre grid opens on (Sodalite#85).
         if inputs.sources.count > 1 {
-            var resolved: [(String, [JellyfinItem])] = []
+            var resolved: [(String, [MediaItem])] = []
             for name in genreNames {
                 guard !Task.isCancelled else { return }
-                let query = ItemQuery(
-                    includeItemTypes: [.movie, .series],
-                    sortBy: "SortName",
-                    sortOrder: "Ascending",
-                    limit: 50,
+                let query = MediaQuery(
+                    kinds: [.movie, .series],
+                    sort: [.title],
+                    direction: .ascending,
+                    page: .first(50),
                     genres: [name],
-                    fields: JellyfinEndpoint.homeRowFields
+                    fields: .row
                 )
                 let pager = MergedPager(sources: MergedPager.sources(from: inputs.sources, query: query),
                                         sort: .default, pageSize: 50)
@@ -216,21 +216,21 @@ extension HomeViewModel {
 
         let resolveTask = Task.detached(priority: .utility) {
             await withTaskGroup(
-                of: (String, [JellyfinItem]).self,
-                returning: [(String, [JellyfinItem])].self
+                of: (String, [MediaItem]).self,
+                returning: [(String, [MediaItem])].self
             ) { group in
                 var iter = genreNames.makeIterator()
                 let maxConcurrent = 4
 
                 func enqueue(_ name: String) {
                     group.addTask {
-                        let query = ItemQuery(
-                            includeItemTypes: [.movie, .series],
-                            sortBy: "SortName",
-                            sortOrder: "Ascending",
-                            limit: 50,
+                        let query = MediaQuery(
+                            kinds: [.movie, .series],
+                            sort: [.title],
+                            direction: .ascending,
+                            page: .first(50),
                             genres: [name],
-                            fields: JellyfinEndpoint.homeRowFields
+                            fields: .row
                         )
                         let items = (try? await lib.getItems(
                             userID: uid, query: query
@@ -243,7 +243,7 @@ extension HomeViewModel {
                     guard let next = iter.next() else { break }
                     enqueue(next)
                 }
-                var collected: [(String, [JellyfinItem])] = []
+                var collected: [(String, [MediaItem])] = []
                 while let result = await group.next() {
                     collected.append(result)
                     if let next = iter.next() { enqueue(next) }
@@ -253,7 +253,7 @@ extension HomeViewModel {
         }
         // Mirrors runProviderCounts: a detached task doesn't inherit cancellation on its own
         // (Audit 2026-09-25 BROWSE-4).
-        let resolved: [(String, [JellyfinItem])] = await withTaskCancellationHandler {
+        let resolved: [(String, [MediaItem])] = await withTaskCancellationHandler {
             await resolveTask.value
         } onCancel: {
             resolveTask.cancel()
@@ -266,7 +266,7 @@ extension HomeViewModel {
 
     private struct GenrePassInputs {
         let genreNames: [String]
-        let libraryService: JellyfinLibraryServiceProtocol
+        let libraryService: LibraryBackend
         let userID: String
         let sources: [HomeSource]
     }
@@ -281,7 +281,7 @@ extension HomeViewModel {
         return GenrePassInputs(genreNames: genreNames, libraryService: libraryService, userID: userID, sources: sources)
     }
 
-    private func applyGenreCaches(_ resolved: [(String, [JellyfinItem])]) {
+    private func applyGenreCaches(_ resolved: [(String, [MediaItem])]) {
         // MainActor cache writes (the detached closure can't see FilterCache.shared's non-isolation under strict concurrency).
         for (name, items) in resolved where !items.isEmpty {
             FilterCache.shared.setHomeFilterItems(
@@ -303,24 +303,24 @@ extension HomeViewModel {
     private static func resolveProviderItems(
         info: ProviderResolveInfo,
         region: String,
-        tmdbMap: [String: JellyfinItem],
-        libraryService: JellyfinLibraryServiceProtocol,
+        tmdbMap: [String: MediaItem],
+        libraryService: LibraryBackend,
         discoverService: SeerrDiscoverServiceProtocol?,
         userID: String
-    ) async -> [JellyfinItem] {
-        let studioQuery = ItemQuery(
-            includeItemTypes: [.movie, .series],
-            sortBy: "SortName",
-            sortOrder: "Ascending",
-            limit: 200,
+    ) async -> [MediaItem] {
+        let studioQuery = MediaQuery(
+            kinds: [.movie, .series],
+            sort: [.title],
+            direction: .ascending,
+            page: .first(200),
             studioNames: info.studioNames,
-            fields: JellyfinEndpoint.homeRowFields
+            fields: .row
         )
         let studioItems = (try? await libraryService.getItems(
             userID: userID, query: studioQuery
         ).items) ?? []
 
-        var phase2Items: [JellyfinItem] = []
+        var phase2Items: [MediaItem] = []
         if let watchID = info.watchProviderID, let discover = discoverService {
             let providerTmdbIDs = await discover.collectWatchProviderTmdbIDs(
                 providerID: watchID, region: region
@@ -340,9 +340,9 @@ extension HomeViewModel {
         let providers = CatalogProviders.networks.filter { !resolvedIDs.contains($0.id) }
         guard !providers.isEmpty else { return }
         // Stage 1 collects a Sendable sample item per provider; URL construction (imageService isn't Sendable) happens on MainActor in stage 2.
-        let pairs: [(Int, JellyfinItem)] = await withTaskGroup(
-            of: (Int, JellyfinItem?).self,
-            returning: [(Int, JellyfinItem)].self
+        let pairs: [(Int, MediaItem)] = await withTaskGroup(
+            of: (Int, MediaItem?).self,
+            returning: [(Int, MediaItem)].self
         ) { group in
             // Bounded fan-out: at most maxConcurrent queries enqueued, not all ~33, so suspended tasks don't pile onto the HTTPClient limiter at once.
             var iter = providers.makeIterator()
@@ -350,12 +350,12 @@ extension HomeViewModel {
 
             func enqueue(_ provider: CatalogProvider) {
                 group.addTask {
-                    let query = ItemQuery(
-                        includeItemTypes: [.movie, .series],
-                        sortBy: "Random",
-                        limit: 1,
+                    let query = MediaQuery(
+                        kinds: [.movie, .series],
+                        sort: [.random],
+                        page: .first(1),
                         studioNames: provider.jellyfinStudioNames,
-                        fields: JellyfinEndpoint.homeRowFields
+                        fields: .row
                     )
                     let item = try? await lib.getItems(userID: uid, query: query).items.first
                     return (provider.id, item)
@@ -366,7 +366,7 @@ extension HomeViewModel {
                 guard let next = iter.next() else { break }
                 enqueue(next)
             }
-            var collected: [(Int, JellyfinItem)] = []
+            var collected: [(Int, MediaItem)] = []
             for await (id, item) in group {
                 if let item { collected.append((id, item)) }
                 if let next = iter.next() { enqueue(next) }
@@ -377,7 +377,7 @@ extension HomeViewModel {
         owner()?.applyProviderBackdrops(pairs)
     }
 
-    private func applyProviderBackdrops(_ pairs: [(Int, JellyfinItem)]) {
+    private func applyProviderBackdrops(_ pairs: [(Int, MediaItem)]) {
         for (id, item) in pairs {
             if let url = imageService.backdropURL(for: item, maxWidth: ImageWidth.wideCard)
                 ?? imageService.posterURL(for: item, maxWidth: ImageWidth.wideCard) {

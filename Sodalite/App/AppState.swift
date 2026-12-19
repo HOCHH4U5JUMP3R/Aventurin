@@ -8,7 +8,7 @@ final class AppState {
 
     var isAuthenticated = false
     var activeServer: JellyfinServer?
-    var activeUser: JellyfinUser?
+    var activeUser: UserProfile?
     /// Starts `true` so the splash covers the first frame, else the underlying view flashes before AppRouter flips it.
     var isLoading = true
 
@@ -45,10 +45,17 @@ final class AppState {
     /// picker and clears it; the current session stands until a profile there is picked.
     var pendingProfilePickerServerID: String?
 
+    /// Jellyfin records that turned out to be Silo's compatibility layer, by record id (spec 5.8).
+    /// Home shows the move banner for the active one.
+    var siloCompatVerdicts: [String: SiloCompatVerdict] = [:]
+
     /// Name of the profile whose saved sign-in the server refused, set by the paths that drop it
     /// (Sodalite#90). The picker the session lands on says so once and clears it, so a card that
     /// disappears is explained on the screen it disappeared from.
     var rejectedProfileName: String?
+    /// A Plex Home user whose PIN was right but who has no access to the server it was entered on,
+    /// so its card left that server. The picker says so once and clears it.
+    var plexNoAccessProfileName: String?
 
     /// Bumped by the deep-link path to dismiss a presented player before the new sheet, else a TopShelf tap brings the app forward with the stale player on top. Detail views driving a PlayerLauncher clear showPlayer on change.
     var requestPlayerDismissal: Int = 0
@@ -103,7 +110,7 @@ final class AppState {
         activeSeerrServer != nil && activeSeerrUser != nil
     }
 
-    func setAuthenticated(server: JellyfinServer, user: JellyfinUser) {
+    func setAuthenticated(server: JellyfinServer, user: UserProfile) {
         activeServer = server
         activeUser = user
         isAuthenticated = true
@@ -111,19 +118,6 @@ final class AppState {
         // let the box you just left speak for the one you just picked, for the two seconds until
         // its own probe lands (Sodalite#122).
         serverReachability = .unknown
-    }
-
-    /// Replaces activeUser.name + .policy (preserving other fields) after a profile switch/restore once getCurrentUser() returns the server's own view: policy, else the keychain stub's policy: nil keeps permission-gated UI hidden until logout/login; name, because the keychain bootstrap can carry another server's profile name from an install predating the per-server name resolution.
-    func updateActiveUserIdentity(name: String, policy: JellyfinUser.Policy?) {
-        guard let current = activeUser else { return }
-        activeUser = JellyfinUser(
-            id: current.id,
-            name: name,
-            serverID: current.serverID,
-            hasPassword: current.hasPassword,
-            primaryImageTag: current.primaryImageTag,
-            policy: policy
-        )
     }
 
     /// Whether a session on `session` may transcode video (Sodalite#202), by the policy of the account

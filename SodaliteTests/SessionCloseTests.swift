@@ -8,14 +8,13 @@ import AetherEngine
 @MainActor
 struct SessionCloseTests {
 
-    private func episode() throws -> JellyfinItem {
-        try JSONDecoder().decode(
-            JellyfinItem.self,
+    private func episode() throws -> MediaItem {
+        try JSONDecoder().decodeJellyfinItem(
             from: Data(#"{"Id":"ep-1","Name":"Episode","Type":"Episode","SeriesId":"show-1","RunTimeTicks":36000000000}"#.utf8)
         )
     }
 
-    private func makeViewModel(_ service: RecordingPlaybackService, item: JellyfinItem? = nil) throws -> PlayerViewModel {
+    private func makeViewModel(_ service: RecordingPlaybackService, item: MediaItem? = nil) throws -> PlayerViewModel {
         let suite = "test.sessionClose.\(UUID().uuidString)"
         return PlayerViewModel(
             item: try item ?? episode(),
@@ -26,20 +25,21 @@ struct SessionCloseTests {
         )
     }
 
-    private let channel = JellyfinChannel(id: "ch-1", name: "One", channelNumber: "1",
-                                          imageTags: nil, currentProgram: nil, userData: nil)
+    private let channel = Channel(id: "ch-1", name: "One", channelNumber: "1",
+                                          currentProgram: nil)
 
     private func makeLiveViewModel(_ service: RecordingPlaybackService,
-                                   liveTv: JellyfinLiveTvServiceProtocol? = nil) -> PlayerViewModel {
+                                   liveTv: LiveTVBackend? = nil) -> PlayerViewModel {
         PlayerViewModel(
-            item: JellyfinItem(liveChannel: channel, program: nil),
+            item: MediaItem(liveChannel: channel, program: nil),
             startFromBeginning: true,
             playbackService: service,
             userID: "user",
             preferences: PlaybackPreferences(store: UserDefaults(suiteName: "test.sessionClose.\(UUID())")!),
             isLiveSession: true,
             liveChannel: channel,
-            liveTvService: liveTv)
+            liveTvService: liveTv,
+            livePlayback: service)
     }
 
     private func settle(_ service: RecordingPlaybackService, kills: Int) async {
@@ -174,7 +174,7 @@ struct SessionCloseTests {
         }
         defer { NotificationCenter.default.removeObserver(token) }
 
-        vm.makeServerSessionClose(positionTicks: 1_000)()
+        vm.makeServerSessionClose(position: Duration(jellyfinTicks: 1_000))()
         await settle(service, kills: 1)
 
         #expect(vm.traktScrobbleState == nil)
@@ -189,8 +189,8 @@ struct SessionCloseTests {
         vm.hasReportedStart = true
         vm.playSessionID = "ps-1"
         vm.traktScrobbleState = ("ep-1", true)
-        vm.nextEpisode = try JSONDecoder().decode(
-            JellyfinItem.self, from: Data(#"{"Id":"ep-2","Name":"Next","Type":"Episode"}"#.utf8))
+        vm.nextEpisode = try JSONDecoder().decodeJellyfinItem(
+            from: Data(#"{"Id":"ep-2","Name":"Next","Type":"Episode"}"#.utf8))
 
         await vm.playNextEpisode()
         await settle(service, kills: 1)
@@ -212,11 +212,11 @@ struct SessionCloseTests {
         vm.liveTunerCloseSettle = 0.3
         vm.hasReportedStart = true
         vm.playSessionID = "ps-live"
-        vm.activeLiveStreamID = "tuner-1"
+        vm.activeLiveTuner = LiveTunerHandle(rawValue: "tuner-1")
         vm.canRetryAfterOutage = true
 
         vm.retryAfterOutage()
-        #expect(vm.activeLiveStreamID == nil)
+        #expect(vm.activeLiveTuner == nil)
         #expect(vm.hostLoadActive)
         await gate.arrival(1)
         // Well past the gate's settle window: the reopen still waits for the close.
@@ -244,12 +244,12 @@ struct SessionCloseTests {
         let vm = makeLiveViewModel(service)
         vm.zapLineup = LiveChannelLineup(channels: [
             channel,
-            JellyfinChannel(id: "ch-2", name: "Two", channelNumber: "2", imageTags: nil, currentProgram: nil, userData: nil),
+            Channel(id: "ch-2", name: "Two", channelNumber: "2", currentProgram: nil),
         ])
         vm.liveTunerCloseSettle = 0.3
         vm.hasReportedStart = true
         vm.playSessionID = "ps-live"
-        vm.activeLiveStreamID = "tuner-1"
+        vm.activeLiveTuner = LiveTunerHandle(rawValue: "tuner-1")
         vm.canRetryAfterOutage = true
         var zapStarts: [String] = []
         vm.zapStartPlayback = { zapStarts.append(vm.liveChannel?.id ?? "?") }
@@ -274,8 +274,8 @@ struct SessionCloseTests {
         let vm = try makeViewModel(service)
         vm.hasReportedStart = true
         vm.playSessionID = "ps-1"
-        vm.nextEpisode = try JSONDecoder().decode(
-            JellyfinItem.self, from: Data(#"{"Id":"ep-2","Name":"Next","Type":"Episode"}"#.utf8))
+        vm.nextEpisode = try JSONDecoder().decodeJellyfinItem(
+            from: Data(#"{"Id":"ep-2","Name":"Next","Type":"Episode"}"#.utf8))
         vm.progressReportsHeldForSuspension = true
 
         await vm.advanceAfterCountdown()
@@ -317,18 +317,18 @@ struct SessionCloseTests {
         let vm = makeLiveViewModel(service)
         vm.hasReportedStart = true
         vm.playSessionID = "ps-old"
-        vm.activeLiveStreamID = "tuner-old"
+        vm.activeLiveTuner = LiveTunerHandle(rawValue: "tuner-old")
 
         let close = Task { await vm.closeLiveSessionServerSide() }
         await gate.arrival(1)
         vm.playSessionID = "ps-new"
-        vm.activeLiveStreamID = "tuner-new"
+        vm.activeLiveTuner = LiveTunerHandle(rawValue: "tuner-new")
         vm.hasReportedStart = true
         gate.open()
         await close.value
         await waitUntil { service.closedLiveStreams.count >= 1 }
 
-        #expect(vm.activeLiveStreamID == "tuner-new")
+        #expect(vm.activeLiveTuner?.rawValue == "tuner-new")
         #expect(vm.hasReportedStart)
         #expect(service.closedLiveStreams == ["tuner-old"])
     }
@@ -342,7 +342,7 @@ struct SessionCloseTests {
         let vm = makeLiveViewModel(service)
         vm.hasReportedStart = true
         vm.playSessionID = "ps-1"
-        vm.activeLiveStreamID = "tuner-1"
+        vm.activeLiveTuner = LiveTunerHandle(rawValue: "tuner-1")
 
         let first = Task { await vm.closeLiveSessionServerSide() }
         await gate.arrival(1)
@@ -364,8 +364,8 @@ struct SessionCloseTests {
 
         let adopt = Task { await vm.adoptCurrentLiveProgram(channel: channel, service: liveTv) }
         await gate.arrival(1)
-        let other = JellyfinChannel(id: "ch-2", name: "Two", channelNumber: "2",
-                                    imageTags: nil, currentProgram: nil, userData: nil)
+        let other = Channel(id: "ch-2", name: "Two", channelNumber: "2",
+                                    currentProgram: nil)
         vm.resetLiveSessionState(switchingTo: other)
         gate.open()
         _ = await adopt.value
@@ -374,38 +374,38 @@ struct SessionCloseTests {
         #expect(vm.liveChannel?.id == "ch-2")
     }
 
-    private static func program(on channelID: String) throws -> JellyfinProgram {
+    private static func program(on channelID: String) throws -> Program {
         let now = Date()
-        return JellyfinProgram(
+        return Program(
             id: "p-\(channelID)", channelId: channelID, channelName: "x", name: "Old Show", overview: nil,
             startDate: now.addingTimeInterval(-600), endDate: now.addingTimeInterval(600),
-            genres: nil, imageTags: nil, isLive: nil, isNews: nil, isMovie: nil,
+            genres: nil, isLive: nil, isNews: nil, isMovie: nil,
             isSeries: nil, isKids: nil, isSports: nil, seriesName: nil,
             parentIndexNumber: nil, indexNumber: nil, episodeTitle: nil,
             timerId: nil, seriesTimerId: nil)
     }
 }
 
-private final class GatedProgramsService: JellyfinLiveTvServiceProtocol, @unchecked Sendable {
+private final class GatedProgramsService: LiveTVBackend, @unchecked Sendable {
     let gate: TestGate
-    let program: JellyfinProgram
-    init(gate: TestGate, program: JellyfinProgram) { self.gate = gate; self.program = program }
+    let program: Program
+    init(gate: TestGate, program: Program) { self.gate = gate; self.program = program }
 
-    func getPrograms(channelIDs: [String], userID: String, start: Date, end: Date) async throws -> [JellyfinProgram] {
+    func getPrograms(channelIDs: [String], userID: String, start: Date, end: Date) async throws -> [Program] {
         await gate.pass()
         return [program]
     }
-    func getRecommendedPrograms(userID: String, category: LiveProgramCategory, limit: Int) async throws -> [JellyfinProgram] { [] }
+    func getRecommendedPrograms(userID: String, category: LiveProgramCategory, limit: Int) async throws -> [Program] { [] }
     func getChannels(userID: String, startIndex: Int, limit: Int,
-                     filter: GuideFilter) async throws -> LiveTvChannelsResponse {
-        LiveTvChannelsResponse(items: [], totalRecordCount: 0)
+                     filter: GuideFilter) async throws -> ChannelPage {
+        ChannelPage(items: [], totalRecordCount: 0)
     }
-    func getGuideInfo() async throws -> JellyfinGuideInfo { JellyfinGuideInfo(startDate: nil, endDate: nil) }
-    func getProgramIndex(userID: String, window: GuideProgramWindow, genres: String?, category: GuideFilter.Category?, cap: Int) async throws -> [JellyfinProgram] { [] }
+    func getGuideInfo() async throws -> GuideRange { GuideRange(startDate: nil, endDate: nil) }
+    func getProgramIndex(userID: String, window: GuideProgramWindow, genres: String?, category: GuideFilter.Category?, cap: Int) async throws -> [Program] { [] }
     func setFavorite(userID: String, channelID: String, isFavorite: Bool) async throws {}
-    func getRecordings(userID: String, isInProgress: Bool?) async throws -> [JellyfinItem] { [] }
-    func getTimers() async throws -> [LiveTvTimer] { [] }
-    func getSeriesTimers() async throws -> [LiveTvSeriesTimer] { [] }
+    func getRecordings(userID: String, isInProgress: Bool?) async throws -> [MediaItem] { [] }
+    func getTimers() async throws -> [RecordingTimer] { [] }
+    func getSeriesTimers() async throws -> [SeriesRecordingRule] { [] }
     func createTimer(programID: String) async throws {}
     func cancelTimer(timerID: String) async throws {}
     func createSeriesTimer(programID: String) async throws {}

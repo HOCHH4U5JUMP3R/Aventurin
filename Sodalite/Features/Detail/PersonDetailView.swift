@@ -32,7 +32,7 @@ struct PersonDetailView: View {
 
     @State private var viewModel: PersonDetailViewModel?
 
-    @State private var navigateToJellyfinItem: JellyfinItem?
+    @State private var navigateToLibraryItem: MediaItem?
     @State private var navigateToSeerrMedia: SeerrMedia?
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
@@ -53,7 +53,7 @@ struct PersonDetailView: View {
         content
             .themedStaticBackground()
             .hidesShellTabBar()
-        .navigationDestination(item: $navigateToJellyfinItem) { item in
+        .navigationDestination(item: $navigateToLibraryItem) { item in
             DetailRouterView(item: item)
                 .detailCoverPush()
         }
@@ -182,8 +182,8 @@ struct PersonDetailView: View {
             HorizontalMediaRow(
                 title: "person.library.movies",
                 items: library.movies,
-                imageURLProvider: { dependencies.jellyfinImageService.posterURL(for: $0) },
-                onItemSelected: { navigateToJellyfinItem = $0 },
+                imageURLProvider: { dependencies.artworkService.posterURL(for: $0) },
+                onItemSelected: { navigateToLibraryItem = $0 },
                 inset: contentInset
             )
         }
@@ -191,8 +191,8 @@ struct PersonDetailView: View {
             HorizontalMediaRow(
                 title: "person.library.series",
                 items: library.series,
-                imageURLProvider: { dependencies.jellyfinImageService.posterURL(for: $0) },
-                onItemSelected: { navigateToJellyfinItem = $0 },
+                imageURLProvider: { dependencies.artworkService.posterURL(for: $0) },
+                onItemSelected: { navigateToLibraryItem = $0 },
                 inset: contentInset
             )
         }
@@ -200,12 +200,12 @@ struct PersonDetailView: View {
             HorizontalMediaRow(
                 title: "person.library.episodes",
                 items: library.episodes,
-                imageURLProvider: { dependencies.jellyfinImageService.episodeThumbnailURL(for: $0) },
+                imageURLProvider: { dependencies.artworkService.episodeThumbnailURL(for: $0) },
                 fallbackURLProvider: {
-                    dependencies.jellyfinImageService.parentBackdropURL(
+                    dependencies.artworkService.parentBackdropURL(
                         for: $0, maxWidth: ImageWidth.wideCard)
                 },
-                onItemSelected: { navigateToJellyfinItem = $0 },
+                onItemSelected: { navigateToLibraryItem = $0 },
                 cardStyle: .landscape,
                 inset: contentInset
             )
@@ -306,7 +306,7 @@ struct PersonDetailView: View {
             return SeerrImageURL.profile(path: path, size: .h632)
         }
         guard let id = profile?.jellyfinPersonID else { return nil }
-        return dependencies.jellyfinImageService.personImageURL(
+        return dependencies.artworkService.personImageURL(
             personID: id, tag: profile?.jellyfinImageTag, maxWidth: ImageWidth.avatar, serverID: session.server?.id
         )
     }
@@ -318,7 +318,7 @@ struct PersonDetailView: View {
     private func bootstrap() async {
         guard viewModel == nil else { return }
         let vm = PersonDetailViewModel(
-            itemService: session.itemService,
+            itemService: session.backend.items,
             mediaService: dependencies.seerrMediaService,
             searchService: dependencies.seerrSearchService,
             // Deliberately not tied to the Catalog tab: hiding it silently dropped the filmography, which read as a missing feature (Sodalite#143).
@@ -344,10 +344,10 @@ struct PersonDetailView: View {
             let status = media.mediaInfo?.status
             if status == .available || status == .partiallyAvailable,
                let userID = sessionUserID,
-               let item = try? await session.itemService.findByTmdbID(
+               let item = try? await session.backend.items.findByTmdbID(
                    userID: userID, tmdbID: media.id, searchTerm: media.displayTitle
                ) {
-                navigateToJellyfinItem = item
+                navigateToLibraryItem = item
                 return
             }
             navigateToSeerrMedia = media

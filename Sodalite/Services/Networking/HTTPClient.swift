@@ -188,6 +188,12 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             throw await Self.transportFailure(error, url: urlRequest.url)
         }
 
+        // The policy keeps a stored answer from being read; URLSession still stores the new one,
+        // which must not sit on disk for the next profile either.
+        if endpoint.bypassesResponseCache {
+            session.configuration.urlCache?.removeCachedResponse(for: urlRequest)
+        }
+
         guard let httpResponse = response as? HTTPURLResponse else {
             throw APIError.invalidResponse
         }
@@ -212,6 +218,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
                     )
                 )
             }
+            if endpoint.returnsErrorResponses { return (data, httpResponse) }
             if httpResponse.statusCode == 401 {
                 throw APIError.unauthorized(message: APIError.extractErrorMessage(from: data))
             }
@@ -265,6 +272,14 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             components = URLComponents(url: baseURL.appendingPathComponent(endpoint.path), resolvingAgainstBaseURL: true)
         }
         components?.percentEncodedQueryItems = Self.percentEncoded(endpoint.queryItems)
+        // Only Plex's recording template sets a prefix. One that is not a valid encoded query is
+        // refused rather than left out, since the request would mean something else without it.
+        if let prefix = endpoint.percentEncodedQueryPrefix {
+            guard Self.isPercentEncodedQuery(prefix) else { throw APIError.invalidURL }
+            let rest = components?.percentEncodedQuery
+            components?.percentEncodedQuery = [prefix, rest]
+                .compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "&")
+        }
 
         guard let url = components?.url, !Self.navigatesUpward(url) else {
             throw APIError.invalidURL
@@ -272,6 +287,7 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
 
         var request = URLRequest(url: url)
         request.httpMethod = endpoint.method.rawValue
+        if endpoint.bypassesResponseCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
         // Endpoints may override the 30s default (e.g. fire-and-forget session-progress writes surviving a slow CDN hiccup, Sodalite#12).
         request.timeoutInterval = endpoint.timeoutInterval ?? 30
 
@@ -279,7 +295,10 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
             request.setValue(value, forHTTPHeaderField: key)
         }
 
-        if let body = endpoint.body {
+        if let encoded = endpoint.encodedBody {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = encoded
+        } else if let body = endpoint.body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try encoder.encode(AnyEncodable(body))
         }
@@ -305,6 +324,14 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
                 value: item.value.map { $0.addingPercentEncoding(withAllowedCharacters: queryValueAllowed) ?? $0 }
             )
         }
+    }
+
+    /// Whether `query` can go into `URLComponents.percentEncodedQuery` as it is: only query
+    /// characters and well-formed escapes. The setter traps on anything else.
+    nonisolated static func isPercentEncodedQuery(_ query: String) -> Bool {
+        guard query.removingPercentEncoding != nil else { return false }
+        let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%"))
+        return query.unicodeScalars.allSatisfy(allowed.contains)
     }
 
     /// Does this path still contain a `.` or `..` segment the server would resolve away?

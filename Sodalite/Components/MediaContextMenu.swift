@@ -18,9 +18,9 @@ extension EnvironmentValues {
 /// Always equal: its one publisher (Home) routes into state storage that outlives every render, so
 /// a fresh closure per render changes nothing a reader needs to see.
 struct PlayMediaItemAction: Equatable {
-    let perform: (JellyfinItem, _ fromBeginning: Bool) -> Void
+    let perform: (MediaItem, _ fromBeginning: Bool) -> Void
 
-    func callAsFunction(_ item: JellyfinItem, fromBeginning: Bool = false) { perform(item, fromBeginning) }
+    func callAsFunction(_ item: MediaItem, fromBeginning: Bool = false) { perform(item, fromBeginning) }
 
     static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
@@ -28,9 +28,9 @@ struct PlayMediaItemAction: Equatable {
 /// Always equal, for the same reason as `PlayMediaItemAction`. Also carries Remove All History,
 /// which takes the same card and is published by the same rows.
 struct DropSeriesAction: Equatable {
-    let perform: (JellyfinItem) -> Void
+    let perform: (MediaItem) -> Void
 
-    func callAsFunction(_ item: JellyfinItem) { perform(item) }
+    func callAsFunction(_ item: MediaItem) { perform(item) }
 
     static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
@@ -43,23 +43,63 @@ extension View {
     ///
     /// On tvOS the remote's Play button on the focused card starts the same playback as the menu's
     /// Play (Sodalite#196), the way the TV app, Netflix and Hulu answer it.
-    func mediaContextMenu(for item: JellyfinItem, open: @escaping (JellyfinItem) -> Void) -> some View {
-        contextMenu { MediaContextMenu(item: item, open: open) }
+    func mediaContextMenu(for item: MediaItem, open: @escaping (MediaItem) -> Void) -> some View {
+        modifier(MediaContextMenuHost(item: item, open: open))
             .modifier(PlayButtonStartsPlayback(item: item))
     }
 }
 
+/// Holds the card's download request, because a context menu closes before anything it starts could
+/// ask a question. The quality dialog hangs off the card itself (on iPad, a popover at the card) and
+/// not off a shell-level host, because cards also live inside detail covers, where a dialog from the
+/// shell under the cover would never show.
+private struct MediaContextMenuHost: ViewModifier {
+    let item: MediaItem
+    let open: (MediaItem) -> Void
+
+    #if os(tvOS)
+    func body(content: Content) -> some View {
+        content.contextMenu { MediaContextMenu(item: item, open: open, requestDownload: nil) }
+    }
+    #else
+    @State private var downloadTarget: DownloadTarget?
+    @Environment(\.dependencies) private var dependencies
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                MediaContextMenu(item: item, open: open) { requestDownload() }
+            }
+            .downloadRungDialog(target: $downloadTarget)
+    }
+
+    /// A list card carries no MediaSources, so the dialog would have no sizes and the download would
+    /// take the server's first version instead of the one Play starts. The fetch also puts the
+    /// dialog after the menu's dismissal, which a presentation during it can collide with.
+    private func requestDownload() {
+        downloadTarget = nil
+        let card = item
+        let session = dependencies.sessionRegistry.session(for: card)
+        Task {
+            var detail = (try? await session.backend.items.getItemDetail(userID: session.userID, itemID: card.id)) ?? card
+            detail.serverID = card.serverID
+            downloadTarget = .item(detail, sourceID: nil)
+        }
+    }
+    #endif
+}
+
 extension PlayMediaItemAction {
     /// The card types whose Play goes straight to the player: a series plays its next episode.
-    static func plays(_ item: JellyfinItem) -> Bool {
-        item.type == .movie || item.type == .episode || item.type == .series
+    static func plays(_ item: MediaItem) -> Bool {
+        item.kind == .movie || item.kind == .episode || item.kind == .series
     }
 }
 
 /// Attached only where the screen publishes `playMediaItem` and the card can play, because a
 /// handler here takes the press from the tab root's music toggle above it.
 private struct PlayButtonStartsPlayback: ViewModifier {
-    let item: JellyfinItem
+    let item: MediaItem
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.playMediaItem) private var playMediaItem
@@ -82,28 +122,30 @@ private struct PlayButtonStartsPlayback: ViewModifier {
 }
 
 private struct MediaContextMenu: View {
-    let item: JellyfinItem
-    let open: (JellyfinItem) -> Void
+    let item: MediaItem
+    let open: (MediaItem) -> Void
+    /// Nil on tvOS, where nothing downloads.
+    let requestDownload: (() -> Void)?
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.playMediaItem) private var playMediaItem
     @Environment(\.dropSeries) private var dropSeries
     @Environment(\.removeSeriesHistory) private var removeSeriesHistory
 
-    private var isPlayed: Bool { item.userData?.played ?? false }
-    private var isFavorite: Bool { item.userData?.isFavorite ?? false }
-    private var hasPosition: Bool { (item.userData?.playbackPositionTicks ?? 0) > 0 }
+    private var isPlayed: Bool { item.userState?.played ?? false }
+    private var isFavorite: Bool { item.userState?.favorite ?? false }
+    private var hasPosition: Bool { (item.userState?.position ?? .zero) > .zero }
 
     /// Watched on a series cascades to every episode, which the detail page asks before doing; a
     /// menu item has nowhere to ask, so it is offered only where one click means one title.
-    private var offersWatched: Bool { item.type == .movie || item.type == .episode }
+    private var offersWatched: Bool { item.kind == .movie || item.kind == .episode }
 
     var body: some View {
         Button("detail.episode.showDetails", systemImage: "info.circle") { open(item) }
 
-        if item.type == .episode, let seriesID = item.seriesId {
+        if item.kind == .episode, let seriesID = item.seriesId {
             Button("contextMenu.goToShow", systemImage: "tv") {
-                var series = JellyfinItem(seriesStub: seriesID, name: item.seriesName ?? "")
+                var series = MediaItem(seriesStub: seriesID, name: item.seriesName ?? "")
                 series.serverID = item.serverID
                 open(series)
             }
@@ -120,6 +162,14 @@ private struct MediaContextMenu: View {
             }
         }
 
+        // Movies and episodes only: a series has no single file, and its seasons download from the
+        // show page. Hidden once the title is queued or on the device; the detail page manages those.
+        if let requestDownload, offersWatched, dependencies.downloadManager != nil,
+           dependencies.downloadStore.item(item.id) == nil,
+           dependencies.downloadAvailability(serverID: item.serverID).showsAction {
+            Button("downloads.action.download", systemImage: "arrow.down.circle") { requestDownload() }
+        }
+
         Divider()
 
         if offersWatched {
@@ -131,11 +181,13 @@ private struct MediaContextMenu: View {
             }
         }
 
-        Button(
-            isFavorite ? "contextMenu.unfavorite" : "contextMenu.favorite",
-            systemImage: isFavorite ? "heart.slash" : "heart"
-        ) {
-            setFavorite(!isFavorite)
+        if FavoritesAvailability.offersAction(dependencies.capabilities(for: item)) {
+            Button(
+                isFavorite ? "contextMenu.unfavorite" : "contextMenu.favorite",
+                systemImage: isFavorite ? "heart.slash" : "heart"
+            ) {
+                setFavorite(!isFavorite)
+            }
         }
 
         if hasPosition, offersWatched {
@@ -161,7 +213,7 @@ private struct MediaContextMenu: View {
         let session = dependencies.sessionRegistry.session(for: item)
         let itemID = item.id
         Task {
-            try? await session.itemService.setPlayed(userID: session.userID, itemID: itemID, isPlayed: played)
+            try? await session.backend.items.setPlayed(userID: session.userID, itemID: itemID, isPlayed: played)
             NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
         }
     }
@@ -170,7 +222,7 @@ private struct MediaContextMenu: View {
         let session = dependencies.sessionRegistry.session(for: item)
         let itemID = item.id
         Task {
-            try? await session.itemService.setFavorite(userID: session.userID, itemID: itemID, isFavorite: favorite)
+            try? await session.backend.items.setFavorite(userID: session.userID, itemID: itemID, isFavorite: favorite)
             NotificationCenter.default.post(name: .homeFavoritesDidChange, object: nil)
         }
     }
@@ -179,7 +231,7 @@ private struct MediaContextMenu: View {
         let session = dependencies.sessionRegistry.session(for: item)
         let itemID = item.id
         Task {
-            try? await session.itemService.clearPlaybackPosition(userID: session.userID, itemID: itemID)
+            try? await session.backend.items.clearPlaybackPosition(userID: session.userID, itemID: itemID)
             NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
         }
     }

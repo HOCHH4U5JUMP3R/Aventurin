@@ -31,6 +31,16 @@ struct TrackMemoryEntry: Codable, Equatable, Sendable {
     /// Seconds added to the global subtitle delay for this one file, nil when none is set. Only
     /// ever written under `TrackSelectionMemory.itemKey`, never under a series key.
     var subtitleOffset: Double? = nil
+    /// This title's dialogue boost and night mode, as raw values, nil while it follows the device
+    /// setting. Written under the series key like the audio pick, so a whole show shares them.
+    /// A cleared one is `TrackSelectionMemory.followsDevice`, not nil, for the same reason as the
+    /// offset: the cloud merge fills nil from the older entry. Strings, not the enums, so a value a
+    /// newer build adds reads as no override instead of failing the whole memory's decode.
+    var dialogueBoost: String? = nil
+    var nightMode: String? = nil
+
+    var dialogueBoostOverride: DialogueBoost? { dialogueBoost.flatMap(DialogueBoost.init(rawValue:)) }
+    var nightModeOverride: NightMode? { nightMode.flatMap(NightMode.init(rawValue:)) }
 }
 
 struct TrackSelectionPlan: Equatable {
@@ -51,7 +61,7 @@ enum TrackSelectionMatcher {
 
     // MARK: - Signatures
 
-    static func subtitleSignature(_ stream: MediaStream) -> TrackSignature {
+    static func subtitleSignature(_ stream: MediaTrack) -> TrackSignature {
         TrackSignature(
             language: stream.language?.lowercased(),
             isForced: stream.isForced == true || (stream.title?.lowercased().contains("forced") ?? false),
@@ -95,7 +105,7 @@ enum TrackSelectionMatcher {
 
     /// Language is a hard filter, and so is a remembered FORCED pick: forced lines only and every
     /// line are different choices, not a close match, so a forced memory never adopts a full track.
-    static func matchSubtitle(_ signature: TrackSignature, in streams: [MediaStream]) -> MediaStream? {
+    static func matchSubtitle(_ signature: TrackSignature, in streams: [MediaTrack]) -> MediaTrack? {
         best(in: streams.filter {
                  languageMatches(signature.language, $0.language)
                      && (!signature.isForced || subtitleSignature($0).isForced)
@@ -149,27 +159,43 @@ enum TrackSelectionMatcher {
     /// Only valid where Jellyfin's indices describe the file the engine opens (direct play of the
     /// original), and nil hands the pick back to the post-load `plan`: nothing remembered, no match,
     /// or a remembered audio description, which Jellyfin's stream list does not mark.
-    static func preloadAudioStreamIndex(entry: TrackMemoryEntry?, mediaStreams: [MediaStream]) -> Int? {
+    static func preloadAudioStreamIndex(entry: TrackMemoryEntry?, mediaStreams: [MediaTrack]) -> Int? {
+        rememberedAudio(entry: entry, mediaStreams: mediaStreams) { audioTrackInfo($0, in: mediaStreams) }
+    }
+
+    /// The same match, answered as the Jellyfin index PlaybackInfo takes. A transcode carries only the
+    /// audio PlaybackInfo named, so that is where a remembered track has to go (Sodalite#253).
+    static func rememberedJellyfinAudioIndex(entry: TrackMemoryEntry?, mediaStreams: [MediaTrack]) -> Int? {
+        rememberedAudio(entry: entry, mediaStreams: mediaStreams) { audioTrackInfo($0, id: $0.index) }
+    }
+
+    private static func rememberedAudio(entry: TrackMemoryEntry?, mediaStreams: [MediaTrack],
+                                        track: (MediaTrack) -> TrackInfo) -> Int? {
         guard let signature = entry?.audio, signature.descriptor != describedDescriptor else { return nil }
-        let tracks = jellyfinAudioStreams(mediaStreams).map { audioTrackInfo($0, in: mediaStreams) }
-        return matchAudio(signature, in: tracks)?.id
+        return matchAudio(signature, in: jellyfinAudioStreams(mediaStreams).map(track))?.id
     }
 
     // MARK: - Jellyfin audio in engine shape
 
     /// The file's own audio streams as Jellyfin lists them. External audio files are left out, the
     /// engine never opens them.
-    static func jellyfinAudioStreams(_ mediaStreams: [MediaStream]?) -> [MediaStream] {
-        mediaStreams?.filter { $0.type == .audio && $0.isExternal != true } ?? []
+    static func jellyfinAudioStreams(_ mediaStreams: [MediaTrack]?) -> [MediaTrack] {
+        mediaStreams?.filter { $0.kind == .audio && $0.isExternal != true } ?? []
     }
 
     /// A Jellyfin audio stream as the engine would list it, so a pick made before the engine has
     /// opened anything (the detail page, the preload) signs and labels the way the player does.
     /// Jellyfin marks no audio description, so this never claims one.
-    static func audioTrackInfo(_ stream: MediaStream, in mediaStreams: [MediaStream]) -> TrackInfo {
+    static func audioTrackInfo(_ stream: MediaTrack, in mediaStreams: [MediaTrack]) -> TrackInfo {
+        audioTrackInfo(stream, id: PlayerViewModel.embeddedEngineTrackID(forJellyfinIndex: stream.index, in: mediaStreams))
+    }
+
+    /// The same track under an id of the caller's choosing: the transcode audio menu keys its rows by
+    /// Jellyfin index, because the engine never sees those tracks (Sodalite#253).
+    static func audioTrackInfo(_ stream: MediaTrack, id: Int) -> TrackInfo {
         let codec = stream.codec ?? ""
         return TrackInfo(
-            id: PlayerViewModel.embeddedEngineTrackID(forJellyfinIndex: stream.index, in: mediaStreams),
+            id: id,
             name: stream.title ?? "",
             codec: codec,
             language: stream.language,
@@ -181,7 +207,7 @@ enum TrackSelectionMatcher {
         )
     }
 
-    static func audioSignature(_ stream: MediaStream, in mediaStreams: [MediaStream]) -> TrackSignature {
+    static func audioSignature(_ stream: MediaTrack, in mediaStreams: [MediaTrack]) -> TrackSignature {
         audioSignature(audioTrackInfo(stream, in: mediaStreams))
     }
 
@@ -189,7 +215,7 @@ enum TrackSelectionMatcher {
 
     static func plan(
         entry: TrackMemoryEntry?,
-        subtitleStreams: [MediaStream],
+        subtitleStreams: [MediaTrack],
         audioTracks: [TrackInfo]
     ) -> TrackSelectionPlan {
         guard let entry else { return TrackSelectionPlan(subtitle: .fallThrough, audioTrackID: nil) }

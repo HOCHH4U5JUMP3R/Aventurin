@@ -8,8 +8,8 @@ import Foundation
 /// trusting the caller to have requested the right fields (Sodalite#94, second cause).
 @MainActor
 struct PlayerDetailEnrichmentTests {
-    private func decodeItem(_ json: String) throws -> JellyfinItem {
-        try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
+    private func decodeItem(_ json: String) throws -> MediaItem {
+        try JSONDecoder().decodeJellyfinItem(from: Data(json.utf8))
     }
 
     private var detailJSON: String {
@@ -61,7 +61,7 @@ struct PlayerDetailEnrichmentTests {
         item.applyDetailFields(from: try decodeItem(detailJSON))
         #expect(item.chapters?.count == 2)
         #expect(item.chapters?.first?.name == "Cold Open")
-        #expect(item.trickplay?["src1"]?["320"]?.thumbnailCount == 120)
+        #expect(item.trickplay?["src1"]?.first { $0.width == 320 }?.thumbnailCount == 120)
     }
 
     /// Additive on purpose: the launch item's `userData` holds the resume position this session is
@@ -71,7 +71,7 @@ struct PlayerDetailEnrichmentTests {
         var item = try decodeItem(#"{"Id":"e1","Name":"E1","Type":"Episode","RunTimeTicks":10000}"#)
         item.setResumePosition(500)
         item.applyDetailFields(from: try decodeItem(detailJSON))
-        #expect(item.userData?.playbackPositionTicks == 500)
+        #expect(item.userState?.position.jellyfinTicks == 500)
         #expect(item.chapters?.count == 2)
     }
 
@@ -89,7 +89,7 @@ struct PlayerDetailEnrichmentTests {
         var item = try decodeItem(#"{"Id":"e1","Name":"E1","Type":"Episode","Chapters":[]}"#)
         item.applyDetailFields(from: try decodeItem(detailJSON))
         #expect(item.chapters?.isEmpty == true)
-        #expect(item.trickplay?["src1"]?["320"] != nil)
+        #expect(item.trickplay?["src1"]?.contains { $0.width == 320 } == true)
     }
 
     // MARK: - Ordering

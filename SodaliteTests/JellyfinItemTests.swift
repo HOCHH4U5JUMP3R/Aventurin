@@ -5,35 +5,35 @@ import Foundation
 /// Small arithmetic/fallback units a refactor breaks silently: resume clamp (issue #24), tmdbID fallback chain, tick conversion.
 @MainActor
 struct JellyfinItemTests {
-    private func decodeItem(_ json: String) throws -> JellyfinItem {
-        try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
+    private func decodeItem(_ json: String) throws -> MediaItem {
+        try JSONDecoder().decodeJellyfinItem(from: Data(json.utf8))
     }
 
     @Test func setResumePositionComputesPercentageFromRuntime() throws {
         var item = try decodeItem(#"{"Id":"m","Name":"M","Type":"Movie","RunTimeTicks":1000}"#)
         item.setResumePosition(500)
-        #expect(item.userData?.playbackPositionTicks == 500)
-        #expect(item.userData?.playedPercentage == 50)
+        #expect(item.userState?.position.jellyfinTicks == 500)
+        #expect(item.userState?.playedPercentage == 50)
     }
 
     @Test func setResumePositionClampsAtHundred() throws {
         var item = try decodeItem(#"{"Id":"m","Name":"M","Type":"Movie","RunTimeTicks":1000}"#)
         item.setResumePosition(5000)
-        #expect(item.userData?.playedPercentage == 100)
+        #expect(item.userState?.playedPercentage == 100)
     }
 
     @Test func setResumePositionWithZeroRuntimeDoesNotDivide() throws {
         var item = try decodeItem(#"{"Id":"m","Name":"M","Type":"Movie","RunTimeTicks":0}"#)
         item.setResumePosition(500)
-        #expect(item.userData?.playbackPositionTicks == 500)
-        #expect(item.userData?.playedPercentage == nil)
+        #expect(item.userState?.position.jellyfinTicks == 500)
+        #expect(item.userState?.playedPercentage == nil)
     }
 
     @Test func setResumePositionWithNilRuntimeKeepsPercentageNil() {
-        var item = JellyfinItem(seriesStub: "s", name: "S")
+        var item = MediaItem(seriesStub: "s", name: "S")
         item.setResumePosition(500)
-        #expect(item.userData?.playbackPositionTicks == 500)
-        #expect(item.userData?.playedPercentage == nil)
+        #expect(item.userState?.position.jellyfinTicks == 500)
+        #expect(item.userState?.playedPercentage == nil)
     }
 
     /// Past Jellyfin's resume threshold the server stores "watched, no resume position". Patching the
@@ -43,17 +43,22 @@ struct JellyfinItemTests {
     @Test func setResumePositionPastTheThresholdMarksPlayed() throws {
         var item = try decodeItem(#"{"Id":"e","Name":"E","Type":"Episode","RunTimeTicks":1000}"#)
         item.setResumePosition(1000)
-        #expect(item.userData?.playbackPositionTicks == 0)
-        #expect(item.userData?.playedPercentage == 100)
-        #expect(item.userData?.played == true)
+        #expect(item.userState?.position.jellyfinTicks == 0)
+        #expect(item.userState?.playedPercentage == 100)
+        #expect(item.userState?.played == true)
     }
 
     @Test func setResumePositionJustUnderTheThresholdStaysResumable() throws {
         var item = try decodeItem(#"{"Id":"e","Name":"E","Type":"Episode","RunTimeTicks":1000}"#)
         item.setResumePosition(899)
-        #expect(item.userData?.playbackPositionTicks == 899)
-        #expect(item.userData?.playedPercentage == 89.9)
-        #expect(item.userData?.played == nil)
+        #expect(item.userState?.position.jellyfinTicks == 899)
+        #expect(item.userState?.playedPercentage == 89.9)
+        #expect(item.userState?.played == false)
+
+        // Short of the threshold the stop leaves the watched flag as stored, also when it was set.
+        var rewatch = try decodeItem(#"{"Id":"e","Name":"E","Type":"Episode","RunTimeTicks":1000,"UserData":{"Played":true}}"#)
+        rewatch.setResumePosition(899)
+        #expect(rewatch.userState?.played == true)
     }
 
     /// The threshold reads the percentage computed from THIS stop, never a stale server one: an item
@@ -64,8 +69,8 @@ struct JellyfinItemTests {
          "UserData":{"PlaybackPositionTicks":0,"PlayedPercentage":95,"Played":false}}
         """#)
         item.setResumePosition(500)
-        #expect(item.userData?.playbackPositionTicks == 500)
-        #expect(item.userData?.played == false)
+        #expect(item.userState?.position.jellyfinTicks == 500)
+        #expect(item.userState?.played == false)
     }
 
     @Test func tmdbIDReadsCaseVariantKeys() throws {
@@ -80,11 +85,12 @@ struct JellyfinItemTests {
     }
 
     @Test func unknownItemTypeDecodesToUnknown() throws {
-        #expect(try decodeItem(#"{"Id":"a","Name":"A","Type":"Hologram"}"#).type == .unknown)
+        #expect(try decodeItem(#"{"Id":"a","Name":"A","Type":"Hologram"}"#).kind == .unknown)
     }
 
     @Test func chapterStartSecondsConvertsTicks() {
-        #expect(ChapterInfo(startPositionTicks: 10_000_000, name: nil, imageTag: nil).startSeconds == 1.0)
+        #expect([JellyfinChapterDTO(startPositionTicks: 10_000_000, name: nil, imageTag: nil)]
+            .toChapters(itemID: "x").first?.start.inSeconds == 1.0)
     }
 
     // MARK: - Multi-version source resolution (issue #37)
@@ -101,7 +107,7 @@ struct JellyfinItemTests {
 
     @Test func effectiveSourceResolvesPickedVersionNotFirst() throws {
         let item = try decodeItem(Self.multiVersionJSON)
-        let source = try #require(item.effectiveMediaSource(id: "srcX265"))
+        let source = try #require(item.version(id: "srcX265"))
         #expect(source.id == "srcX265")
         #expect(source.primaryVideoStream?.codec == "hevc")
     }
@@ -109,14 +115,14 @@ struct JellyfinItemTests {
     @Test func effectiveSourceFallsBackToFirstForNilEmptyOrUnmatchedID() throws {
         let item = try decodeItem(Self.multiVersionJSON)
         for id in [nil, "", "does-not-exist"] as [String?] {
-            #expect(item.effectiveMediaSource(id: id)?.id == "srcAV1")
+            #expect(item.version(id: id)?.id == "srcAV1")
         }
     }
 
     @Test func effectiveStreamsReflectPickedVersion() throws {
         let item = try decodeItem(Self.multiVersionJSON)
-        let streams = try #require(item.effectiveMediaStreams(id: "srcX265"))
-        #expect(streams.first(where: { $0.type == .video })?.codec == "hevc")
+        let streams = try #require(item.tracks(versionID: "srcX265"))
+        #expect(streams.first(where: { $0.kind == .video })?.codec == "hevc")
     }
 
     @Test func effectiveStreamsFallBackToItemLevelWhenSourceCarriesNone() throws {
@@ -125,8 +131,8 @@ struct JellyfinItemTests {
          "MediaStreams":[{"Index":0,"Type":"Video","Codec":"av1"}],
          "MediaSources":[{"Id":"only","Name":"Only"}]}
         """#)
-        let streams = try #require(item.effectiveMediaStreams(id: "only"))
-        #expect(streams.first(where: { $0.type == .video })?.codec == "av1")
+        let streams = try #require(item.tracks(versionID: "only"))
+        #expect(streams.first(where: { $0.kind == .video })?.codec == "av1")
     }
 
     @Test func effectiveSourceReturnsLoneSourceRegardlessOfID() throws {
@@ -134,7 +140,7 @@ struct JellyfinItemTests {
         {"Id":"m","Name":"M","Type":"Movie",
          "MediaSources":[{"Id":"only","Name":"Only","MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc"}]}]}
         """#)
-        #expect(item.effectiveMediaSource(id: "whatever")?.id == "only")
+        #expect(item.version(id: "whatever")?.id == "only")
     }
 
     @Test func decodesTrickplayManifest() throws {
@@ -143,11 +149,11 @@ struct JellyfinItemTests {
          "Trickplay":{"src1":{"320":{"Width":320,"Height":180,"TileWidth":10,"TileHeight":10,
                       "ThumbnailCount":240,"Interval":10000,"Bandwidth":1000}}}}
         """#)
-        let info = try #require(item.trickplay?["src1"]?["320"])
+        let info = try #require(item.trickplay?["src1"]?.first { $0.width == 320 })
         #expect(info.width == 320)
         #expect(info.tileWidth == 10)
         #expect(info.tileHeight == 10)
         #expect(info.thumbnailCount == 240)
-        #expect(info.interval == 10000)
+        #expect(info.interval == .milliseconds(10000))
     }
 }

@@ -54,8 +54,8 @@ struct DownloadProgressSyncTests {
             m.progress = progress
             m.transition(to: .downloading)
             m.transition(to: .complete)
-            let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(id)","Name":"x","Type":"Movie"}"#.utf8))
-            let src = try JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"src"}"#.utf8))
+            let item = try JSONDecoder().decode(JellyfinItemDTO.self, from: Data(#"{"Id":"\#(id)","Name":"x","Type":"Movie"}"#.utf8)).toMediaItem()
+            let src = try JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(#"{"Id":"src"}"#.utf8)).toMediaVersion()
             try store.create(m, snapshot: DownloadSnapshot(item: item, series: nil, season: nil, source: src))
         }
         try make("local", progress: DownloadLocalProgress(positionTicks: 900, played: false, lastPlayed: t0.addingTimeInterval(3600), lastSyncedAt: nil))
@@ -89,8 +89,8 @@ struct DownloadProgressSyncTests {
             m.progress = DownloadLocalProgress(positionTicks: 900, played: false, lastPlayed: t0.addingTimeInterval(3600), lastSyncedAt: nil)
             m.transition(to: .downloading)
             m.transition(to: .complete)
-            let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(id)","Name":"x","Type":"Movie"}"#.utf8))
-            let src = try JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"src"}"#.utf8))
+            let item = try JSONDecoder().decode(JellyfinItemDTO.self, from: Data(#"{"Id":"\#(id)","Name":"x","Type":"Movie"}"#.utf8)).toMediaItem()
+            let src = try JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(#"{"Id":"src"}"#.utf8)).toMediaVersion()
             try store.create(m, snapshot: DownloadSnapshot(item: item, series: nil, season: nil, source: src))
             answers[id] = userData(100, played: false, last: "2027-01-15T08:00:00.0000000Z")
         }
@@ -115,8 +115,8 @@ struct DownloadProgressSyncTests {
         m.progress = DownloadLocalProgress(positionTicks: 900, played: false, lastPlayed: t0, lastSyncedAt: nil)
         m.transition(to: .downloading)
         m.transition(to: .complete)
-        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"a","Name":"x","Type":"Movie"}"#.utf8))
-        let src = try JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"src"}"#.utf8))
+        let item = try JSONDecoder().decode(JellyfinItemDTO.self, from: Data(#"{"Id":"a","Name":"x","Type":"Movie"}"#.utf8)).toMediaItem()
+        let src = try JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(#"{"Id":"src"}"#.utf8)).toMediaVersion()
         try store.create(m, snapshot: DownloadSnapshot(item: item, series: nil, season: nil, source: src))
         let sync = DownloadProgressSync(store: store, service: FakeUserDataService(answers: [:]), userID: "u", now: { self.t0 })
         await sync.run()
@@ -139,8 +139,8 @@ final class FakeUserDataService: UserItemDataServing, @unchecked Sendable {
         return answer
     }
 
-    func updateUserData(itemID: String, userID: String, positionTicks: Int64, played: Bool, lastPlayed: Date) async throws {
-        lock.withLock { _updates.append(Update(itemID: itemID, positionTicks: positionTicks, played: played)) }
+    func updateUserData(itemID: String, userID: String, position: Duration, played: Bool, lastPlayed: Date) async throws {
+        lock.withLock { _updates.append(Update(itemID: itemID, positionTicks: position.jellyfinTicks, played: played)) }
     }
 }
 

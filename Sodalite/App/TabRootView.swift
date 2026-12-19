@@ -46,8 +46,12 @@ struct TabRootView: View {
     /// Profiles remembered for the active server, for ActiveUserBadge. Read here because this view is
     /// always on screen and the badge is not until it knows the count (Sodalite#169).
     @State private var rememberedProfileCount = 0
+    @State private var knownServerCount = 0
     #if os(iOS)
     @State private var pushStacks = TabPushStacks()
+    /// The tab the iPhone's More slot showed last, so leaving the slot and coming back returns to it,
+    /// the way a stack keeps its page (Sodalite#270). nil while the slot shows its list.
+    @State private var lastMorePage: ShellTab?
     #endif
 
     private var appearance: AppearancePreferences {
@@ -70,7 +74,7 @@ struct TabRootView: View {
     /// bar in portrait (Sodalite#140). A gear needs no label.
     private func placement(for tab: ShellTab) -> TabPlacement {
         #if os(iOS)
-        tab == .settings && UIDevice.current.userInterfaceIdiom == .pad ? .pinned : .automatic
+        tab == .settings && ShellTab.usesIPadBar(horizontal: hSizeClass, vertical: vSizeClass) ? .pinned : .automatic
         #else
         .automatic
         #endif
@@ -92,12 +96,14 @@ struct TabRootView: View {
     /// Settings is reached via the gear overlay instead. tvOS + iPad keep it as a tab/sidebar item,
     /// and the Mac moves it to the Settings window.
     private var displayedTabs: [ShellTab] {
-        var tabs = AppTab.withDownloads(availableTabs, hasDownloads: showsDownloadsTab)
-            .filter { !appearance.isTabHidden($0) }
+        var tabs = FavoritesAvailability.tabs(
+            AppTab.withDownloads(AppTab.withOptInTabs(availableTabs), hasDownloads: showsDownloadsTab),
+            favorites: .favorites, offered: offersFavorites
+        ).filter { !appearance.isTabHidden($0) }
         #if os(iOS)
         if hSizeClass == .compact { tabs = tabs.filter { $0 != .settings } }
         #elseif os(tvOS)
-        tabs = AppTab.withProfiles(tabs, hasProfiles: rememberedProfileCount > 1)
+        tabs = AppTab.withProfiles(tabs, canSwitch: canSwitchProfileOrServer)
         #elseif os(macOS)
         // The Mac keeps Settings in its own window (Cmd-,), see MacSettingsWindowContent.
         tabs = tabs.filter { $0 != .settings }
@@ -113,13 +119,18 @@ struct TabRootView: View {
         return TabOrder.arrange(shellTabs, by: appearance.tabOrder)
     }
 
+    /// A Home whose servers all lack favorites (Plex) has no Favorites tab, switched on or not.
+    private var offersFavorites: Bool {
+        dependencies.offersFavorites(activeUserID: appState.activeUser?.id)
+    }
+
     /// The iPad drops its pins where its bar turns into the iPhone's (Split View, Slide Over), the
     /// way it drops Settings there.
     private var showsLibraryTabs: Bool {
         #if os(iOS)
-        ShellTab.supportsLibraryTabs && hSizeClass != .compact
+        ShellTab.supportsLibraryTabs(horizontal: hSizeClass, vertical: vSizeClass) && hSizeClass != .compact
         #else
-        ShellTab.supportsLibraryTabs
+        ShellTab.supportsLibraryTabs(horizontal: hSizeClass, vertical: vSizeClass)
         #endif
     }
 
@@ -128,23 +139,68 @@ struct TabRootView: View {
     }
 
     private var profileCountIdentity: String {
-        "\(appState.activeServer?.id ?? "")|\(appState.activeUser?.id ?? "")|\(appState.serverDidSwitch)"
+        "\(appState.activeServer?.id ?? "")|\(appState.activeUser?.id ?? "")|\(appState.serverDidSwitch)|\(dependencies.knownServersRevision)"
     }
 
     private var shellLayout: ProfileShellLayout {
         ProfileShellLayout(profile: appState.profileKey, tabs: displayedTabs, style: appearance.navigationStyle)
     }
 
+    #if os(iOS)
+    /// The iPhone bar's items and the tabs behind its More slot (`PhoneTabBar`). Everywhere else
+    /// every tab is on the bar.
+    private var phoneSplit: (bar: [ShellTab], overflow: [ShellTab]) {
+        usesPhoneBar ? PhoneTabBar.split(tabsOnScreen) : (tabsOnScreen, [])
+    }
+
+    /// The iPhone's five-item bar: every screen without iPad room in both directions, so a phone
+    /// that is wide but short (a Pro Max held sideways on a system that calls it regular) is in too.
+    /// In the iOS 27 simulator that phone reported compact, but the size class is the system's call.
+    private var usesPhoneBar: Bool {
+        !ShellTab.usesIPadBar(horizontal: hSizeClass, vertical: vSizeClass)
+    }
+
+    /// The page the More slot shows, nil for its list.
+    private var morePage: ShellTab? {
+        let overflow = phoneSplit.overflow
+        if overflow.contains(selectedTab) { return selectedTab }
+        if selectedTab == .more { return nil }
+        return lastMorePage.flatMap { overflow.contains($0) ? $0 : nil }
+    }
+
+    /// True while the More slot is the selected bar item, on its list or on one of its pages.
+    private var isOnMore: Bool {
+        selectedTab == .more || phoneSplit.overflow.contains(selectedTab)
+    }
+    #endif
+
     #if !os(tvOS)
+    private var barTabs: [ShellTab] {
+        #if os(iOS)
+        phoneSplit.bar
+        #else
+        tabsOnScreen
+        #endif
+    }
+
     /// The bar writes the selection again when the open tab is tapped, which is the only sign of a
-    /// second tap SwiftUI gives. On Search that tap focuses the field (Sodalite#209).
+    /// second tap SwiftUI gives. On Search that tap focuses the field (Sodalite#209), on More it goes
+    /// back to the list, as a second tap on any other tab goes back to its root.
     private var tabSelection: Binding<ShellTab> {
         Binding {
+            #if os(iOS)
+            isOnMore ? .more : selectedTab
+            #else
             selectedTab
+            #endif
         } set: { tab in
             #if os(iOS)
             if tab == .search && selectedTab == .search {
                 appState.requestSearchFieldFocus += 1
+            }
+            if tab == .more {
+                selectedTab = isOnMore ? .more : (morePage ?? .more)
+                return
             }
             #endif
             selectedTab = tab
@@ -153,25 +209,64 @@ struct TabRootView: View {
 
     private var tabShell: some View {
         TabView(selection: tabSelection) {
-            ForEach(tabsOnScreen, id: \.self) { tab in
-                if tab == .search {
-                    Tab(value: tab, role: .search) {
-                        tabContent(for: tab)
-                            .environment(\.shellPageIsShown, selectedTab == tab)
-                    } label: {
-                        tabLabel(tab)
-                    }
-                } else {
+            ForEach(barTabs, id: \.self) { tab in
+                // The Mac's sidebar never gets a More slot, and an empty branch here does not
+                // type-check there, so the More branch is iOS only.
+                #if os(iOS)
+                if tab == .more {
                     Tab(value: tab) {
-                        tabContent(for: tab)
-                            .environment(\.shellPageIsShown, selectedTab == tab)
+                        moreSlotContent
                     } label: {
                         tabLabel(tab)
                     }
-                    .badge(catalogBadgeCount(tab) ?? 0)
-                    .tabPlacement(placement(for: tab))
+                    // Catalog's pending-approval count follows it behind More.
+                    .badge(phoneSplit.overflow.contains(.catalog) ? catalogBadgeCount(.catalog) ?? 0 : 0)
+                } else {
+                    barTab(tab)
                 }
+                #else
+                barTab(tab)
+                #endif
             }
+        }
+    }
+
+    @TabContentBuilder<ShellTab>
+    private func barTab(_ tab: ShellTab) -> some TabContent<ShellTab> {
+        if tab == .search {
+            Tab(value: tab, role: .search) {
+                tabContent(for: tab)
+                    .environment(\.shellPageIsShown, selectedTab == tab)
+            } label: {
+                tabLabel(tab)
+            }
+        } else {
+            Tab(value: tab) {
+                tabContent(for: tab)
+                    .environment(\.shellPageIsShown, selectedTab == tab)
+            } label: {
+                tabLabel(tab)
+            }
+            .badge(catalogBadgeCount(tab) ?? 0)
+            .tabPlacement(placement(for: tab))
+        }
+    }
+    #endif
+
+    #if os(iOS)
+    /// The More slot: the picked tab's own page, exactly as it would stand on the bar, or the list.
+    @ViewBuilder
+    private var moreSlotContent: some View {
+        if let page = morePage {
+            tabContent(for: page)
+                .environment(\.shellPageIsShown, selectedTab == page)
+        } else {
+            PhoneMoreList(tabs: phoneSplit.overflow, badge: catalogBadgeCount) { selectedTab = $0 }
+                .environment(\.shellChromeTopInset, Self.gearChromeHeight)
+                .environment(\.shellPageIsShown, selectedTab == .more)
+                .background {
+                    AppBackgroundView(theme: appearanceTheme, mode: .automatic)
+                }
         }
     }
     #endif
@@ -215,7 +310,7 @@ struct TabRootView: View {
         styledTabShell
         // Fresh TabView (fresh UITabBar) when the active server changes while TabRootView stays mounted (deleting the active server auto-promotes a survivor; isAuthenticated never drops, so the view isn't recreated). A fresh bar reads the tinted appearance at creation. NOT bumped on detail return: detail immersion now alpha-hides the bar instead of removing it, so the bar is never re-templated gray and never needs a rebuild.
         .id(appState.activeServer?.id)
-        // Display-only active-profile badge; non-focusable, below the player cover, hidden unless the server has multiple profiles.
+        // Display-only active-profile badge; non-focusable, below the player cover, hidden unless there is a second profile or server to switch to.
         .overlay(alignment: .topTrailing) {
             #if os(iOS)
             if hSizeClass == .compact {
@@ -224,7 +319,7 @@ struct TabRootView: View {
                 // 2 + the badge's own 6 pt trailing inset make the same 8 pt gap as between the
                 // circles; the inset stays in the badge, which the other layouts place on its own.
                 HStack(spacing: 2) {
-                    ActiveUserBadge(rememberedCount: rememberedProfileCount,
+                    ActiveUserBadge(isShown: canSwitchProfileOrServer,
                                     onTap: { appState.requestProfilePicker = true })
                     HStack(spacing: 8) {
                         if !dependencies.downloadStore.items.isEmpty {
@@ -235,20 +330,32 @@ struct TabRootView: View {
                 }
                 .padding(.trailing, 16)
                 .padding(.top, 6)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                // A page opened from the More list has the way back to the list in the opposite
+                // corner, where a pushed page has its back button (Sodalite#270).
+                .overlay(alignment: .topLeading) {
+                    if morePage != nil, isOnMore {
+                        chromeCircleButton(systemImage: "chevron.left", label: "tab.more") {
+                            selectedTab = .more
+                        }
+                        .padding(.leading, 16)
+                        .padding(.top, 6)
+                    }
+                }
                 // A pushed page has its own bar up here; hidden, not removed, so the badge keeps
                 // its state for the way back.
                 .opacity(chromeIsPushedAway ? 0 : 1)
                 .allowsHitTesting(!chromeIsPushedAway)
                 .animation(.easeInOut(duration: 0.2), value: chromeIsPushedAway)
             } else {
-                ActiveUserBadge(rememberedCount: rememberedProfileCount,
+                ActiveUserBadge(isShown: canSwitchProfileOrServer,
                                 onTap: { appState.requestProfilePicker = true })
                     // The badge's own -4 lift is tuned against iPad's status-bar inset. A Pro Max in
                     // landscape is regular width with a top inset of 0, so it sat on the screen edge.
                     .padding(.top, vSizeClass == .compact ? 12 : 0)
             }
             #elseif os(macOS)
-            ActiveUserBadge(rememberedCount: rememberedProfileCount,
+            ActiveUserBadge(isShown: canSwitchProfileOrServer,
                             onTap: { appState.requestProfilePicker = true })
             #endif
             // tvOS has no badge: whenever it would show, the profile tab after Settings carries the
@@ -313,6 +420,10 @@ struct TabRootView: View {
             // Probe both optional tabs then publish the tab set in ONE assignment. Two separate insertions rebuilt the bar twice, stranding the earlier item (Live TV) on tvOS's gray icon template; one atomic rebuild tints every item uniformly.
             await probeOptionalTabs { signal == lastProbedServerSwitch }
         }
+        // A Favorites tab selected under a server that has none (Plex) goes back to Home.
+        .onChange(of: offersFavorites, initial: true) {
+            selectedTab = FavoritesAvailability.selection(selectedTab, favorites: .favorites, home: .home, offered: offersFavorites)
+        }
         // Adding a server (or another profile) authenticates through LoginView -> setAuthenticated, which changes the active server WITHOUT bumping serverDidSwitch, so the probe above never re-fires for the new backend. Re-probe here, else the previous server's Live TV / Music tabs linger and tapping a Live TV tab on a server without Live TV crashes.
         .onReceive(NotificationCenter.default.publisher(for: .loginDidComplete)) { _ in
             loginProbeTask?.cancel()
@@ -365,8 +476,15 @@ struct TabRootView: View {
             let armed = switchOrigin
             let result = ProfileShellLayout.resolveSwitch(previous: old, current: new, armedOrigin: armed)
             switchOrigin = result.origin
-            let landing = ProfileShellLayout.landingTab(
+            var landing = ProfileShellLayout.landingTab(
                 current: selectedTab, tabs: new.tabs, landsOnHome: result.landsOnHome)
+            #if os(iOS)
+            // The More list is no tab of the layout. It stays while the new bar still has a More slot.
+            if selectedTab == .more, !result.landsOnHome, usesPhoneBar,
+               !PhoneTabBar.split(new.tabs).overflow.isEmpty {
+                landing = .more
+            }
+            #endif
             presentedTabs = new.tabs
             if landing != selectedTab {
                 selectedTab = landing
@@ -391,13 +509,27 @@ struct TabRootView: View {
                     "[ProfileSettings] the shell changed after the switch from \(origin.fingerprint), landing on Home")
             }
         }
-        .onChange(of: selectedTab) { _, _ in
+        .onChange(of: selectedTab) { _, tab in
             // The viewer moved, so the switch is over: a later tab change is theirs, not its.
             switchOrigin = nil
+            #if os(iOS)
+            if tab == .more {
+                lastMorePage = nil
+            } else if phoneSplit.overflow.contains(tab) {
+                lastMorePage = tab
+            }
+            #endif
             // A profile forgotten on the profile tab changes no identity, so the count is re-read
-            // on the way out, and the tab goes once only one profile is left.
+            // on the way out, and the tab goes once nothing is left to switch to.
             refreshRememberedProfileCount()
         }
+        #if os(iOS)
+        // Turning the phone so the bar becomes the iPad's (a Pro Max held sideways, an unfolded Duo)
+        // puts every tab on the bar, and the More slot is gone.
+        .onChange(of: hSizeClass) { _, _ in
+            if selectedTab == .more, phoneSplit.overflow.isEmpty { selectedTab = .home }
+        }
+        #endif
         .onChange(of: appState.profileKey) { old, new in
             if ProfileShellLayout.switchResetsSettings(
                 from: old, to: new,
@@ -429,6 +561,13 @@ struct TabRootView: View {
         rememberedProfileCount = appState.activeServer.map {
             dependencies.listRememberedUsers(serverID: $0.id).count
         } ?? 0
+        knownServerCount = dependencies.listKnownServers().count
+    }
+
+    /// The picker behind the profile tab and badge carries the server card, so a second saved server
+    /// is reason enough to show them. With one profile on each server, Settings was the only way over.
+    private var canSwitchProfileOrServer: Bool {
+        rememberedProfileCount > 1 || knownServerCount > 1
     }
 
     /// Re-evaluates the optional Live TV / Music tabs for the now-active server after a login completion, then publishes only a real change.
@@ -510,6 +649,9 @@ struct TabRootView: View {
                 #endif
             case .app(let appTab):
                 appTabContent(appTab)
+            case .more:
+                // Drawn by `moreSlotContent`, which never asks for it here.
+                EmptyView()
             }
         }
         // Every tab's screens hold the profile they were built for (Live TV captures its user id
@@ -551,6 +693,10 @@ struct TabRootView: View {
         switch tab {
         case .home:
             HomeView()
+        case .favorites:
+            FavoritesTabView()
+        case .myMedia:
+            MyMediaTabView()
         case .liveTV:
             // Selection is passed rather than inferred from onAppear: a tab that is not selected
             // keeps its content in the hierarchy, so its clocks have to be told (#96).
@@ -618,7 +764,7 @@ struct TabRootView: View {
                 sortScope: appState.profileKey.map {
                     LibrarySortScope.library(id: pin.libraryID, scope: $0.storageScope)
                 },
-                hidesAudioPlaylists: MyMediaLibraries.hidesAudioPlaylists(library.libraryType),
+                hidesAudioPlaylists: MyMediaLibraries.hidesAudioPlaylists(library.type),
                 isTabRoot: true
             )
         }

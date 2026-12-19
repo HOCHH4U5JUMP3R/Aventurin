@@ -16,17 +16,24 @@ extension Notification.Name {
     /// Posted by `TraktService` when the Trakt watchlist or lists changed, so Home rebuilds its
     /// Trakt rows and detail pages refresh their watchlist button.
     static let traktListsDidChange = Notification.Name("traktListsDidChange")
-    /// Posted by PlayerViewModel after a playback-stop report so HomeView/detail refresh Continue Watching / Next Up. Carries PlaybackProgressKey.itemID (the EPISODE for series) + positionTicks; detail views patch that item's in-memory userData directly (authoritative, race-free, vs re-fetch + stale ETag, issue #24).
+    /// Posted by PlayerViewModel after a playback-stop report so HomeView/detail refresh Continue Watching / Next Up. Carries PlaybackProgressKey.itemID (the EPISODE for series) + position; detail views patch that item's in-memory userData directly (authoritative, race-free, vs re-fetch + stale ETag, issue #24).
     static let playbackProgressDidChange = Notification.Name("playbackProgressDidChange")
     /// Posted by detail views after a deletion so HomeView reloads and the item disappears immediately.
     static let homeItemDidDelete = Notification.Name("homeItemDidDelete")
+    /// Posted by the metadata editor after the server took an edit, a match or a refresh, so Home
+    /// reloads and shows the new title and artwork.
+    static let itemMetadataDidChange = Notification.Name("itemMetadataDidChange")
     /// Fires after LoginView completes; ProfileSettingsView pops its "Add another profile" branch, else the success screen hangs (already authenticated, AppRouter doesn't tear down TabRootView).
     static let loginDidComplete = Notification.Name("loginDidComplete")
     /// Posted whenever the set of Seerr requests changed (submitted, or removed from the catalog detail / by a cascading deletion) so CatalogView refreshes loaded request lists. Without it the list keeps its stale rows until an app restart.
     static let seerrRequestsDidChange = Notification.Name("seerrRequestsDidChange")
-    /// A due who's-watching reprompt closes every presented detail cover. `.onReceive`, not a state
-    /// flag, because the covers sit under the player when this fires (R-LIFECYCLE-1).
-    static let closeDetailCoversForReprompt = Notification.Name("closeDetailCoversForReprompt")
+    /// Posted by the catalog detail with a `SeerrMedia` carrying the state it now shows, so the Discover
+    /// card the user came from does not keep an older download reading or a stale status.
+    static let seerrMediaInfoDidChange = Notification.Name("seerrMediaInfoDidChange")
+    /// Closes every presented detail cover: a due who's-watching reprompt, and a Top Shelf link that
+    /// needs the router's cover on top. `.onReceive`, not a state flag, because the covers sit under
+    /// the player when this fires (R-LIFECYCLE-1).
+    static let closeDetailCovers = Notification.Name("closeDetailCovers")
 
     /// Posted by SeerrClient when Seerr answers 401 to the session cookie it still holds. CatalogView
     /// re-probes the session and, if it is gone, drops to its "Set up Seerr" state.
@@ -76,13 +83,13 @@ enum PlaybackEndKey {
 enum LibraryItemReplacementKey {
     /// `String` id the library no longer has.
     static let staleID = "staleID"
-    /// The `JellyfinItem` that took its place.
+    /// The `MediaItem` that took its place.
     static let item = "item"
 }
 
 /// userInfo keys for `.playerDidSwitchItem`.
 enum PlayerItemSwitchKey {
-    /// The `JellyfinItem` the session switched to.
+    /// The `MediaItem` the session switched to.
     static let item = "item"
 }
 
@@ -90,8 +97,8 @@ enum PlayerItemSwitchKey {
 enum PlaybackProgressKey {
     /// `String` item id whose playback position changed.
     static let itemID = "itemID"
-    /// `Int64` position (in Jellyfin ticks) the player stopped at.
-    static let positionTicks = "positionTicks"
+    /// `Duration`, the position the player stopped at.
+    static let position = "position"
     /// `String`, the episode's show, set only by the stop at the end of a session.
     static let seriesID = "seriesID"
     /// `String`, the item's `ServerId` when it carries one.

@@ -19,7 +19,7 @@ struct StatsOverlayView: View {
     @ObservedObject var diagnostics: EngineDiagnostics
     /// Container metadata for the version actually playing, session source first, launch item second.
     let facts: PlaybackSourceFacts
-    /// Active subtitle stream's container index (matches `MediaStream.index`), or `nil` when off.
+    /// Active subtitle stream's container index (matches `MediaTrack.index`), or `nil` when off.
     let activeSubtitleIndex: Int?
     /// Cursor into `PlayerViewModel.statsSectionAnchors`, written by PlayerView's press handlers to drive the ScrollViewReader to the Up/Down-navigated section.
     let scrollSectionIndex: Int
@@ -28,13 +28,15 @@ struct StatsOverlayView: View {
     let availableSections: Set<Int>
     /// Live session: the channel section takes the file section's place, because a tuner has no file.
     let isLiveSession: Bool
-    let liveChannel: JellyfinChannel?
+    let liveChannel: Channel?
     let liveRoute: PlayerViewModel.LiveRoute?
     /// Jellyfin's handle for the open tuner, which is what a server-side log is correlated against.
     let liveStreamID: String?
     /// How Jellyfin is delivering a VOD session (direct play, direct stream, transcode). Live says the same
     /// thing with its route instead.
     let playMethod: PlayMethod?
+    /// The session reaches its Plex server through Plex's relay (about 2 Mbit/s).
+    var isOnPlexRelay = false
     /// iOS touch close (X in the header); tvOS leaves it nil (dismissed via the info chip / Menu).
     var onClose: (() -> Void)? = nil
 
@@ -46,12 +48,12 @@ struct StatsOverlayView: View {
         #endif
     }
 
-    private var videoStream: MediaStream? {
+    private var videoStream: MediaTrack? {
         facts.stream(ofType: .video)
     }
 
     /// Jellyfin's video stream where it describes what plays, nil under a transcode (Sodalite#87).
-    private var fileVideoStream: MediaStream? {
+    private var fileVideoStream: MediaTrack? {
         Self.fileFactsDescribePlayback(playMethod: playMethod) ? videoStream : nil
     }
 
@@ -61,11 +63,11 @@ struct StatsOverlayView: View {
         playMethod != .transcode
     }
 
-    private var activeAudioStream: MediaStream? {
+    private var activeAudioStream: MediaTrack? {
         facts.stream(ofType: .audio, index: player.activeAudioTrackIndex)
     }
 
-    private var activeSubtitleStream: MediaStream? {
+    private var activeSubtitleStream: MediaTrack? {
         facts.stream(ofType: .subtitle, index: activeSubtitleIndex)
     }
 
@@ -286,7 +288,10 @@ struct StatsOverlayView: View {
             // Jellyfin dashboard session both spell "DirectPlay", and a translated one cannot be matched
             // against either. Live omits it, its route says the same thing more precisely.
             if !isLiveSession, let playMethod {
-                row("player.stats.playMethod", value: playMethod.rawValue)
+                row("player.stats.playMethod", value: playMethod.label)
+            }
+            if isOnPlexRelay {
+                row("player.stats.route", value: String(localized: "plex.relay.limitedBandwidth"))
             }
             // What libavformat OPENED, which under a transcode is not what the library holds. The file
             // section below still names the library's container, and the two differing is the point.
@@ -350,7 +355,8 @@ struct StatsOverlayView: View {
                 row("player.stats.upscaling", value: Self.upscaleLabel(
                     sourceSize: upscale.sourceSize, mlScale: upscale.mlScale, targetSize: upscale.targetSize,
                     degraded: upscale.degraded, disabledReason: upscale.disabledReason,
-                    lineArt: upscale.scaler == .lineArt, lanczos: upscale.scaler == .lanczos))
+                    lineArt: upscale.scaler == .lineArt, lanczos: upscale.scaler == .lanczos,
+                    ewa: upscale.ewaLanczos != nil))
             }
         }
     }
@@ -361,7 +367,7 @@ struct StatsOverlayView: View {
         player.decodedVideoFormat?.frame ?? player.sourceVideoStreamFormat
     }
 
-    /// Prefer the engine's TrackInfo (live Atmos flag + channel count); the Jellyfin MediaStream fills the
+    /// Prefer the engine's TrackInfo (live Atmos flag + channel count); the Jellyfin MediaTrack fills the
     /// bitrate and the friendlier language title, and stands in during the session-start window before the
     /// engine has resolved a track.
     private var audioSection: some View {
@@ -565,24 +571,29 @@ struct StatsOverlayView: View {
 
     /// Engine spelling ("HEVC") with the profile appended when one is known, the engine's first. The file's
     /// codec and profile stand in only until the engine has probed, and never under a transcode.
-    static func videoCodecLabel(engineName: String?, engineProfile: String?, file: MediaStream?) -> String? {
+    static func videoCodecLabel(engineName: String?, engineProfile: String?, file: MediaTrack?) -> String? {
         guard let name = engineName?.uppercased() ?? file?.codec?.uppercased() else { return nil }
         let profile = engineProfile ?? file?.profile ?? ""
         return profile.isEmpty ? name : "\(name) \(profile)"
     }
 
-    /// AetherEngine#846: the stage chain, source to delivered size. MetalFX runs unless the stage degraded
-    /// or the VideoToolbox pass alone already lands on the target (the ML-only route of a slower GPU).
+    /// AetherEngine#846: the stage chain, source to delivered size. SD runs the VideoToolbox ML pass, then
+    /// Lanczos the rest of the way unless the ML output already is the target. The engine stopped using
+    /// MetalFX there, and a stage that dropped its ML pass reports itself as Lanczos.
     /// AetherEngine#1039: the line-art scaler restores, then upscales 2x, then resamples bilinearly where 2x
     /// misses. A degraded line-art stage has dropped the restore pass. Lanczos is one pass to the target.
     static func upscaleLabel(
         sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, disabledReason: String?,
-        lineArt: Bool = false, lanczos: Bool = false
+        lineArt: Bool = false, lanczos: Bool = false, ewa: Bool = false
     ) -> String {
         if let disabledReason { return "off (\(disabledReason))" }
         func size(_ s: CGSize) -> String { "\(Int(s.width.rounded()))×\(Int(s.height.rounded()))" }
         var steps = [size(sourceSize)]
-        if lanczos { return (steps + ["Lanczos", size(targetSize)]).joined(separator: " → ") }
+        if lanczos {
+            // degraded on a Lanczos plan means a heavier stage gave way to it: EWA, line art or the ML pass.
+            let scaler = ewa ? "EWA Lanczos" : degraded ? "Lanczos (fallback)" : "Lanczos"
+            return (steps + [scaler, size(targetSize)]).joined(separator: " → ")
+        }
         if lineArt {
             if !degraded { steps.append("Restore") }
             steps.append("Line Art 2x")
@@ -592,15 +603,13 @@ struct StatsOverlayView: View {
             steps.append(size(targetSize))
             return steps.joined(separator: " → ")
         }
-        var runsMetalFX = !degraded
+        var reached = sourceSize
         if let mlScale {
             steps.append("ML \(String(format: "%g", Double(mlScale)))x")
-            let mlWidth = sourceSize.width * CGFloat(mlScale)
-            let mlHeight = sourceSize.height * CGFloat(mlScale)
-            let landsOnTarget = abs(mlWidth - targetSize.width) <= 1 && abs(mlHeight - targetSize.height) <= 1
-            if landsOnTarget { runsMetalFX = false }
+            reached = CGSize(width: sourceSize.width * CGFloat(mlScale), height: sourceSize.height * CGFloat(mlScale))
         }
-        if runsMetalFX { steps.append("MetalFX") }
+        let landsOnTarget = abs(reached.width - targetSize.width) <= 1 && abs(reached.height - targetSize.height) <= 1
+        if !landsOnTarget { steps.append("Lanczos") }
         steps.append(size(targetSize))
         return steps.joined(separator: " → ")
     }
@@ -614,7 +623,7 @@ struct StatsOverlayView: View {
 
     /// AE#983: the engine's scan verdict rides on the height ("1920×1080i · TFF"), nothing when it is unknown.
     static func resolutionLabel(
-        engineWidth: Int, engineHeight: Int, file: MediaStream?, scan: VideoScan = .unknown
+        engineWidth: Int, engineHeight: Int, file: MediaTrack?, scan: VideoScan = .unknown
     ) -> String? {
         let size: String
         if engineWidth > 0, engineHeight > 0 {

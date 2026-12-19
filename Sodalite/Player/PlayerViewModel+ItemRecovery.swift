@@ -71,7 +71,7 @@ extension PlayerViewModel {
             isTearingDown: isTearingDown,
             alreadyAsked: didAttemptReplacedItemRecovery,
             isEpisode: item.seriesId != nil && item.indexNumber != nil,
-            isMovieWithItemService: item.type == .movie && itemService != nil
+            isMovieWithItemService: item.kind == .movie && itemService != nil
         ) else { return false }
         didAttemptReplacedItemRecovery = true
         // The spinner owns the screen while the library answers, so a successful recovery never flashes an
@@ -79,9 +79,9 @@ extension PlayerViewModel {
         hostLoadActive = true
 
         let stale = item
-        // A load that ran on prefetched playback info is worth repeating without it: the file behind an
+        // A load that ran on a prefetched offer is worth repeating without it. The file behind an
         // unchanged id can still be a new one.
-        let ranOnPrefetchedInfo = !(cachedPlaybackInfo?.matching(stale.id, quality: effectiveStreamingQuality)?.mediaSources.isEmpty ?? true)
+        let ranOnPrefetchedInfo = !(cachedPlaybackInfo?.matching(stale.id, quality: effectiveStreamingQuality)?.sources.isEmpty ?? true)
         let resumeSeconds = carriedResumeSeconds(from: stale)
 
         Task { @MainActor [weak self] in
@@ -120,11 +120,11 @@ extension PlayerViewModel {
         return true
     }
 
-    /// The position a replaced item cannot carry itself: the new file is a new item, so its own userData
-    /// starts at zero even though the viewer was in the middle of that episode.
-    private func carriedResumeSeconds(from stale: JellyfinItem) -> Double? {
+    /// The position a replaced item cannot carry itself: the new file is a new item, so its own user
+    /// state starts at zero even though the viewer was in the middle of that episode.
+    private func carriedResumeSeconds(from stale: MediaItem) -> Double? {
         guard !startFromBeginning,
-              let ticks = stale.userData?.playbackPositionTicks, ticks > 0 else { return nil }
-        return ticks.ticksToSeconds
+              let position = stale.userState?.position, position > .zero else { return nil }
+        return position.inSeconds
     }
 }

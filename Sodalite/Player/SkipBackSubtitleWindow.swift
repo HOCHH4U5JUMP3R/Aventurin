@@ -114,7 +114,7 @@ enum SkipBackSubtitleWindow {
     /// takes its place: a text cue carries its real end time, which `lingerEnd` needs, and takes the
     /// user's styling. Coverage still dominates, a forced or signs track reads back almost nothing.
     /// Built on `subtitleAutoPickRank` so both share one classification.
-    static func readBackRank(_ stream: MediaStream) -> Int {
+    static func readBackRank(_ stream: MediaTrack) -> Int {
         let rank = PlayerViewModel.subtitleAutoPickRank(stream)
         let descriptor = rank / 2
         let isBitmap = rank % 2
@@ -122,16 +122,17 @@ enum SkipBackSubtitleWindow {
         return coverage * 4 + isBitmap * 2 + (descriptor == 1 ? 1 : 0)
     }
 
-    /// Preferred subtitle language first, then the language being heard. A preferred language with no
+    /// Preferred subtitle language first, then its fallback, then the language being heard. A preferred language with no
     /// matching track falls through rather than giving up: the point of the window is reading back the
     /// dialogue that just played. Nothing matching resolves to nil, never to an arbitrary first track.
     ///
     /// `unlabelledCountsAsHeard` is the live exception, see `bestUnlabelledSubtitle`.
-    static func resolveTrack(streams: [MediaStream], preferredSubtitleLanguage: String?,
+    static func resolveTrack(streams: [MediaTrack], preferredSubtitleLanguage: String?,
+                             fallbackSubtitleLanguage: String? = nil,
                              audioLanguage: String?, unlabelledCountsAsHeard: Bool = false) -> Int? {
-        if let preferred = preferredSubtitleLanguage,
-           let match = bestSubtitle(streams: streams, language: preferred, rank: readBackRank) {
-            return match
+        let languages = [preferredSubtitleLanguage, fallbackSubtitleLanguage].compactMap { $0 }
+        if let match = bestTrack(streams: streams, languages: languages, rank: readBackRank) {
+            return match.track.index
         }
         if let audioLanguage,
            let match = bestSubtitle(streams: streams, language: audioLanguage, rank: readBackRank) {
@@ -151,19 +152,40 @@ enum SkipBackSubtitleWindow {
     /// Shared with `SystemCaptionWindow` and with the live automatic pick in `applyPreferredSubtitle`,
     /// which reaches the same dead end from the other side: a configured subtitle language that no
     /// track on the channel states.
-    static func bestUnlabelledSubtitle(streams: [MediaStream],
-                                       rank: @MainActor (MediaStream) -> Int = PlayerViewModel.subtitleAutoPickRank) -> Int? {
+    static func bestUnlabelledSubtitle(streams: [MediaTrack],
+                                       rank: @MainActor (MediaTrack) -> Int = PlayerViewModel.subtitleAutoPickRank) -> Int? {
         streams
-            .filter { $0.type == .subtitle && PlayerViewModel.isLanguageUnknown($0.language) }
+            .filter { $0.kind == .subtitle && PlayerViewModel.isLanguageUnknown($0.language) }
             .min(by: { rank($0) < rank($1) })?
             .index
     }
 
     /// Shared with `SystemCaptionWindow`, which resolves the language the system picked the same way.
-    static func bestSubtitle(streams: [MediaStream], language: String,
-                             rank: @MainActor (MediaStream) -> Int = PlayerViewModel.subtitleAutoPickRank) -> Int? {
+    /// The best track across languages in order of preference. A full or SDH track in a later language
+    /// beats a forced or signs-only one in an earlier language, because "Swedish, else English" means
+    /// readable subtitles, and a signs track is not that. With no full track anywhere the first
+    /// language's partial track still wins, as it did before there was a second language.
+    static func bestTrack(streams: [MediaTrack], languages: [String],
+                          rank: @MainActor (MediaTrack) -> Int = PlayerViewModel.subtitleAutoPickRank)
+        -> (track: MediaTrack, language: String)? {
+        let picks = languages.compactMap { language in
+            streams
+                .filter { $0.kind == .subtitle && PlayerViewModel.languagesMatch($0.language, language) }
+                .min(by: { rank($0) < rank($1) })
+                .map { (track: $0, language: language) }
+        }
+        return picks.first { !isPartial($0.track) } ?? picks.first
+    }
+
+    /// Forced or signs/songs/commentary, i.e. a track that leaves most dialogue unsubtitled.
+    static func isPartial(_ stream: MediaTrack) -> Bool {
+        PlayerViewModel.subtitleAutoPickRank(stream) / 2 >= 2
+    }
+
+    static func bestSubtitle(streams: [MediaTrack], language: String,
+                             rank: @MainActor (MediaTrack) -> Int = PlayerViewModel.subtitleAutoPickRank) -> Int? {
         streams
-            .filter { $0.type == .subtitle && PlayerViewModel.languagesMatch($0.language, language) }
+            .filter { $0.kind == .subtitle && PlayerViewModel.languagesMatch($0.language, language) }
             .min(by: { rank($0) < rank($1) })?
             .index
     }

@@ -12,19 +12,19 @@ struct HomeLoadContentCancellationTests {
     /// `getLibraries` fails fast (no reconciliation branch to reason about), `getResumeItems`
     /// resolves quickly so the superseded generation's for-loop reaches the stale guard while
     /// `getLatestMedia` is still sleeping, which is the one call this test watches.
-    final class SlowRowService: JellyfinLibraryServiceProtocol, @unchecked Sendable {
+    final class SlowRowService: LibraryBackend, @unchecked Sendable {
         private let lock = NSLock()
         private var _latestMediaOutcomes: [String] = []
         var latestMediaOutcomes: [String] { lock.withLock { _latestMediaOutcomes } }
 
         struct Unused: Error {}
 
-        func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse {
+        func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> Page<MediaItem> {
             try await Task.sleep(for: .milliseconds(150))
-            return JellyfinItemsResponse(items: [], totalRecordCount: 0)
+            return Page<MediaItem>(items: [], total: 0)
         }
 
-        func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem] {
+        func getLatestMedia(userID: String, parentID: String?, kinds: [MediaKind]?, limit: Int) async throws -> [MediaItem] {
             do {
                 try await Task.sleep(for: .milliseconds(600))
             } catch {
@@ -35,9 +35,9 @@ struct HomeLoadContentCancellationTests {
             return []
         }
 
-        func getLibraries(userID: String) async throws -> [JellyfinLibrary] { throw Unused() }
-        func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse { throw Unused() }
-        func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse { throw Unused() }
+        func getLibraries(userID: String) async throws -> [MediaLibrary] { throw Unused() }
+        func getItems(userID: String, query: MediaQuery) async throws -> Page<MediaItem> { throw Unused() }
+        func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> Page<MediaItem> { throw Unused() }
         func getGenres(userID: String) async throws -> [NamedItem] { [] }
     }
 
@@ -48,7 +48,7 @@ struct HomeLoadContentCancellationTests {
         )
         let vm = HomeViewModel(
             libraryService: service,
-            imageService: JellyfinImageService(baseURLProvider: { nil }),
+            imageService: ArtworkService(baseURLProvider: { nil }),
             userID: "u1",
             serverID: serverID
         )

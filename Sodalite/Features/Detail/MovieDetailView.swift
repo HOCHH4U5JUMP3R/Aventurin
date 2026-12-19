@@ -11,8 +11,8 @@ struct MovieDetailView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var viewModel: DetailViewModel?
-    @State private var navigateToSeries: JellyfinItem?
-    @State private var navigateToItem: JellyfinItem?
+    @State private var navigateToSeries: MediaItem?
+    @State private var navigateToItem: MediaItem?
     @State private var navigateToPerson: PersonRoute?
     /// Catalog similar row target; the series page has carried the same destination since the Seerr request button.
     @State private var navigateToSeerrRequest: SeerrMedia?
@@ -28,6 +28,7 @@ struct MovieDetailView: View {
     @State private var trackPick = TrackPickSelection()
     @State private var trackChoice: TrackPickerChoice?
     @State private var ratingPrompt: RatingPrompt?
+    @State private var morePanel = DetailMorePanel()
     /// The film just played to its end unrated; the prompt goes up once the player has closed.
     @State private var ratingPromptAfterPlayer: RatingPrompt?
     /// Which version the page describes and Play starts; the viewer sets it from the version button (Sodalite#139).
@@ -38,12 +39,11 @@ struct MovieDetailView: View {
     }
     @State private var showExtra = false
     /// The local trailer or an Extras card (Sodalite#179); both are distinct server items played from the start.
-    @State private var extraItem: JellyfinItem?
-    #if !os(tvOS)
-    /// Sodalite#195: the remote trailer playing in YouTube's embedded player.
+    @State private var extraItem: MediaItem?
+    /// Sodalite#195: the remote trailer playing, embedded on iOS and macOS, in the YouTube app on tvOS.
     @State private var youTubeTrailer: YouTubeTrailer?
-    #endif
     @State private var isPresentingDeleteSheet: Bool = false
+    @State private var metadataEditorTarget: MetadataEditorTarget?
     @State private var isPresentingMoreDetails = false
     @FocusState private var playButtonFocused: Bool
     /// Which control in the action row holds focus, nil while focus is anywhere else on the page.
@@ -59,7 +59,7 @@ struct MovieDetailView: View {
     /// Gates the isLoading crossfade so it stays inert during the cover's present transition. The viewModel is built lazily in onAppear, so isLoading flips several times (nil->false->true->false) WHILE the fullScreenCover is dissolving in; animating those flips interpolates the content's not-yet-laid-out frame (origin top-left) and reads as an ugly fly-in. Enabled ~0.35s after appear so the later, deliberate slow-server spinner->content fade still animates.
     @State private var didSettleIn = false
 
-    let item: JellyfinItem
+    let item: MediaItem
     /// TopShelf playAction: fire the primary play action once, as soon as full detail has settled.
     var autoPlay: Bool = false
     var autoPlayFromBeginning: Bool = false
@@ -78,7 +78,7 @@ struct MovieDetailView: View {
     /// in front of it hid the trash can from precisely the setup the field exists for: a non-admin
     /// account granted deletion on one library. The policy remains the fallback for a response
     /// without the field, read from AppState.activeUser so a profile switch updates visibility.
-    private func canDelete(_ item: JellyfinItem) -> Bool {
+    private func canDelete(_ item: MediaItem) -> Bool {
         guard session.allowsDelete else { return false }
         if let serverAnswer = item.canDelete { return serverAnswer }
         return appState.activeUser?.canDeleteContent == true
@@ -147,8 +147,9 @@ struct MovieDetailView: View {
                     // A session mark means the server dropped the position; a download's own progress
                     // does not know that (audit review R-DET-2).
                     startFromBeginning: playFromBeginning || (viewModel?.wasMarkedPlayedInSession(viewModel?.item ?? item) ?? false),
-                    playbackService: session.playbackService,
-                    itemService: session.itemService,
+                    playbackService: session.backend.playback,
+                    backend: session.backend,
+                    itemService: session.backend.items,
                     userID: userID,
                     preferences: dependencies.playbackPreferences,
                     trackMemory: dependencies.trackSelectionMemory,
@@ -168,8 +169,9 @@ struct MovieDetailView: View {
                     isPresented: $showExtra,
                     item: showExtra ? extraItem : nil,
                     startFromBeginning: true,
-                    playbackService: session.playbackService,
-                    itemService: session.itemService,
+                    playbackService: session.backend.playback,
+                    backend: session.backend,
+                    itemService: session.backend.items,
                     userID: userID,
                     preferences: dependencies.playbackPreferences,
                     trackMemory: dependencies.trackSelectionMemory,
@@ -202,9 +204,7 @@ struct MovieDetailView: View {
                 item: item,
                 sourceID: versionSelection.preferredSourceID(for: item))
         }
-        #if !os(tvOS)
-        .sheet(item: $youTubeTrailer) { YouTubeTrailerSheet(trailer: $0) }
-        #endif
+        .youTubeTrailerPresentation($youTubeTrailer)
         .task(id: twinLookupKey) {
             guard let item = viewModel?.item, viewModel?.hasFullDetail == true else { return }
             twins = await ServerTwins.find(for: item, pageServerID: session.server?.id, on: twinSources)
@@ -257,8 +257,9 @@ struct MovieDetailView: View {
         // Sodalite#48: a film played to its end, not stopped early, is the moment to ask.
         .onReceive(NotificationCenter.default.publisher(for: .playbackDidReachEnd)) { note in
             guard let itemID = note.userInfo?[PlaybackEndKey.itemID] as? String,
-                  let vm = viewModel, itemID == vm.item.id, vm.item.type == .movie,
+                  let vm = viewModel, itemID == vm.item.id, vm.item.kind == .movie,
                   vm.rating == nil,
+                  dependencies.capabilities(for: vm.item).userRating,
                   dependencies.playbackPreferences.askForRatingAfterMovie else { return }
             ratingPromptAfterPlayer = RatingPrompt(itemID: itemID, title: vm.item.name)
         }
@@ -268,16 +269,16 @@ struct MovieDetailView: View {
         .onReceive(NotificationCenter.default.publisher(for: .libraryItemDidReplace)) { note in
             guard let staleID = note.userInfo?[LibraryItemReplacementKey.staleID] as? String,
                   staleID == item.id,
-                  let replacement = note.userInfo?[LibraryItemReplacementKey.item] as? JellyfinItem else { return }
+                  let replacement = note.userInfo?[LibraryItemReplacementKey.item] as? MediaItem else { return }
             viewModel?.applyItemReplacement(staleID: staleID, newItem: replacement)
         }
         // Posted once Jellyfin confirms the stop position. Patch in place from the payload (race-free); refreshResumePosition only reconciles played/favorite, then the patch is re-applied so a stale cached re-fetch can't regress the just-played position (issue #24).
         .onReceive(NotificationCenter.default.publisher(for: .playbackProgressDidChange)) { note in
             let itemID = note.userInfo?[PlaybackProgressKey.itemID] as? String
-            let ticks = note.userInfo?[PlaybackProgressKey.positionTicks] as? Int64
+            let position = note.userInfo?[PlaybackProgressKey.position] as? Duration
             let seriesID = note.userInfo?[PlaybackProgressKey.seriesID] as? String
             Task { @MainActor in
-                await viewModel?.handlePlaybackStop(itemID: itemID, ticks: ticks, seriesID: seriesID)
+                await viewModel?.handlePlaybackStop(itemID: itemID, position: position, seriesID: seriesID)
             }
         }
         // AppRouter bumps this on every deep-link arrival so a TopShelf tap on a different item tears down the active player session and surfaces the new detail sheet cleanly.
@@ -325,20 +326,27 @@ struct MovieDetailView: View {
             if viewModel == nil, let userID = sessionUserID {
                 viewModel = DetailViewModel(
                     item: item,
-                    itemService: session.itemService,
-                    imageService: dependencies.jellyfinImageService,
+                    itemService: session.backend.items,
+                    imageService: dependencies.artworkService,
                     userID: userID,
-                    libraryService: session.libraryService,
-                    playbackService: session.playbackService,
+                    libraryService: session.backend.library,
+                    playbackService: session.backend.playback,
                     seerrMediaService: catalogSimilarService,
                     ratingsService: ratingsService,
-                    streamingQuality: { [dependencies] in dependencies.playbackPreferences.defaultStreamingQuality() }
+                    streamingQuality: { [dependencies] in dependencies.playbackPreferences.defaultStreamingQuality() },
+                    preloadsStreams: { [dependencies, serverID = session.server?.id] in
+                        dependencies.streamPreload.preloads(serverID: serverID)
+                    }
                 )
                 viewModel?.trakt = dependencies.trakt
                 Task { await viewModel?.loadFullDetail() }
             }
             // Open the animation gate once the cover's present transition has settled.
             deferOnMain(by: 0.35) { didSettleIn = true }
+        }
+        .detailMorePanel(morePanel)
+        .onChange(of: focusedAction) { _, action in
+            morePanel.rowFocusChanged(inRow: action != nil)
         }
         .menuPresentation(item: $ratingPrompt) { prompt in
             RatingPickerSheet(
@@ -368,6 +376,9 @@ struct MovieDetailView: View {
                     isPresented: $isPresentingMoreDetails
                 )
             }
+        }
+        .menuPresentation(item: $metadataEditorTarget, panel: .plain) { target in
+            metadataEditor(target)
         }
         .menuPresentation(isPresented: $isPresentingDeleteSheet, panel: .plain, onDismiss: {
             if popAfterSheetDismiss {
@@ -405,20 +416,50 @@ struct MovieDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func metadataEditor(_ target: MetadataEditorTarget) -> some View {
+        if let editor = session.metadataEditor(activeUser: appState.activeUser), let userID = sessionUserID {
+            MetadataEditorSheet(
+                model: MetadataEditorModel(itemID: target.id, kind: target.kind, displayTitle: target.title,
+                                           backend: editor, userID: userID),
+                onFinished: handleMetadataEdit
+            )
+        }
+    }
+
+    private func handleMetadataEdit(_ outcome: MetadataEditOutcome) {
+        let serverID = session.server?.id ?? appState.activeServer?.id
+        guard let vm = viewModel else { return }
+        // A Silo Identify can move the title to another id. The page, its version pick and its
+        // route all name the old one, so it closes and Home lists the title under the new id.
+        if case .matched(let itemID) = outcome, itemID != vm.item.id {
+            MetadataEditAftermath.announce(serverID: serverID)
+            dismiss()
+            return
+        }
+        Task {
+            if case .refreshQueued = outcome {
+                try? await Task.sleep(for: MetadataEditAftermath.refreshSettleDelay)
+            }
+            MetadataEditAftermath.announce(serverID: serverID)
+            await vm.reloadAfterMetadataEdit()
+        }
+    }
+
     private func contentView(vm: DetailViewModel) -> some View {
         ZStack {
             DetailBackdrop(
                 imageURL: vm.backdropURL(for: vm.item),
                 posterFallbackURL: vm.heroPosterURL(for: vm.item)
             )
-                .id(vm.item.backdropImageTags?.first ?? "empty")
+                .id(vm.item.artwork.backdrops.first?.tag ?? "empty")
                 .ignoresSafeArea()
 
             DetailContentOverlay(
                 heroImageURL: vm.backdropURL(for: vm.item),
                 heroPosterURL: vm.heroPosterURL(for: vm.item),
                 heroTallImageURL: vm.backdropURL(for: vm.item, maxWidth: ImageWidth.tallHero),
-                portraitHero: vm.item.type == .movie,
+                portraitHero: vm.item.kind == .movie,
                 hero: {
                 DetailHeroLogo(viewModel: vm)
             }, primary: {
@@ -457,7 +498,7 @@ struct MovieDetailView: View {
                 if let people = vm.item.people, !people.isEmpty {
                     let cast = jellyfinCastMembers(
                         from: people,
-                        imageService: dependencies.jellyfinImageService,
+                        imageService: dependencies.artworkService,
                         imageWidth: metrics.castImageWidth,
                         serverID: vm.item.serverID
                     )
@@ -519,7 +560,7 @@ struct MovieDetailView: View {
         // Centred on the upright iPhone, like the logo above it and the buttons below.
         VStack(alignment: isPhonePortrait ? .center : .leading, spacing: 16) {
             // Title/logo lives in the hero slot (see DetailContentOverlay); panel opens into the metadata row.
-            if vm.item.type == .episode, let series = vm.item.seriesName {
+            if vm.item.kind == .episode, let series = vm.item.seriesName {
                 Text(episodeSubtitle(vm: vm, seriesName: series))
                     .font(.headline)
                     .foregroundStyle(.secondary)
@@ -536,7 +577,7 @@ struct MovieDetailView: View {
                 // dragged the studios line out with it (measured on the iPhone, 2026-09-14).
                 if isPhonePortrait {
                     VStack(spacing: 8) {
-                        ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings)
+                        ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings, userRating: vm.rating)
                         let pills = formatBadgePills(vm: vm)
                         if !pills.isEmpty {
                             FormatBadgeRow(pills: pills)
@@ -551,10 +592,11 @@ struct MovieDetailView: View {
                             item: vm.item,
                             badges: formatBadges(vm: vm),
                             externalRatings: vm.externalRatings,
-                            awaitingExternalRatings: vm.isAwaitingExternalRatings
+                            awaitingExternalRatings: vm.isAwaitingExternalRatings,
+                            userRating: vm.rating
                         )
                         VStack(alignment: .leading, spacing: 8) {
-                            ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings)
+                            ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings, userRating: vm.rating)
                             let pills = formatBadgePills(vm: vm)
                             if !pills.isEmpty {
                                 FormatBadgeRow(pills: pills)
@@ -569,16 +611,11 @@ struct MovieDetailView: View {
             // scroll to it. The upright iPhone has it under the buttons instead.
             if !isPhonePortrait { heroSynopsis(vm: vm) }
         }
+        // Hackmanit follows Infuse here: no glass plate, the text stands on the backdrop's scrim in
+        // a column on the left half, so the artwork keeps the right half to itself.
+        .frame(maxWidth: isPhonePortrait ? CGFloat.infinity : DetailTextColumn.maxWidth,
+               alignment: isPhonePortrait ? .center : .leading)
         .frame(maxWidth: .infinity, alignment: isPhonePortrait ? .center : .leading)
-        // The upright iPhone draws no panel (Blexbi): its column sits on the page's own ground
-        // under the poster, not over the backdrop, so the glass only boxed the text in.
-        .padding(isPhonePortrait ? 0 : 30)
-        .background {
-            if !isPhonePortrait {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(.ultraThinMaterial)
-            }
-        }
     }
 
     private func heroSynopsis(vm: DetailViewModel) -> some View {
@@ -631,7 +668,7 @@ struct MovieDetailView: View {
             guard let server = participant.server,
                   let userID = participant.isActive ? appState.activeUser?.id : participant.userID
             else { return nil }
-            return TwinSource(serverID: server.id, serverName: server.name, userID: userID, itemService: participant.itemService)
+            return TwinSource(serverID: server.id, serverName: server.name, userID: userID, itemService: participant.backend.items)
         }
     }
 
@@ -645,7 +682,7 @@ struct MovieDetailView: View {
     /// same "4K" can then mean either one.
 
     private func versionButtonSubtitle(vm: DetailViewModel) -> String? {
-        let sources = vm.item.selectableMediaSources
+        let sources = vm.item.selectableVersions
         let source = versionSelection.resolvedSource(for: vm.item)
         let label = sources.count > 1 ? source.map(sources.distinguishingLabel) : source?.resolutionLabel
         guard !twins.isEmpty, let name = session.server?.name else { return label }
@@ -654,7 +691,7 @@ struct MovieDetailView: View {
 
     private var hdr10PlusProbeKey: String {
         guard let item = viewModel?.item else { return "-" }
-        let source = item.effectiveMediaSource(id: versionSelection.preferredSourceID(for: item))
+        let source = item.version(id: versionSelection.preferredSourceID(for: item))
         return [item.id, source?.id ?? "-"].joined(separator: "|")
     }
 
@@ -694,16 +731,14 @@ struct MovieDetailView: View {
             localTrailers: vm.localTrailers,
             youTubeTrailers: vm.remoteTrailers,
             extras: vm.specialFeatures,
-            imageURLProvider: { dependencies.jellyfinImageService.episodeThumbnailURL(for: $0) },
+            imageURLProvider: { dependencies.artworkService.episodeThumbnailURL(for: $0) },
             fallbackURLProvider: { _ in vm.backdropURL(for: vm.item) },
             onItemSelected: { extra in
                 extraItem = extra
                 showExtra = true
             },
             onYouTubeSelected: { trailer in
-                #if !os(tvOS)
                 youTubeTrailer = trailer
-                #endif
             }
         )
     }
@@ -739,7 +774,7 @@ struct MovieDetailView: View {
                 DetailActionRow {
                     primaryActionButton(vm: vm)
                     secondaryActionButtons(vm: vm)
-                        .focusSuppressed(focusedAction == nil)
+                        .focusSuppressed(focusedAction == nil && !morePanel.holdsRowOpen)
                 }
             }
         }
@@ -777,7 +812,7 @@ struct MovieDetailView: View {
             // (Sodalite#139). Its label is the part of the version's name the others do not share,
             // since the shared start is what a truncation keeps (Sodalite#172).
             if VersionSelection.isOffered(for: vm.item) || !twins.isEmpty {
-                let sources = vm.item.selectableMediaSources
+                let sources = vm.item.selectableVersions
                 GlassActionButton(
                     title: "detail.version.button",
                     systemImage: "film.stack",
@@ -827,12 +862,10 @@ struct MovieDetailView: View {
                     title: "detail.trailer",
                     systemImage: "play.rectangle",
                     action: {
-                        #if !os(tvOS)
                         if let remote = vm.remoteTrailer {
                             youTubeTrailer = remote
                             return
                         }
-                        #endif
                         Task {
                             if let trailer = await vm.loadTrailer() {
                                 extraItem = trailer
@@ -844,7 +877,7 @@ struct MovieDetailView: View {
                 .focused($focusedAction, equals: .trailer)
             }
 
-            if vm.item.type != .episode {
+            if vm.item.kind != .episode, FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
                 GlassActionButton(
                     title: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
                     systemImage: vm.isFavorite ? "heart.fill" : "heart",
@@ -853,12 +886,12 @@ struct MovieDetailView: View {
                 .focused($focusedAction, equals: .favorite)
             }
 
-            if vm.item.type == .episode, let seriesId = vm.item.seriesId {
+            if vm.item.kind == .episode, let seriesId = vm.item.seriesId {
                 GlassActionButton(
                     title: "detail.showSeries",
                     systemImage: "tv",
                     action: {
-                        navigateToSeries = JellyfinItem(
+                        navigateToSeries = MediaItem(
                             seriesStub: seriesId,
                             name: vm.item.seriesName ?? ""
                         )
@@ -876,59 +909,77 @@ struct MovieDetailView: View {
             )
             .focused($focusedAction, equals: .watched)
 
-            // Sodalite#48: the viewer's own score, Jellyfin's UserData.Rating, so Scrob and the like see it.
-            GlassActionButton(
-                title: vm.rating == nil ? "detail.rate" : "detail.rating",
-                systemImage: vm.rating == nil ? "star" : "star.fill",
-                subtitle: vm.rating.map(RatingPickerSheet.label),
-                action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
-            )
-            .focused($focusedAction, equals: .rating)
-
-            if vm.item.type == .movie, dependencies.trakt.isConnected {
-                TraktWatchlistButton(item: vm.item)
-                    .focused($focusedAction, equals: .traktWatchlist)
+            // Hackmanit: the viewer's own score one press from Play, as in Infuse, rather than
+            // behind More. Jellyfin's UserData.Rating, so every client and Scrob see it.
+            if dependencies.capabilities(for: vm.item).userRating {
+                GlassActionButton(
+                    title: vm.rating == nil ? "detail.rate" : "detail.rating",
+                    systemImage: vm.rating == nil ? "star" : "star.fill",
+                    subtitle: vm.rating.map(RatingPickerSheet.label),
+                    action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
+                )
+                .focused($focusedAction, equals: .rating)
             }
 
             #if os(iOS)
             DownloadActionButton(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item), target: $downloadTarget)
             #endif
 
-            // Last of the informational controls, and the page's only route to the full synopsis
-            // and the technical detail (Sodalite#146).
-            GlassActionButton(
-                title: isSynopsisVeiled(vm: vm) ? "spoiler.reveal" : "detail.moreDetails",
-                systemImage: isSynopsisVeiled(vm: vm) ? "eye.circle" : "info.circle",
-                action: {
-                    // One label, one meaning at a time. While the synopsis is veiled this is what
-                    // lifts it, which is the job the focusable box below the fold used to do; the
-                    // reader would otherwise be a way around the spoiler rule (Sodalite#50).
-                    //
-                    // `eye.circle`, not `eye`: the series row already carries a plain `eye` for the
-                    // per-SERIES rule, and two identical glyphs in one row would be a one-off reveal
-                    // and a standing setting wearing the same face. Circular, so it reads as this
-                    // button in another state rather than as a different control.
-                    openMoreDetails(vm: vm)
-                }
-            )
-            .focused($focusedAction, equals: .moreDetails)
+            DetailMoreButton(actions: moreActions(vm: vm), focus: $focusedAction, panel: morePanel)
+    }
 
-            // Episodes only reach here via DetailRouterView's no-parent-series fallback; per-episode deletion isn't supported (delete lives on series detail, matching SeriesDetailView's !isShowingEpisode guard).
-            if canDelete(vm.item) && vm.item.type != .episode {
-                GlassActionButton(
-                    title: "detail.delete.button",
-                    systemImage: "trash",
-                    isDestructive: true,
-                    action: { isPresentingDeleteSheet = true }
-                )
-                .focused($focusedAction, equals: .delete)
-            }
+    /// The actions behind More, in panel order. A row of a dozen icon-only pills could not be told
+    /// apart without focusing each one, so what a viewer reaches for rarely sits here, labelled.
+    private func moreActions(vm: DetailViewModel) -> [DetailMoreAction] {
+        var actions: [DetailMoreAction] = []
+
+        // The rating left this panel for the action row (Hackmanit), see `secondaryActionButtons`.
+
+        if vm.item.kind == .movie, dependencies.trakt.isConnected {
+            actions.append(.traktWatchlist(item: vm.item, trakt: dependencies.trakt))
+        }
+
+        // The page's only route to the full synopsis and the technical detail (Sodalite#146).
+        // While the synopsis is veiled this is what lifts it, so the reader is never a way around
+        // the spoiler rule (Sodalite#50). `eye.circle`, not `eye`, which the series page uses for
+        // the per-series rule.
+        let veiled = isSynopsisVeiled(vm: vm)
+        actions.append(DetailMoreAction(
+            id: .moreDetails,
+            title: veiled ? "spoiler.reveal" : "detail.moreDetails",
+            systemImage: veiled ? "eye.circle" : "info.circle",
+            perform: { openMoreDetails(vm: vm) }
+        ))
+
+        if session.offersMetadataEditor(for: vm.item.kind, activeUser: appState.activeUser) {
+            actions.append(DetailMoreAction(
+                id: .editMetadata,
+                title: "detail.editMetadata",
+                systemImage: "pencil",
+                perform: {
+                    metadataEditorTarget = MetadataEditorTarget(id: vm.item.id, kind: vm.item.kind, title: vm.item.name)
+                }
+            ))
+        }
+
+        // Episodes only reach here via DetailRouterView's no-parent-series fallback; per-episode deletion isn't supported (delete lives on series detail, matching SeriesDetailView's !isShowingEpisode guard).
+        if canDelete(vm.item) && vm.item.kind != .episode {
+            actions.append(DetailMoreAction(
+                id: .delete,
+                title: "detail.delete.button",
+                systemImage: "trash",
+                isDestructive: true,
+                perform: { isPresentingDeleteSheet = true }
+            ))
+        }
+
+        return actions
     }
 
     // MARK: - Helpers
 
     private func hasProgress(vm: DetailViewModel) -> Bool {
-        vm.effectiveState(of: vm.item).positionTicks > 0
+        vm.effectiveState(of: vm.item).position > .zero
     }
 
     /// Sodalite#146: the label is the state. A finished title used to read "Play", which is true and
@@ -936,7 +987,7 @@ struct MovieDetailView: View {
     /// having to find the watched check in the row below.
     private func playButtonTitle(vm: DetailViewModel) -> LocalizedStringKey {
         let state = vm.effectiveState(of: vm.item)
-        switch PlayActionState.resolve(positionTicks: state.positionTicks, isPlayed: state.isPlayed) {
+        switch PlayActionState.resolve(position: state.position, isPlayed: state.isPlayed) {
         case .fresh: return "detail.play"
         case .resume: return "detail.resume"
         case .again: return "detail.playAgain"
@@ -948,17 +999,17 @@ struct MovieDetailView: View {
     /// Sodalite#99, so a timestamp here was the one place answering a different question. No "left"
     /// wrapper for the same reason the cards carry none: the bar says what the number counts.
     private func resumeRemaining(vm: DetailViewModel) -> String? {
-        guard vm.effectiveState(of: vm.item).positionTicks > 0 else { return nil }
-        return vm.item.resumeRemainingTicks?.ticksToDurationDisplay
+        guard vm.effectiveState(of: vm.item).position > .zero else { return nil }
+        return vm.item.resumeRemaining?.durationDisplay
     }
 
     /// 0…1 progress for the play button's overlay; nil when fresh or no run-time metadata.
     private func playProgressFraction(vm: DetailViewModel) -> Double? {
-        let ticks = vm.effectiveState(of: vm.item).positionTicks
-        guard ticks > 0, let total = vm.item.runTimeTicks, total > 0 else {
+        let position = vm.effectiveState(of: vm.item).position
+        guard position > .zero, let total = vm.item.runtime, total > .zero else {
             return nil
         }
-        return min(1.0, max(0.0, Double(ticks) / Double(total)))
+        return min(1.0, max(0.0, position.ratio(to: total)))
     }
 
     private func episodeSubtitle(vm: DetailViewModel, seriesName: String) -> String {

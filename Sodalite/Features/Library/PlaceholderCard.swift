@@ -4,14 +4,17 @@ import SwiftUI
 struct PlaceholderCard: View {
     let style: MediaCardStyle
     let isFocused: Bool
+    /// The grid's column width, as on `MediaCard`.
+    var fitWidth: CGFloat? = nil
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.mediaCardTitleLines) private var titleLines
 
     private var size: CGSize {
         let base = LayoutMetrics.current(hSizeClass).size(for: style)
         let scale = dependencies.appearancePreferences.cardScale
-        return CGSize(width: base.width * scale, height: base.height * scale)
+        return MediaCard.fitted(CGSize(width: base.width * scale, height: base.height * scale), into: fitWidth)
     }
 
     var body: some View {
@@ -20,10 +23,9 @@ struct PlaceholderCard: View {
                 .fill(Color.Theme.surface)
                 .frame(width: size.width, height: size.height)
                 .overlay(MediaFocusRing(cornerRadius: ArtworkCorner.radius, isFocused: isFocused))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: " ").font(.caption)
-                Text(verbatim: " ").font(.caption2)
-            }
+                .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
+            // The same lines the card reserves, or the slot changes height when its page lands.
+            MediaCard.infoLines(title: " ", subtitle: " ", titleLines: titleLines, reservesSpace: true)
         }
         .frame(width: size.width)
         .accessibilityHidden(true)

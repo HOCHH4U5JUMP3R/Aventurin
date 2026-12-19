@@ -544,6 +544,16 @@ struct AppRouter: View {
         PlayerModalDismisser.dismissActive(logPrefix: "[AppRouter]")
         // Let UIKit finish the dismiss before the new fullScreenCover, else it races and SwiftUI warns "presenting from a VC that is being dismissed" or the modal never lands.
         try? await Task.sleep(for: .milliseconds(250))
+        // A detail cover a tab page opened (a playlist, say) holds the host, so the router's cover
+        // waited behind it and landed, playing, on the Back press that closed that page. Close them
+        // the way the reprompt does.
+        if PlayerModalDismisser.isModalPresented || deepLinkPresentation != nil || nowPlaying.isPresented {
+            deepLinkPresentation = nil
+            nowPlaying.dismiss()
+            NotificationCenter.default.post(name: .closeDetailCovers, object: nil)
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+        }
 
         let item = await fetchDeepLinkItem(id: id, serverID: appState.pendingDeepLinkServerID, activeUserID: user.id)
         guard !Task.isCancelled else { return }
@@ -563,7 +573,7 @@ struct AppRouter: View {
     /// longer a secondary is either the active one by now, which then answers, or one Combine left
     /// since the shelf drew it, which the active server knows nothing of: that link opens nothing,
     /// as one to an item deleted since does.
-    private func fetchDeepLinkItem(id: String, serverID: String?, activeUserID: String) async -> JellyfinItem? {
+    private func fetchDeepLinkItem(id: String, serverID: String?, activeUserID: String) async -> MediaItem? {
         let registry = dependencies.sessionRegistry
         guard let serverID, let session = registry.secondary(serverID: serverID) else {
             if let serverID, serverID != registry.active.server?.id {
@@ -571,7 +581,7 @@ struct AppRouter: View {
             }
             return try? await dependencies.jellyfinItemService.getItemDetail(userID: activeUserID, itemID: id)
         }
-        var item = try? await session.itemService.getItemDetail(userID: session.userID, itemID: id)
+        var item = try? await session.backend.items.getItemDetail(userID: session.userID, itemID: id)
         if item != nil, item?.serverID == nil { item?.serverID = serverID }
         return item
     }
@@ -614,6 +624,10 @@ struct AppRouter: View {
     /// foreground with the player up (SHELL-204).
     private func runForegroundWork() {
         didRunForegroundWork = true
+        // plex.tv tokens inside their last day renew, and every ten minutes the servers'
+        // connections are read again (spec 5.3). A task of its own, so a slow plex.tv never holds
+        // up the route pass below.
+        Task { @MainActor in await dependencies.runPlexForegroundWork() }
         Task { @MainActor in
             #if os(iOS)
             await recheckLocalNetworkAccess()
@@ -625,6 +639,10 @@ struct AppRouter: View {
             #if os(iOS)
             dependencies.scheduleRouteResolve()
             #endif
+            // Last, and once per launch per record: a Jellyfin record that is Silo's compat layer
+            // gets the move banner on Home (spec 5.8).
+            await dependencies.checkSiloCompatServers()
+            dependencies.retryCompatDownloadMoves()
         }
     }
 
@@ -718,7 +736,7 @@ struct AppRouter: View {
             if closeRouterCovers {
                 deepLinkPresentation = nil
                 nowPlaying.dismiss()
-                NotificationCenter.default.post(name: .closeDetailCoversForReprompt, object: nil)
+                NotificationCenter.default.post(name: .closeDetailCovers, object: nil)
             }
             if closeRouterCovers || panelUp || closeProfileCover {
                 try? await Task.sleep(for: .milliseconds(450))
@@ -782,13 +800,15 @@ struct AppRouter: View {
     /// to do: the ledger is a local read, and a run with no leftovers makes no request at all.
     private func sweepOrphanedLiveStreams() async {
         guard appState.isAuthenticated else { return }
-        var targets: [(userID: String, service: JellyfinPlaybackServiceProtocol)] = []
-        if let userID = dependencies.activeUserID {
-            targets.append((userID, dependencies.jellyfinPlaybackService))
+        var targets: [LiveTunerLedger.SweepTarget] = []
+        if let userID = dependencies.activeUserID, let live = dependencies.jellyfinLiveTvService {
+            targets.append(.init(userID: userID, playback: dependencies.jellyfinPlaybackService, live: live))
         }
-        // A tuner opened on a secondary Combine server sits under that server's user id.
+        // A tuner opened on a secondary Combine server sits under that server's user id. A server
+        // without Live TV opened none.
         for session in dependencies.sessionRegistry.participants where !session.isActive && !session.userID.isEmpty {
-            targets.append((session.userID, session.playbackService))
+            guard let live = session.backend.liveTV else { continue }
+            targets.append(.init(userID: session.userID, playback: session.backend.playback, live: live))
         }
         await LiveTunerLedger.shared.sweep(targets: targets)
     }
@@ -857,7 +877,7 @@ struct AppRouter: View {
     }
 
     /// The first thing a restored session asks the server: who this token resolves to (the Policy
-    /// block drives the canDeleteContent gate, and keychain-bootstrapped users carry policy: nil),
+    /// block drives the canDeleteContent gate, and keychain-bootstrapped users carry permissions: nil),
     /// and whether it still resolves at all. `expectedUserID` discards the result if a racing profile
     /// switch changed the active user.
     ///

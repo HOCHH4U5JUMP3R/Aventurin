@@ -18,7 +18,7 @@ struct LoginView: View {
 
     let server: JellyfinServer
     /// Nil means "Sign in manually": show the full form including the username field.
-    var preSelectedUser: JellyfinUser? = nil
+    var preSelectedUser: UserProfile? = nil
     var addMode: Bool = false
     var onCompletion: (() -> Void)? = nil
 
@@ -53,14 +53,14 @@ struct LoginView: View {
             }
         }
         // Keyed on the view model's arrival: it is built in onAppear, which is not ordered against
-        // this task, and the route belongs to the sign-in client it owns.
+        // this task, and the route belongs to the sign-in backend it owns.
         .task(id: viewModel != nil) {
             // The view model pins an optimistic address in its init so the first frame has one; this
             // is the probe that corrects it. Reached directly (a server with one profile, a deep
             // link) the picker's own resolve never ran, and without this the sign-in would spend its
             // whole life on the last route that worked, which away from home is the LAN address.
             guard let viewModel else { return }
-            await dependencies.resolveSignInRoute(for: server, client: viewModel.signInClient)
+            await dependencies.resolveSignInRoute(for: server, backend: viewModel.signInBackend)
         }
         .onDisappear {
             viewModel?.stopQuickConnect()
@@ -71,8 +71,8 @@ struct LoginView: View {
                 AddSecondURLSheet(
                     slot: slot,
                     knownURL: server.url,
-                    resolve: ServerAddressResolution.jellyfin(
-                        dependencies.serverDiscoveryService, expectedServerID: server.id),
+                    resolve: ServerAddressResolution.server(
+                        dependencies.serverDiscoveryService, expectedServerID: server.id, backend: server.backend),
                     onSave: { newURL in
                         let merged = server.urls(filling: slot, with: newURL)
                         try? dependencies.updateServerURLs(
@@ -221,9 +221,11 @@ struct LoginView: View {
 
                     // Equal to Sign In here, not a link under it: typing a password with the remote
                     // is the slow way in, confirming a code on the phone the quick one.
-                    TVOnboardingPillButton(title: "auth.login.quickConnect") {
-                        showQuickConnect = true
-                        Task { await vm.startQuickConnect() }
+                    if offersQuickConnect {
+                        TVOnboardingPillButton(title: "auth.login.quickConnect") {
+                            showQuickConnect = true
+                            Task { await vm.startQuickConnect() }
+                        }
                     }
                 }
             }
@@ -289,10 +291,12 @@ struct LoginView: View {
                         Task { await vm.login() }
                     }
                     .disabled(!canSignIn(vm) && !vm.isLoading)
-                    OnboardingSecondaryButton(title: "auth.login.quickConnect") {
-                        focusedField = nil
-                        showQuickConnect = true
-                        Task { await vm.startQuickConnect() }
+                    if offersQuickConnect {
+                        OnboardingSecondaryButton(title: "auth.login.quickConnect") {
+                            focusedField = nil
+                            showQuickConnect = true
+                            Task { await vm.startQuickConnect() }
+                        }
                     }
                 }
             }
@@ -352,12 +356,12 @@ struct LoginView: View {
 
     // Identical composition to the UserPicker card so the transition reads as "same user, now enter password".
     @ViewBuilder
-    private func userAvatar(for user: JellyfinUser, diameter: CGFloat = 140) -> some View {
+    private func userAvatar(for user: UserProfile, diameter: CGFloat = 140) -> some View {
         // On the server being signed in to and without a token, like the picker card: the live
         // session's host and token belong to another server.
         let url = viewModel.flatMap { vm in
-            vm.signInClient.baseURL.flatMap { base in
-                dependencies.profileAvatarURL(userID: user.id, tag: user.primaryImageTag, baseURL: base)
+            vm.signInBackend.baseURL.flatMap { base in
+                dependencies.profileAvatarURL(user.avatar, baseURL: base)
             }
         }
         ProfileAvatar(name: user.name, url: url, diameter: diameter)
@@ -375,6 +379,9 @@ struct LoginView: View {
             Spacer()
         }
     }
+
+    /// Emby has no Quick Connect, only Emby Connect through its own cloud (Sodalite#51).
+    private var offersQuickConnect: Bool { viewModel?.signInBackend.capabilities.quickSignIn ?? false }
 
     @ViewBuilder
     private func loginFormSection(vm: LoginViewModel) -> some View {
@@ -412,16 +419,18 @@ struct LoginView: View {
             .buttonStyle(SettingsTileButtonStyle(isProminent: true))
             .disabled(vm.isLoading || vm.username.trimmingCharacters(in: .whitespaces).isEmpty)
 
-            Button {
-                showQuickConnect = true
-                Task { await vm.startQuickConnect() }
-            } label: {
-                Text("auth.login.quickConnect")
-                    .font(.body)
-                    .padding(.horizontal, 32)
-                    .padding(.vertical, 12)
+            if offersQuickConnect {
+                Button {
+                    showQuickConnect = true
+                    Task { await vm.startQuickConnect() }
+                } label: {
+                    Text("auth.login.quickConnect")
+                        .font(.body)
+                        .padding(.horizontal, 32)
+                        .padding(.vertical, 12)
+                }
+                .buttonStyle(SettingsTileButtonStyle())
             }
-            .buttonStyle(SettingsTileButtonStyle())
         }
         .frame(maxWidth: 500)
     }
@@ -491,6 +500,15 @@ struct LoginView: View {
         showAddURLDialog = false
         #endif
 
+        // A Silo password sign-in ends on the server's who's-watching picker: AppRouter shows it as
+        // the launch picker before any session, as a cover above a running one.
+        if viewModel?.finishesOnProfilePicker == true {
+            appState.pendingProfilePickerServerID = result.server.id
+            NotificationCenter.default.post(name: .loginDidComplete, object: nil)
+            onCompletion?()
+            return
+        }
+
         // Persistence already happened in finalizeAuth -> saveSession; old addServer/pointer writes here were no-ops.
         appState.setAuthenticated(server: result.server, user: result.user)
 
@@ -546,10 +564,16 @@ private struct QuickConnectCodeView: View {
             Text("auth.quickConnect.title")
                 .font(style.title)
             if let code = vm.quickConnectCode {
-                Text("auth.quickConnect.instruction")
-                    .font(style.instruction)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                Group {
+                    if let page = vm.quickConnectVerificationText {
+                        Text("auth.quickConnect.approveAt \(page)")
+                    } else {
+                        Text("auth.quickConnect.instruction")
+                    }
+                }
+                .font(style.instruction)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
                 codeText(code)
                 if vm.isPollingQuickConnect {
                     HStack(spacing: style.waitingSpacing) {

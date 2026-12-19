@@ -17,6 +17,13 @@ nonisolated struct TopShelfItem: Codable, Sendable {
     let runTimeTicks: Int64?
     let userData: TopShelfUserData?
     let providerIds: [String: String]?
+    /// The links of a Silo card, nil for Jellyfin, whose pictures are built from the tags above.
+    /// Signed, so they age; the cell files they fill are named by path (`ResumeBarFile`,
+    /// `SiloShelfArtwork`), which is what lets a cached row still find its picture.
+    var siloArtwork: TopShelfSiloArtwork? = nil
+    /// A Plex item's picture paths on its server (`/library/metadata/1/thumb/1796677109`), nil
+    /// elsewhere. No token in them: the URL is built at render time with the session's token.
+    var plexArtwork: TopShelfSiloArtwork? = nil
     /// The secondary server this came from in a combined shelf (Sodalite#218), stamped after the
     /// fetch rather than read off `ServerId`: two servers cloned from one setup can share that.
     /// nil for the active server. Not a Jellyfin field; it only round-trips through the cache.
@@ -38,8 +45,19 @@ nonisolated struct TopShelfItem: Codable, Sendable {
         case runTimeTicks = "RunTimeTicks"
         case userData = "UserData"
         case providerIds = "ProviderIds"
+        case siloArtwork = "SodaliteSiloArtwork"
+        case plexArtwork = "SodalitePlexArtwork"
         case sourceServerID = "SodaliteSourceServerID"
     }
+}
+
+/// A Silo card's picture links (or a Plex item's picture paths), in the slots `TopShelfArtwork`
+/// resolves a choice against.
+nonisolated struct TopShelfSiloArtwork: Codable, Sendable, Equatable {
+    var primary: String?
+    var thumb: String?
+    var backdrop: String?
+    var parentBackdrop: String?
 }
 
 nonisolated enum TopShelfItemType: String, Codable, Sendable {
@@ -108,6 +126,24 @@ nonisolated extension TopShelfItem {
     /// setting (320 old default, can't upscale client-side), which is the reason the choice exists:
     /// a still that reads fine on a card can be soft on a cell three times its width.
     func topShelfImageURL(baseURL: URL, token: String, artwork: TopShelfArtwork.Choice) -> URL? {
+        if let siloArtwork {
+            // The same chains, with the link standing in for the tag. Silo has no show Thumb.
+            let links = TopShelfArtwork.Available(isEpisode: type == .episode, itemID: id, seriesID: seriesId,
+                                                  primary: siloArtwork.primary, thumb: siloArtwork.thumb,
+                                                  backdrop: siloArtwork.backdrop,
+                                                  parentBackdrop: siloArtwork.parentBackdrop,
+                                                  parentThumb: nil, parentThumbID: nil)
+            return TopShelfArtwork.source(for: artwork, links).flatMap { SiloArtworkLink.resolve($0.tag, on: baseURL) }
+        }
+        if let plexArtwork {
+            // Plex has no landscape show Thumb either; the show's `thumb` is its poster.
+            let paths = TopShelfArtwork.Available(isEpisode: type == .episode, itemID: id, seriesID: seriesId,
+                                                  primary: plexArtwork.primary, thumb: plexArtwork.thumb,
+                                                  backdrop: plexArtwork.backdrop,
+                                                  parentBackdrop: plexArtwork.parentBackdrop,
+                                                  parentThumb: nil, parentThumbID: nil)
+            return TopShelfArtwork.source(for: artwork, paths).flatMap { PlexShelfLink.image($0.tag, on: baseURL, token: token) }
+        }
         guard let source = TopShelfArtwork.source(for: artwork, available) else { return nil }
         return imageURL(baseURL: baseURL,
                         itemID: source.itemID,

@@ -10,9 +10,8 @@ import Foundation
 @MainActor
 struct PlayerSessionTeardownTests {
 
-    private func item() throws -> JellyfinItem {
-        try JSONDecoder().decode(
-            JellyfinItem.self,
+    private func item() throws -> MediaItem {
+        try JSONDecoder().decodeJellyfinItem(
             from: Data(#"{"Id":"ep-1","Name":"Episode","Type":"Episode","RunTimeTicks":36000000000}"#.utf8)
         )
     }
@@ -96,9 +95,11 @@ struct PlayerSessionTeardownTests {
     }
 }
 
-final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecked Sendable {
+/// Records the playback reports and, as the live player's `LivePlaybackServing`, every tuner open,
+/// close and transcode kill, all in one event list so a test can read their order.
+final class RecordingPlaybackService: MediaPlaybackBackend, LivePlaybackServing, @unchecked Sendable {
     private let lock = NSLock()
-    private var _stoppedReports: [PlaybackStopReport] = []
+    private var _stoppedReports: [JellyfinPlaybackStopDTO] = []
     private var _killedEncodings: [String] = []
     private var _closedLiveStreams: [String] = []
     private var _events: [String] = []
@@ -126,7 +127,8 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
     /// Holds every stop report at this gate before recording it, so a test can act while one is on the wire.
     var stopReportGate: TestGate?
 
-    var stoppedReports: [PlaybackStopReport] { lock.withLock { _stoppedReports } }
+    /// Each stop as the Jellyfin backend would send it.
+    var stoppedReports: [JellyfinPlaybackStopDTO] { lock.withLock { _stoppedReports } }
     var killedEncodings: [String] { lock.withLock { _killedEncodings } }
     var closedLiveStreams: [String] { lock.withLock { _closedLiveStreams } }
     /// Every stop, kill and close in the order the service saw them.
@@ -144,28 +146,27 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
     var requestedMediaSourceIDs: [String?] { lock.withLock { _requestedMediaSourceIDs } }
 
     var baseURL: URL? { nil }
-    var deviceID: String { "device" }
 
-    func reportPlaybackStopped(_ report: PlaybackStopReport) async throws {
+    func reportStop(_ event: PlaybackEvent) async throws {
+        let report = JellyfinPlaybackStopDTO(event)
         await stopReportGate?.pass()
         lock.withLock {
             _stoppedReports.append(report)
             _events.append("stop:\(report.liveStreamId ?? "-")")
         }
     }
-    func stopActiveEncodings(playSessionID: String) async throws {
+    func stopTranscode(_ session: PlaybackSessionHandle) async throws {
+        let playSessionID = session.rawValue
         lock.withLock {
             _killedEncodings.append(playSessionID)
             _events.append("kill:\(playSessionID)")
         }
     }
-    func getPlaybackInfo(itemID: String, userID: String, profile: [String: Any]?) async throws -> PlaybackInfoResponse {
-        try await getPlaybackInfo(itemID: itemID, userID: userID, profile: profile,
-                                  mediaSourceID: nil, audioStreamIndex: nil)
-    }
-    func getPlaybackInfo(itemID: String, userID: String, profile: [String: Any]?,
-                         mediaSourceID: String?, audioStreamIndex: Int?) async throws -> PlaybackInfoResponse {
-        let cap = profile?["MaxStreamingBitrate"] as? Int
+    func offer(_ request: PlaybackRequest) async throws -> PlaybackOffer {
+        let itemID = request.itemID
+        let mediaSourceID = request.versionID
+        let audioStreamIndex = request.audioTrack
+        let cap = request.capabilities?.maxStreamingBitrate
         lock.withLock {
             _playbackInfoRequests.append(itemID)
             _requestedCaps.append(cap)
@@ -184,22 +185,26 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
             try await Task.sleep(for: .seconds(60))
         }
         let transcoding = mediaSourceID == nil ? transcodingURLWhenUnpinned.map { #","TranscodingUrl":"\#($0)""# } ?? "" : ""
-        return try JSONDecoder().decode(
+        let response = try JSONDecoder().decode(
             PlaybackInfoResponse.self,
             from: Data(#"{"MediaSources":[{"Id":"src-\#(itemID)","Container":"flac"\#(transcoding)}],"PlaySessionId":"ps-\#(itemID)"}"#.utf8)
         )
+        return JellyfinPlaybackRoute.offer(from: response, itemID: itemID)
     }
 
     private struct NotUsed: Error {}
-    func getLivePlaybackInfo(itemID: String, userID: String, profile: [String: Any]?, maxStreamingBitrate: Int, enableDirectPlay: Bool, autoOpenLiveStream: Bool) async throws -> PlaybackInfoResponse {
-        guard autoOpenLiveStream else {
-            lock.withLock { _unopenedLivePlaybackInfoRequests.append(itemID) }
-            let path = unopenedPaths[itemID].map { #","Path":"\#($0)""# } ?? ""
-            return try JSONDecoder().decode(
-                PlaybackInfoResponse.self,
-                from: Data(#"{"MediaSources":[{"Id":"src-\#(itemID)"\#(path)}],"PlaySessionId":"ps-\#(itemID)"}"#.utf8)
-            )
-        }
+    func peekLive(_ request: PlaybackRequest, maxStreamingBitrate: Int) async throws -> PlaybackOffer {
+        let itemID = request.itemID
+        lock.withLock { _unopenedLivePlaybackInfoRequests.append(itemID) }
+        let path = unopenedPaths[itemID].map { #","Path":"\#($0)""# } ?? ""
+        let response = try JSONDecoder().decode(
+            PlaybackInfoResponse.self,
+            from: Data(#"{"MediaSources":[{"Id":"src-\#(itemID)"\#(path)}],"PlaySessionId":"ps-\#(itemID)"}"#.utf8)
+        )
+        return JellyfinLiveRoute.offer(from: response, itemID: itemID)
+    }
+    func openLive(_ request: PlaybackRequest, maxStreamingBitrate: Int, enableDirectPlay: Bool) async throws -> PlaybackOffer {
+        let itemID = request.itemID
         lock.withLock {
             _livePlaybackInfoRequests.append(itemID)
             _events.append("open:\(itemID)")
@@ -213,67 +218,74 @@ final class RecordingPlaybackService: JellyfinPlaybackServiceProtocol, @unchecke
             return next
         }
         await gate?.pass()
-        return try JSONDecoder().decode(
+        let response = try JSONDecoder().decode(
             PlaybackInfoResponse.self,
             from: Data(#"{"MediaSources":[{"Id":"src-\#(itemID)","Container":"ts","LiveStreamId":"\#(liveStreamID)"}],"PlaySessionId":"ps-\#(itemID)"}"#.utf8)
         )
+        return JellyfinLiveRoute.offer(from: response, itemID: itemID)
     }
-    func reportPlaybackStart(_ report: PlaybackStartReport) async throws {}
+    func reportStart(_ event: PlaybackEvent) async throws {}
     private var _progressReports = 0
     var progressReports: Int { lock.withLock { _progressReports } }
-    func reportPlaybackProgress(_ report: PlaybackProgressReport) async throws {
+    func reportProgress(_ event: PlaybackEvent) async throws {
         lock.withLock { _progressReports += 1 }
     }
-    func closeLiveStream(liveStreamID: String) async throws {
+    func closeLive(_ tuner: LiveTunerHandle) async throws {
+        let liveStreamID = tuner.rawValue
         lock.withLock {
             _closedLiveStreams.append(liveStreamID)
             _events.append("close:\(liveStreamID)")
         }
     }
-    func getSessions() async throws -> [JellyfinSessionInfo] { [] }
-    func getSeasons(seriesID: String, userID: String) async throws -> [JellyfinItem] { [] }
-    func getEpisodes(seriesID: String, seasonID: String, userID: String) async throws -> [JellyfinItem] { [] }
+    func streamsOnAir() async throws -> [OnAirStream] { [] }
+    var liveOpenTimeout: Duration { .seconds(60) }
+    func liveServerRoutes(for source: OfferedSource) -> LiveServerRoutes {
+        JellyfinLiveRoute.routes(for: source, using: self, tunerFile: { _ in nil })
+    }
+    func getSeasons(seriesID: String, userID: String) async throws -> [MediaItem] { [] }
+    func getEpisodes(seriesID: String, seasonID: String, userID: String) async throws -> [MediaItem] { [] }
     /// Holds `getEpisodeSegments` at this gate and then answers with an intro, so a test can switch
     /// items while a fetch is in flight. Without a gate the call fails, as before.
     var episodeSegmentsGate: TestGate?
-    func getEpisodeSegments(itemID: String) async throws -> EpisodeSegments {
+    func getEpisodeSegments(itemID: String) async throws -> SkipSegments {
         guard let gate = episodeSegmentsGate else { throw NotUsed() }
         await gate.pass()
-        let intro = try JSONDecoder().decode(MediaSegment.self, from: Data(
-            #"{"Id":"s","ItemId":"\#(itemID)","Type":"Intro","StartTicks":0,"EndTicks":300000000}"#.utf8))
-        return EpisodeSegments(items: [intro])
+        return SkipSegments(intro: .zero..<Duration.seconds(30))
     }
     /// Stream URLs by item id, for tests that need the engine to really open something; nil for the rest.
     var streamURLs: [String: URL] = [:]
-    func buildStreamURL(itemID: String, mediaSourceID: String, container: String?, isStatic: Bool) -> URL? {
+    func streamURL(itemID: String, versionID: String, container: String?, isStatic: Bool) -> URL? {
         streamURLs[itemID]
     }
 
     /// Sodalite#244: canned pre-rolls by item id, an error to throw instead, and a gate the request waits at.
-    var introsByItem: [String: [JellyfinItem]] = [:]
+    var introsByItem: [String: [MediaItem]] = [:]
     var introsError: Error?
     var introsGate: TestGate?
     private var _introRequests: [String] = []
     var introRequests: [String] { lock.withLock { _introRequests } }
-    func getIntros(itemID: String, userID: String) async throws -> [JellyfinItem] {
+    func getIntros(itemID: String, userID: String) async throws -> [MediaItem] {
         lock.withLock { _introRequests.append(itemID) }
         if let introsGate { await introsGate.pass() }
         try Task.checkCancellation()
         if let introsError { throw introsError }
         return introsByItem[itemID] ?? []
     }
-    func buildAudioStreamURL(itemID: String, mediaSourceID: String, container: String?, isStatic: Bool) -> URL? { nil }
-    func buildSubtitleURL(itemID: String, mediaSourceID: String, streamIndex: Int, format: String) -> URL? { nil }
-    func buildChapterImageURL(itemID: String, chapterIndex: Int, imageTag: String, maxWidth: Int) -> URL? { nil }
-    func buildTrickplayTileURL(itemID: String, width: Int, tileIndex: Int) -> URL? { nil }
+    func audioStreamURL(itemID: String, versionID: String, container: String?) -> URL? { nil }
+    func subtitleURL(itemID: String, versionID: String, track: MediaTrack, format: String) -> URL? { nil }
+    func trickplayTileURL(itemID: String, width: Int, tileIndex: Int) -> URL? { nil }
     /// Holds `searchRemoteSubtitles` at this gate (each call passes it once) before answering `[]`.
     var searchGate: TestGate?
-    func searchRemoteSubtitles(itemID: String, language: String) async throws -> [RemoteSubtitleInfo] {
+    func searchRemoteSubtitles(itemID: String, versionID: String, language: String) async throws -> [RemoteSubtitleCandidate] {
         await searchGate?.pass()
         return []
     }
-    func downloadRemoteSubtitle(itemID: String, subtitleID: String) async throws {}
+    func downloadRemoteSubtitle(itemID: String, versionID: String, candidate: RemoteSubtitleCandidate) async throws -> MediaTrack? { nil }
     func deleteSubtitle(itemID: String, index: Int) async throws {}
-    func buildTranscodeURL(relativePath: String) -> URL? { nil }
-    func buildLiveStreamFileURL(sourcePath: String) -> URL? { nil }
+    /// Where a transcode path is anchored; nil builds no transcode URL, so no transcode route.
+    var transcodeBase: String?
+    func route(for source: OfferedSource) -> PlaybackRoute? { JellyfinPlaybackRoute.route(source.recipe, using: self) }
+    func transcodeURL(for source: OfferedSource) -> URL? { JellyfinPlaybackRoute.transcodeURL(source.recipe, using: self) }
+    func awaitRouteProof() async throws {}
+    func transcodeURL(relativePath: String) -> URL? { transcodeBase.flatMap { URL(string: $0 + relativePath) } }
 }

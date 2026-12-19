@@ -41,17 +41,38 @@ final class DependencyContainer {
     /// container's body runs); this is the handle everything else reads it through, so no view model
     /// reaches the keychain for it.
     var serverTrustStore: ServerTrustStore { ServerTrustDelegate.shared.store }
-    let jellyfinClient: JellyfinClient
+    /// The backend the active server needs. `pointLive` is the only writer of its address and
+    /// token, and rebuilds it when the next server needs another kind of backend.
+    private(set) var liveBackend: any MediaBackend
+    /// The kind `liveBackend` was built for. Not `liveBackend.kind`: until Silo has its own backend
+    /// the factory answers a Silo record with Jellyfin's, and comparing against that rebuilt on
+    /// every `pointLive`.
+    @ObservationIgnored private var liveBackendKind: BackendKind = .jellyfin
+    /// The server a Silo `liveBackend` was built for. A Silo backend keeps per-server state (the
+    /// server id its profiles carry, the cached account, the installation id, the theme grant), so
+    /// another Silo server gets a backend of its own. Jellyfin's backend holds none and is reused.
+    @ObservationIgnored private var liveBackendServerID: String?
+    var liveConnection: any BackendConnection { liveBackend.connection }
+    /// Builds the live backend when `pointLive` meets a server of another kind. A test swaps it.
+    @ObservationIgnored var makeLiveBackend: @MainActor (JellyfinServer, URL?, HTTPClientProtocol, RouteGate?, String?) -> any MediaBackend
+        = BackendFactory.make(server:baseURL:httpClient:routeGate:token:)
     let serverDiscoveryService: ServerDiscoveryServiceProtocol
     let serverDiscovery: JellyfinServerDiscoveryProtocol
-    let jellyfinAuthService: JellyfinAuthServiceProtocol
-    let jellyfinLibraryService: JellyfinLibraryServiceProtocol
-    let jellyfinLiveTvService: JellyfinLiveTvServiceProtocol
-    let jellyfinMusicService: JellyfinMusicServiceProtocol
-    let jellyfinItemService: JellyfinItemServiceProtocol
-    let jellyfinImageService: JellyfinImageService
-    let jellyfinPlaybackService: JellyfinPlaybackServiceProtocol
-    /// Every Jellyfin session held at once; the active one wraps `jellyfinClient` (Sodalite#85).
+    // The live backend's services, read at call time so a rebuilt backend is seen at once. The
+    // backend keeps each one for its lifetime, so identity checks such as
+    // `sessionBoundReportService` hold.
+    var jellyfinAuthService: AuthBackend { liveBackend.auth }
+    var jellyfinLibraryService: LibraryBackend { liveBackend.library }
+    var jellyfinLiveTvService: LiveTVBackend? { liveBackend.liveTV }
+    var jellyfinMusicService: MusicBackend? { liveBackend.music }
+    var jellyfinItemService: ItemsBackend { liveBackend.items }
+    let artworkService: ArtworkService
+    var jellyfinPlaybackService: MediaPlaybackBackend { liveBackend.playback }
+    /// The active session's library and items, resolved at every call. For view models that live
+    /// longer than one backend: a sign-in on a server of another kind rebuilds the live backend.
+    let activeLibrary: LibraryBackend
+    let activeItems: ItemsBackend
+    /// Every server session held at once; the active one wraps `liveBackend` (Sodalite#85).
     let sessionRegistry: ServerSessionRegistry
     /// Per-profile playback and appearance settings plus the shared device values. The two
     /// properties below resolve to the active profile, so a view that reads them follows a switch.
@@ -71,11 +92,12 @@ final class DependencyContainer {
     /// The active profile's Trakt connection. Lazy because it needs the finished container as its
     /// session store.
     @ObservationIgnored @MainActor lazy var trakt: TraktService = {
+        // The forwarding services, so a live backend rebuilt for another kind of server is the one asked.
         let service = TraktService(
             clientID: TraktConfig.clientID, store: self,
-            libraryService: jellyfinLibraryService, itemService: jellyfinItemService)
+            libraryService: activeLibrary, itemService: activeItems)
         service.secondaryLibrary = { [weak self] serverID in
-            self?.sessionRegistry.secondary(serverID: serverID).map { ($0.libraryService, $0.userID) }
+            self?.sessionRegistry.secondary(serverID: serverID).map { ($0.backend.library, $0.userID) }
         }
         return service
     }()
@@ -119,7 +141,7 @@ final class DependencyContainer {
     /// Changes to the active profile's own Seerr requests (every user); feeds the badge and the hint panel.
     let myRequestsWatcher: MyRequestsWatcher
 
-    /// File-deletion service fronting Jellyfin + Seerr; gated on JellyfinUser.canDeleteContent.
+    /// File-deletion service fronting Jellyfin + Seerr; gated on UserProfile.canDeleteContent.
     let mediaDeletionService: any MediaDeletionServiceProtocol
 
     let musicPlaybackCoordinator: MusicPlaybackCoordinator
@@ -155,14 +177,31 @@ final class DependencyContainer {
     /// When each server was last made active here, which orders a combined Home's secondaries.
     let serverActivation: ServerActivationStore
     let combinedServers: CombinedServersPreferences
-    /// How a Jellyfin address is asked whether it answers AS the server with this id, and whether
-    /// it is ready. Stored closures so routes can be tested without a network; the app never
-    /// replaces them. `jellyfinIdentity` is the patient identity half alone (audit review R-ROUTE-1).
-    var jellyfinAnswer: @Sendable (URL, String) async -> ServerProbe.Answer = {
-        await ServerProbe.jellyfinAnswer($0, expectedServerID: $1)
+    /// Servers this device reads no video from before Play (Sodalite#277).
+    let streamPreload: StreamPreloadPreferences
+    /// Compat records this device found or moved off (spec 5.8).
+    let siloCompatStore: SiloCompatMoveStore
+    /// Records whose move was found in this launch; they are not asked again until the next one.
+    var siloCompatChecked: Set<String> = []
+    /// When a record without a move was last asked, so a native port that did not answer is asked
+    /// again on a later foreground, but not on every route pass in between.
+    var siloCompatLastAsked: [String: ContinuousClock.Instant] = [:]
+    var siloCompatRecheckInterval: Duration = .seconds(60)
+    /// Seams for tests; the app never sets them.
+    var siloCompatProbe = SiloCompatMove()
+    var siloCompatProvedBaseOverride: ((JellyfinServer) -> URL?)?
+    var siloCompatOnHomeNetworkOverride: Bool?
+    /// The move the banner started, finished by entering a profile of the native server.
+    var pendingSiloMove: PendingSiloMove?
+    /// How an address is asked whether it answers AS the server with this id, in that server's own
+    /// backend, and whether it is ready. Stored closures so routes can be tested without a network;
+    /// the app never replaces them. `serverIdentity` is the patient identity half alone (audit
+    /// review R-ROUTE-1).
+    var serverAnswer: @Sendable (URL, BackendKind, String) async -> ServerProbe.Answer = {
+        await ServerProbe.answer($0, backend: $1, expectedServerID: $2)
     }
-    var jellyfinIdentity: @Sendable (URL, String) async -> ServerProbe.Identity = {
-        await ServerProbe.identity($0, expectedServerID: $1)
+    var serverIdentity: @Sendable (URL, BackendKind, String) async -> ServerProbe.Identity = {
+        await ServerProbe.identity($0, backend: $1, expectedServerID: $2)
     }
     /// Where the device stands, a seam so the "is this the server's network" questions are testable.
     var currentPathReading: @Sendable () -> NetworkPathSnapshot.Reading? = { NetworkPathSnapshot.shared.current }
@@ -172,6 +211,24 @@ final class DependencyContainer {
     /// cancelling it (audit review R-ROUTE-21).
     var routePassesRunning = 0
     var activeJellyfinRoute: ServerRoute?
+    /// The active Plex server is reached through Plex's relay, which caps at about 2 Mbit/s. The
+    /// server row in Settings and Stats for Nerds say so.
+    var isOnPlexRelay = false
+    /// Asks plex.tv for a Plex server's current connections, for a route pass in which none of the
+    /// stored ones answered. Nil answers nothing new. Unset, the pass asks plex.tv with the token
+    /// of the profile's account (`plexConnectionsFromAccounts`); a seam for tests.
+    var plexConnectionRefresh: (@MainActor (JellyfinServer) async -> [PlexConnection]?)?
+    /// Builds the plex.tv client the sign-in, the import, the refresh and Home PINs use. A seam for
+    /// tests; nil builds the real one.
+    var plexAccountClientOverride: (@MainActor () -> PlexAccountClient)?
+    /// Per Plex server, a refused server token to the one plex.tv handed out for the same profile.
+    /// A request refused under the old token goes out once more only with its successor.
+    var plexTokenRenewals: [String: [String: String]] = [:]
+    /// The plex.tv round trip running for a refused token, keyed by server and token, so every
+    /// client on that server that hit the same 401 waits for one answer.
+    var plexTokenRefetches: [String: Task<PlexTokenRefetch, Never>] = [:]
+    /// When the foreground last asked plex.tv for every account's server connections.
+    var lastPlexConnectionRefresh: Date?
     /// Jellyfin's internal address answered its identity probe in the last resolve, which is what
     /// lets Seerr use its own internal address (`ServerRouteResolver.seerrSlots`).
     var isOnVerifiedHomeNetwork = false
@@ -183,6 +240,8 @@ final class DependencyContainer {
     /// The address the Top Shelf mirror was last written with for this session, so a pass that
     /// changes nothing does not rewrite the shared keychain item.
     var mirroredSessionURL: URL?
+    /// Where `rewriteSessionMirror` writes the slot. A seam for tests; nil writes the shared keychain.
+    var sessionMirrorWrite: ((Data) -> Void)?
     /// One re-measure at a time after a transport failure, and the moment it last ran (Sodalite#126).
     var transportRecheckTask: Task<Void, Never>?
     var lastTransportRecheck: ContinuousClock.Instant?
@@ -198,7 +257,7 @@ final class DependencyContainer {
     }
 
     /// Mutation hook: mark a server record dirty unless the write came FROM the cloud.
-    private func cloudSyncMarkServer(_ serverID: String) {
+    func cloudSyncMarkServer(_ serverID: String) {
         guard !isApplyingCloudChanges else { return }
         cloudSync?.markServerDirty(serverID: serverID)
     }
@@ -217,41 +276,31 @@ final class DependencyContainer {
         self.serverSyncMetadata = ServerSyncMetadataStore(defaults: defaults)
         self.serverActivation = ServerActivationStore(defaults: defaults)
         self.combinedServers = CombinedServersPreferences(defaults: defaults)
+        self.streamPreload = StreamPreloadPreferences(defaults: defaults)
+        self.siloCompatStore = SiloCompatMoveStore(defaults: defaults)
         self.keychainService = keychainService
         self.httpClient = httpClient
         // A test double reaches no network, so it has no address to prove (audit NET-201).
         let verifiesServerIdentity = httpClient is HTTPClient
         let liveClient = JellyfinClient(httpClient: httpClient)
         liveClient.routeGate = RouteGate(isEnforced: verifiesServerIdentity)
-        self.jellyfinClient = liveClient
+        // Jellyfin until a session points it elsewhere: the sign-in screens and the first restore
+        // read through it before any server is known.
+        let liveBackend = JellyfinBackend(client: liveClient)
+        self.liveBackend = liveBackend
         // Both discovery services share ONE client of their own: a probe the user is watching a
         // spinner for must not queue behind Home's fan-out or Catalog's rows, and the transport
         // timing that says which phase ate a capped probe belongs on discovery only (Sodalite#82).
         let discoveryClient: HTTPClientProtocol = discoveryHTTPClient ?? HTTPClient.discovery()
         self.serverDiscoveryService = ServerDiscoveryService(httpClient: discoveryClient)
-        self.serverDiscovery = JellyfinServerDiscovery()
-        self.jellyfinAuthService = JellyfinAuthService(client: jellyfinClient)
-        self.jellyfinLibraryService = JellyfinLibraryService(client: jellyfinClient)
-        self.jellyfinLiveTvService = JellyfinLiveTvService(client: jellyfinClient)
-        self.jellyfinMusicService = JellyfinMusicService(
-            client: jellyfinClient,
-            libraryService: jellyfinLibraryService
-        )
-        self.jellyfinItemService = JellyfinItemService(client: jellyfinClient)
-        self.jellyfinPlaybackService = JellyfinPlaybackService(client: jellyfinClient)
-        let sessionRegistry = ServerSessionRegistry(
-            activeClient: jellyfinClient,
-            httpClient: httpClient,
-            libraryService: jellyfinLibraryService,
-            itemService: jellyfinItemService,
-            playbackService: jellyfinPlaybackService,
-            liveTvService: jellyfinLiveTvService,
-            musicService: jellyfinMusicService
-        )
+        self.serverDiscovery = MergedServerDiscovery([JellyfinServerDiscovery(), SiloDiscovery(), PlexDiscovery()])
+        let sessionRegistry = ServerSessionRegistry(activeBackend: liveBackend, httpClient: httpClient)
         sessionRegistry.verifiesServerIdentity = verifiesServerIdentity
         self.sessionRegistry = sessionRegistry
-        self.jellyfinImageService = JellyfinImageService(endpoint: { [weak sessionRegistry] serverID in
-            sessionRegistry?.endpoint(forServerID: serverID)
+        self.activeLibrary = ActiveLibraryBackend { [sessionRegistry] in sessionRegistry.active.backend.library }
+        self.activeItems = ActiveItemsBackend { [sessionRegistry] in sessionRegistry.active.backend.items }
+        self.artworkService = ArtworkService(backend: { [weak sessionRegistry] serverID in
+            sessionRegistry?.session(forServerID: serverID).backend
         })
         let profileSettings = ProfileSettingsRegistry(defaults: defaults)
         self.profileSettings = profileSettings
@@ -260,21 +309,21 @@ final class DependencyContainer {
         self.spoilerRevealMemory = SpoilerRevealMemory(store: defaults)
         self.spoilerSeriesRules = SpoilerSeriesRules(store: defaults)
         self.storeKitService = StoreKitService()
-        let libraryService = self.jellyfinLibraryService
+        // The registry, not a service taken here: its active session always wraps the live backend,
+        // which a server of another kind rebuilds. It does not own these stores, so no cycle.
         self.posterBadgeStore = PosterBadgeStore(
-            route: { [weak sessionRegistry] serverID in
-                guard let session = sessionRegistry?.session(forServerID: serverID), !session.isActive
-                else { return (libraryService, nil) }
-                return (session.libraryService, session.userID)
+            route: { [sessionRegistry] serverID in
+                let session = sessionRegistry.session(forServerID: serverID)
+                guard !session.isActive else { return (session.backend.library, nil) }
+                return (session.backend.library, session.userID)
             },
             isEnabled: { profileSettings.current.appearance.showPosterBadges }
         )
         // Static=true, so the probe always opens the original file and never a transcode.
-        let playbackService = self.jellyfinPlaybackService
         self.hdr10PlusProbeStore = HDR10PlusProbeStore(
-            streamURL: { [weak sessionRegistry] item, sourceID, container in
-                (sessionRegistry?.session(for: item).playbackService ?? playbackService).buildStreamURL(
-                    itemID: item.id, mediaSourceID: sourceID, container: container, isStatic: true)
+            streamURL: { [sessionRegistry] item, sourceID, container in
+                sessionRegistry.session(for: item).backend.playback.streamURL(
+                    itemID: item.id, versionID: sourceID, container: container, isStatic: true)
             },
             isEnabled: { profileSettings.current.appearance.showDetailBadges }
         )
@@ -307,7 +356,7 @@ final class DependencyContainer {
         self.myRequestsWatcher = MyRequestsWatcher(preferences: seerrNotificationPreferences)
 
         self.mediaDeletionService = MediaDeletionService(
-            jellyfinItems: self.jellyfinItemService,
+            jellyfinItems: self.activeItems,
             seerrMedia: self.seerrMediaService,
             seerrRequests: self.seerrRequestService,
             isSeerrAuthenticated: { [weak seerrClient] in
@@ -320,8 +369,8 @@ final class DependencyContainer {
         let capturedKeychain = keychainService
         self.musicPlaybackCoordinator = MusicPlaybackCoordinator(
             engine: DependencyContainer.playerEngine,
-            playbackService: jellyfinPlaybackService,
-            imageService: jellyfinImageService,
+            playbackServiceProvider: { [sessionRegistry] in sessionRegistry.active.backend.playback },
+            imageService: artworkService,
             userIDProvider: {
                 guard let serverID = try? capturedKeychain.loadString(for: KeychainKeys.activeServerID)
                 else { return nil }
@@ -329,7 +378,7 @@ final class DependencyContainer {
             },
             secondaryRoute: { [weak sessionRegistry] item in
                 guard let session = sessionRegistry?.resolve(serverID: item.serverID), !session.isActive else { return nil }
-                return (session.playbackService, session.userID)
+                return (session.backend.playback, session.userID)
             },
             isRoutable: { [weak sessionRegistry] item in
                 sessionRegistry?.resolve(serverID: item.serverID) != nil
@@ -340,11 +389,17 @@ final class DependencyContainer {
         musicPlaybackCoordinator.normalizationModeProvider = { [weak capturedSettings] in
             capturedSettings?.current.playback.musicNormalization ?? .off
         }
+        musicPlaybackCoordinator.audioDeliveryProvider = { [weak capturedSettings] in
+            guard let playback = capturedSettings?.current.playback else { return (.off, .surroundCompat) }
+            return (playback.objectAudioRendering, playback.audioBridgeMode)
+        }
         musicPlaybackCoordinator.skipSecondsProvider = { [weak capturedSettings] direction in
             capturedSettings?.current.playback.skipSeconds(direction: direction) ?? 10
         }
         self.themeSongPlayer = ThemeSongPlayer(
-            output: AVThemeSongOutput(),
+            output: AVThemeSongOutput(peakVolume: { [weak capturedSettings] in
+                (capturedSettings?.current.playback.themeSongVolume ?? .loud).gain
+            }),
             isEnabled: { [weak capturedSettings] in capturedSettings?.current.playback.playThemeSongs ?? false },
             isBlocked: {
                 if PlayerModalPresence.isPlayerActive { return true }
@@ -375,7 +430,15 @@ final class DependencyContainer {
 
         // Every credential the session holds is named to both log redactors as it arrives, so a line
         // carrying it in an encoding no key matcher knows still loses it (audit DIAG-1).
-        jellyfinClient.onAccessTokenSet = { LogSecrets.register($0) }
+        liveConnection.onAccessTokenSet = { LogSecrets.register($0) }
+        wireAccountHooks(liveConnection, serverID: nil)
+        sessionRegistry.configureSecondary = { [weak self] session in
+            guard let self, let server = session.server else { return }
+            self.wireAccountHooks(session.connection, serverID: server.id)
+            if let account = self.accountCredentials(for: server, userID: session.userID) {
+                session.connection.adoptAccount(account)
+            }
+        }
         seerrClient.onSessionCookieSet = { LogSecrets.registerCookie($0) }
         musicPlaybackCoordinator.bindActiveReporter = { [weak self] in self?.boundPlaybackReporter() ?? { nil } }
 
@@ -523,7 +586,7 @@ final class DependencyContainer {
     /// Deliberately does no routing of its own: this runs inside AppRouter's `.task(id: serverDidSwitch)`,
     /// and a bump from in here would re-key that task and cancel the probe mid-flight.
     @MainActor
-    func probeActiveUser() async throws -> JellyfinUser? {
+    func probeActiveUser() async throws -> UserProfile? {
         switch await checkActiveSession() {
         case .valid(let user):
             return user
@@ -532,6 +595,49 @@ final class DependencyContainer {
         case .unreachable(let error):
             throw error
         }
+    }
+
+    /// The only writer of the live address and token for a session. A server that needs another
+    /// kind of backend rebuilds `liveBackend`, and the active session with it, on the one live gate.
+    /// The gate is reset before the address moves, as in `BackendFactory.make` (audit NET-201).
+    func pointLive(at server: JellyfinServer, url: URL?, token: String?) {
+        // Silo and Plex backends hold per-server state (server id, cached account), Jellyfin's does not.
+        let keepsPerServerState = server.backend != .jellyfin
+        if server.backend != liveBackendKind || (keepsPerServerState && server.id != liveBackendServerID) {
+            let previous = liveConnection
+            // A fresh backend aimed at another server gets no token that was not that server's: a
+            // public address does not wait at the gate (review M6).
+            let carried = server.id == activeServer?.id ? token : nil
+            liveBackend = makeLiveBackend(server, url, httpClient, previous.routeGate, carried)
+            liveBackendKind = server.backend
+            liveBackendServerID = server.id
+            wireAccountHooks(liveConnection, serverID: nil)
+            // A Plex backend is rebuilt for every server, so its client belongs to this one.
+            if let plex = liveConnection as? PlexClient { wirePlexHooks(plex, serverID: server.id) }
+            if carried != nil, let account = accountCredentials(for: server) {
+                liveConnection.adoptAccount(account)
+            }
+            sessionRegistry.replaceActive(with: liveBackend)
+            // Whatever still holds the old backend must not keep talking for the new session.
+            previous.baseURL = nil
+            previous.accessToken = nil
+        } else {
+            liveConnection.routeGate?.reset()
+            liveConnection.baseURL = url
+            liveConnection.adopt(server)
+            liveConnection.accessToken = token
+            // A Silo session speaks for one profile of the account; another server's leaves nothing.
+            liveConnection.adoptAccount(accountCredentials(for: server) ?? AccountCredentials())
+        }
+        liveRouteDidChange()
+    }
+
+    /// No server is active any more: the live connection keeps no address and no token.
+    func pointLiveAtNoServer() {
+        liveConnection.routeGate?.reset()
+        liveConnection.baseURL = nil
+        liveConnection.accessToken = nil
+        liveRouteDidChange()
     }
 
     /// Silent `try?`: a missing/unreadable keychain entry means no session to restore (app falls back to login); no recovery path benefits from the underlying error.
@@ -546,20 +652,18 @@ final class DependencyContainer {
             return false
         }
 
-        jellyfinClient.baseURL = preferredURL(for: server)
-        jellyfinClient.accessToken = token
+        pointLive(at: server, url: preferredURL(for: server), token: token)
 
         // The route pass re-projects SharedSessionMirror once the address has proved itself, which
         // keeps TopShelf in lockstep even if a prior version never wrote it.
         serverActivation.stamp(serverID: server.id)
         refreshSessionRegistry()
-        liveRouteDidChange()
         return true
     }
 
     func saveSession(
         server: JellyfinServer,
-        user: JellyfinUser,
+        user: UserProfile,
         token: String,
         password: String? = nil
     ) throws {
@@ -573,7 +677,7 @@ final class DependencyContainer {
         try keychainService.save(user.name, for: KeychainKeys.activeUserName)
 
         // Persist avatar tag for cold-launch rendering; clear a stale tag when the user has none so a removed image doesn't linger and 404.
-        if let tag = user.primaryImageTag, !tag.isEmpty {
+        if let tag = user.avatar?.tag, !tag.isEmpty {
             try keychainService.save(tag, for: KeychainKeys.activeUserImageTag)
         } else {
             try? keychainService.delete(for: KeychainKeys.activeUserImageTag)
@@ -586,30 +690,42 @@ final class DependencyContainer {
             )
         }
 
-        jellyfinClient.baseURL = preferredURL(for: server)
-        jellyfinClient.accessToken = token
+        pointLive(at: server, url: preferredURL(for: server), token: token)
         // The route pass writes the new session once its address has proved itself; until then the
         // shelf must not keep showing the previous one.
         SharedSessionMirror.clear()
 
         // Upsert into remembered-profiles so the user can later switch profiles without re-auth.
-        try rememberUser(
-            RememberedUser(
-                id: user.id,
-                serverID: server.id,
-                name: user.name,
-                imageTag: user.primaryImageTag,
-                token: token
+        // An account profile keeps what the account sign-in wrote for it (`saveAccountSession`).
+        let existing = listRememberedUsers(serverID: server.id).first { $0.id == user.id }
+        if let existing, existing.isAccountProfile {
+            try rememberUser(existing.withToken(token))
+        } else {
+            try rememberUser(
+                RememberedUser(
+                    id: user.id,
+                    serverID: server.id,
+                    name: user.name,
+                    imageTag: user.avatar?.tag,
+                    token: token
+                )
             )
-        )
+        }
 
         serverActivation.stamp(serverID: server.id)
         refreshSessionRegistry()
         cloudSyncMarkServer(server.id)
-        liveRouteDidChange()
+        finishSiloMoveIfPending(enteringServerID: server.id, profileID: user.id)
     }
 
     // MARK: - Known Servers
+
+    /// Moves on every write of the saved-server list. The shell re-counts servers off it for the
+    /// profile tab and badge, since a removal in the iPhone Settings sheet, the Mac Settings window
+    /// or a sync from another device changes neither the tab nor the active server.
+    private(set) var knownServersRevision = 0
+
+    func noteKnownServersChanged() { knownServersRevision &+= 1 }
 
     /// All servers ever logged into and not removed, most-recently-upserted first. Empty on fresh install / all removed.
     func listKnownServers() -> [JellyfinServer] {
@@ -630,6 +746,7 @@ final class DependencyContainer {
         servers.insert(merged, at: 0)
         let data = try JSONEncoder().encode(servers)
         try keychainService.save(data, for: KeychainKeys.knownServers)
+        noteKnownServersChanged()
         appState?.updateActiveServer(merged)
         // Signing in is the deliberate act that takes a removal back, so it has to outrank the
         // tombstone rather than be held out by it. Only a re-add moves the stamp: an ordinary
@@ -646,12 +763,13 @@ final class DependencyContainer {
     }
 
     /// In-place update preserving list order (unlike addServer) so a background version refresh doesn't reshuffle the picker. No-op if id unknown.
-    private func updateKnownServer(_ server: JellyfinServer) throws {
+    func updateKnownServer(_ server: JellyfinServer) throws {
         var servers = listKnownServers()
         guard let idx = servers.firstIndex(where: { $0.id == server.id }) else { return }
         servers[idx] = server
         let data = try JSONEncoder().encode(servers)
         try keychainService.save(data, for: KeychainKeys.knownServers)
+        noteKnownServersChanged()
     }
 
     /// Rewrites a known server's URL slots (iOS edit sheet). Order-preserving,
@@ -662,16 +780,11 @@ final class DependencyContainer {
         var servers = listKnownServers()
         guard let idx = servers.firstIndex(where: { $0.id == serverID }) else { return }
         let current = servers[idx]
-        let updated = JellyfinServer(
-            id: current.id,
-            name: current.name,
-            internalURL: internalURL,
-            externalURL: externalURL,
-            version: current.version
-        )
+        let updated = current.with(internalURL: internalURL, externalURL: externalURL)
         servers[idx] = updated
         let data = try JSONEncoder().encode(servers)
         try keychainService.save(data, for: KeychainKeys.knownServers)
+        noteKnownServersChanged()
         // Stamps the EDIT, not the write. The record-level stamp moves on every republish, so
         // without this a device that slept through the edit won it back with a stale copy. Only a
         // real change counts: saving the sheet unchanged is not news, and stamping it would let a
@@ -683,8 +796,7 @@ final class DependencyContainer {
         cloudSyncMarkServer(serverID)
         appState?.updateActiveServer(updated)
         if activeServer?.id == serverID {
-            jellyfinClient.baseURL = preferredURL(for: updated)
-            liveRouteDidChange()
+            pointLive(at: updated, url: preferredURL(for: updated), token: liveConnection.accessToken)
         }
     }
 
@@ -697,15 +809,27 @@ final class DependencyContainer {
         guard case .success(_, let info) = await serverDiscoveryService.discoverServer(
             input: server.url.absoluteString
         ) else { return nil }
-        guard info.id == server.id, info.version != server.version else { return nil }
+        guard info.id == server.id, info.version != server.version || info.kind != server.kind else { return nil }
         let updated = JellyfinServer(
             id: server.id,
             name: server.name,
             internalURL: server.internalURL,
             externalURL: server.externalURL,
-            version: info.version
+            version: info.version,
+            kind: info.kind,
+            backend: server.backend,
+            plexConnections: server.plexConnections,
+            owned: server.owned,
+            sourceTitle: server.sourceTitle
         )
         try? updateKnownServer(updated)
+        // A server stored before Emby support carries no kind; the first answer that names one wins.
+        // Only while it is still the active server: the probe can outlast a server switch. The route
+        // pass rewrites the Top Shelf mirror, which carries the kind too.
+        if updated.kind != server.kind, activeServer?.id == updated.id {
+            pointLive(at: updated, url: liveConnection.baseURL, token: liveConnection.accessToken)
+            refreshSessionRegistry()
+        }
         return updated
     }
 
@@ -787,7 +911,9 @@ final class DependencyContainer {
         let pinned = authPreferences.defaultUserID(serverID: serverID)
             .flatMap { id in remembered.first { $0.id == id } }
         guard let candidate = pinned ?? (remembered.count == 1 ? remembered.first : nil),
-              !candidate.token.isEmpty
+              !candidate.token.isEmpty,
+              // A Silo PIN profile asks its PIN whenever it is entered, which only the picker does.
+              !candidate.asksServerPIN
         else { return nil }
         // Nobody identified themselves for this pick, so it has to clear the same bar the picker
         // would put in front of that card.
@@ -805,12 +931,16 @@ final class DependencyContainer {
            let userID = try? keychainService.loadString(for: KeychainKeys.userID(serverID: serverID)),
            !token.isEmpty {
             guard !parentalGateRequired(forActivatingUserID: userID, serverID: serverID) else { return nil }
+            // A Silo PIN profile never joins: nobody entered its PIN for this combined Home, and a
+            // stored proof would show its rows to whoever sits on the other server (review N1).
+            if let entry = listRememberedUsers(serverID: serverID).first(where: { $0.id == userID }),
+               entry.asksServerPIN { return nil }
             return SessionCredential(userID: userID, token: token)
         }
         return resumableProfile(serverID: serverID).map { SessionCredential(userID: $0.id, token: $0.token) }
     }
 
-    /// Switches the active server: sets the pointer, loads the cached token, reconfigures JellyfinClient, rewrites SharedSessionMirror, bumps serverDidSwitch. Seerr is left to the caller's restore path. Throws .unknown (not in knownServers) or .missingToken (caller routes to the target's profile picker). Both throws land before the first write, so a switch that cannot complete leaves no half-switched session behind.
+    /// Switches the active server: sets the pointer, loads the cached token, repoints the live connection, rewrites SharedSessionMirror, bumps serverDidSwitch. Seerr is left to the caller's restore path. Throws .unknown (not in knownServers) or .missingToken (caller routes to the target's profile picker). Both throws land before the first write, so a switch that cannot complete leaves no half-switched session behind.
     func switchServer(to serverID: String) throws {
         guard let server = listKnownServers().first(where: { $0.id == serverID }) else {
             throw ServerSwitchError.unknown
@@ -820,6 +950,14 @@ final class DependencyContainer {
         // token slot, so its remembered profile is the second, equally valid reading of "signed in
         // here" (Sodalite#74); without it the switch died on a credential the device was holding.
         let cachedToken = try? keychainService.loadString(for: KeychainKeys.accessToken(serverID: serverID))
+        // A Silo PIN profile asks its PIN whenever it is entered, a switch back to it included, so
+        // the switch goes to the server's picker instead (review I1).
+        if cachedToken != nil,
+           let slotUserID = try? keychainService.loadString(for: KeychainKeys.userID(serverID: serverID)),
+           listRememberedUsers(serverID: serverID).first(where: { $0.id == slotUserID })?.asksServerPIN == true {
+            sessionNote("switch to \(label(for: server)) would enter a Silo PIN profile; routing to its picker.")
+            throw ServerSwitchError.missingToken
+        }
         let resumable = cachedToken == nil ? resumableProfile(serverID: serverID) : nil
         guard let token = cachedToken ?? resumable?.token else {
             let remembered = listRememberedUsers(serverID: serverID)
@@ -884,14 +1022,12 @@ final class DependencyContainer {
             try? keychainService.delete(for: KeychainKeys.activeUserImageTag)
         }
 
-        jellyfinClient.baseURL = preferredURL(for: server)
-        jellyfinClient.accessToken = token
+        pointLive(at: server, url: preferredURL(for: server), token: token)
         // Written by the route pass once the address has proved itself (audit NET-201).
         SharedSessionMirror.clear()
 
         serverActivation.stamp(serverID: serverID)
         refreshSessionRegistry()
-        liveRouteDidChange()
 
         // Seerr (per server+user) is left to the caller's post-switch restore path so callers can route to a picker first when userID is nil.
         Task { @MainActor in
@@ -900,7 +1036,9 @@ final class DependencyContainer {
     }
 
     /// Removes a server and all state scoped to it (token, password, remembered users + Seerr sessions). If it was active and others remain, promotes the most-recent survivor (restore path handles expired tokens); if none remain, clears the pointer + SharedSessionMirror so next launch lands in ServerDiscoveryView.
-    func removeServer(id serverID: String) throws {
+    /// `publishesRemoval` false keeps the removal on this device: the move off Silo's compat layer
+    /// leaves the record in iCloud for the devices that still use it.
+    func removeServer(id serverID: String, publishesRemoval: Bool = true) throws {
         for remembered in listRememberedUsers(serverID: serverID) {
             purgeUserCredentials(id: remembered.id, serverID: serverID)
         }
@@ -908,6 +1046,7 @@ final class DependencyContainer {
         deleteJellyfinPasswords(serverID: serverID)
         try? keychainService.delete(for: KeychainKeys.accessToken(serverID: serverID))
         try? keychainService.delete(for: KeychainKeys.userID(serverID: serverID))
+        try? keychainService.delete(for: KeychainKeys.siloRefreshToken(serverID: serverID))
         try? keychainService.delete(for: KeychainKeys.rememberedUsers(serverID: serverID))
         // The removal markers go with the server, else re-adding it later holds its profiles out again.
         try? keychainService.delete(for: KeychainKeys.forgottenUsers(serverID: serverID))
@@ -919,6 +1058,7 @@ final class DependencyContainer {
         let servers = listKnownServers().filter { $0.id != serverID }
         let data = try JSONEncoder().encode(servers)
         try keychainService.save(data, for: KeychainKeys.knownServers)
+        noteKnownServersChanged()
 
         if authPreferences.defaultServerID == serverID {
             authPreferences.defaultServerID = nil
@@ -946,19 +1086,15 @@ final class DependencyContainer {
                     // appState.activeServer standing, so activeSessionIdentity never moves and the
                     // deleted server's track would play on under the successor's picker.
                     stopSessionScopedMusic()
-                    jellyfinClient.baseURL = preferredURL(for: successor)
-                    jellyfinClient.accessToken = nil
+                    pointLive(at: successor, url: preferredURL(for: successor), token: nil)
                     SharedSessionMirror.clear()
-                    liveRouteDidChange()
                 }
             } else {
                 sessionNote("removed the last server; no session left on this device.")
                 stopSessionScopedMusic()
                 try? keychainService.delete(for: KeychainKeys.activeServerID)
-                jellyfinClient.baseURL = nil
-                jellyfinClient.accessToken = nil
+                pointLiveAtNoServer()
                 SharedSessionMirror.clear()
-                liveRouteDidChange()
             }
         }
 
@@ -975,7 +1111,7 @@ final class DependencyContainer {
         // goes and travels on the auth record instead. Without it the first device to republish this
         // server put it straight back, and the deleting device (whose LWW stamp went with the
         // record) read its own silence as `.distantPast` and adopted the resurrection.
-        if !isApplyingCloudChanges {
+        if !isApplyingCloudChanges, publishesRemoval {
             authPreferences.forgottenServers[serverID] = serverSyncMetadata.nextStamp()
             cloudSync?.markServerDeleted(serverID: serverID)
         }
@@ -1064,9 +1200,16 @@ final class DependencyContainer {
     /// named it, and a tombstone so the removal travels as a removal. Called from the pickers'
     /// long-press menu and from the reconcile against the server's user table. Leaves the active
     /// session alone (`dropActiveProfile` is the path that ends one).
-    func forgetUser(id: String, serverID: String) throws {
-        let remaining = listRememberedUsers(serverID: serverID)
-            .filter { $0.id != id }
+    /// `tombstone` false for a removal that must not travel: a Silo account signing out or ending
+    /// here says nothing about the same account on another device, whose profiles are its own.
+    func forgetUser(id: String, serverID: String, tombstone: Bool = true) throws {
+        let remembered = listRememberedUsers(serverID: serverID)
+        // A Silo account's profiles are device-local, like its tokens: the same account signed in
+        // on another device keeps them, so their removal never travels (final review F2).
+        let isAccountProfile = remembered.contains { $0.id == id && $0.isAccountProfile }
+        // A search history is personal; it leaves with the profile.
+        RecentSearches(scope: ProfileKey(serverID: serverID, userID: id).storageScope).clear()
+        let remaining = remembered.filter { $0.id != id }
         if remaining.isEmpty {
             try? keychainService.delete(
                 for: KeychainKeys.rememberedUsers(serverID: serverID)
@@ -1079,9 +1222,11 @@ final class DependencyContainer {
             )
         }
         // Record the removal, so it travels as a removal instead of as a shorter list.
-        var forgotten = listForgottenUsers(serverID: serverID)
-        forgotten[id] = .now
-        setForgottenUsers(forgotten, serverID: serverID)
+        if tombstone, !isAccountProfile {
+            var forgotten = listForgottenUsers(serverID: serverID)
+            forgotten[id] = .now
+            setForgottenUsers(forgotten, serverID: serverID)
+        }
         // Drop the profile-scoped Seerr session and Jellyfin password too so a forgotten
         // user doesn't leave dangling credentials in the keychain.
         purgeUserCredentials(id: id, serverID: serverID)
@@ -1089,6 +1234,10 @@ final class DependencyContainer {
         // not at the call sites, so every path that removes a profile clears it (Sodalite#90).
         if authPreferences.defaultUserID(serverID: serverID) == id {
             authPreferences.setDefaultUserID(nil, serverID: serverID)
+        }
+        // The account's session lives as long as one of its profiles is remembered here.
+        if !remaining.contains(where: \.isAccountProfile) {
+            try? keychainService.delete(for: KeychainKeys.siloRefreshToken(serverID: serverID))
         }
         refreshSessionRegistry()
         cloudSyncMarkServer(serverID)
@@ -1135,8 +1284,7 @@ final class DependencyContainer {
         }
 
         serverActivation.stamp(serverID: server.id)
-        jellyfinClient.baseURL = preferredURL(for: server)
-        jellyfinClient.accessToken = remembered.token
+        pointLive(at: server, url: preferredURL(for: server), token: remembered.token)
         // Written by the route pass once the address has proved itself (audit NET-201).
         SharedSessionMirror.clear()
 
@@ -1144,7 +1292,7 @@ final class DependencyContainer {
 
         refreshSessionRegistry()
         cloudSyncMarkServer(server.id)
-        liveRouteDidChange()
+        finishSiloMoveIfPending(enteringServerID: server.id, profileID: remembered.id)
     }
 
     /// Re-stamps the server's own name for a (server, user) onto both stores that cache it: the global activeUserName entry and the server's remembered profile. Called once /Users/Me has spoken, so a rename (or a name inherited from another server by an install predating the per-server name resolution) heals instead of surviving every launch.
@@ -1154,19 +1302,10 @@ final class DependencyContainer {
         guard let existing = listRememberedUsers(serverID: serverID)
             .first(where: { $0.id == userID }), existing.name != name
         else { return }
-        try? rememberUser(
-            RememberedUser(
-                id: existing.id,
-                serverID: existing.serverID,
-                name: name,
-                imageTag: existing.imageTag,
-                token: existing.token,
-                addedAt: existing.addedAt
-            )
-        )
+        try? rememberUser(existing.renamed(name, imageTag: existing.imageTag))
     }
 
-    /// Refreshes active-user details after a profile switch. /Users/Me supplies the Policy block (canDeleteContent gate, else stuck on the keychain stub with policy: nil) and the authoritative name; /Users/Public is the imageTag-only fallback backfilling a nil/stale RememberedUser tag. `expectedUserID` discards the result if a racing switch changed the active profile. Persists name + tag to keychain + remembered entry.
+    /// Refreshes active-user details after a profile switch. /Users/Me supplies the Policy block (canDeleteContent gate, else stuck on the keychain stub with permissions: nil) and the authoritative name; /Users/Public is the imageTag-only fallback backfilling a nil/stale RememberedUser tag. `expectedUserID` discards the result if a racing switch changed the active profile. Persists name + tag to keychain + remembered entry.
     ///
     /// It is also the first request a switched-to profile makes, which makes it the place a refused
     /// token surfaces: `.rejected` means the profile is gone from this device and the caller routes
@@ -1176,7 +1315,7 @@ final class DependencyContainer {
         expectedUserID userID: String,
         serverID: String
     ) async -> ProfileRefresh {
-        let me: JellyfinUser?
+        let me: UserProfile?
         switch await checkActiveSession() {
         case .valid(let user):
             me = user
@@ -1185,7 +1324,7 @@ final class DependencyContainer {
         case .noSession, .unreachable:
             me = nil
         }
-        let directTag: String? = (me?.id == userID) ? me?.primaryImageTag : nil
+        let directTag: String? = (me?.id == userID) ? Self.storedAvatar(me?.avatar) : nil
         // /Users/Public fallback when directTag is nil (some Jellyfin versions only populate the tag on the public listing, not the authenticated detail endpoint).
         let fallbackTag: String? = directTag == nil ? await fetchPublicImageTag(for: userID) : nil
 
@@ -1200,23 +1339,24 @@ final class DependencyContainer {
         // a picture the app no longer has an address for. Measured on both platforms, and the tag
         // stayed gone until the app was force-quit.
         let reachedServer = (me?.id == userID)
-        let tag = reachedServer ? (directTag ?? fallbackTag) : current.primaryImageTag
+        let tag = reachedServer ? (directTag ?? fallbackTag) : Self.storedAvatar(current.avatar)
 
         // Apply the fetched policy/name when /Users/Me succeeded; else keep the existing values (no-op, not a regression). The server owns the name, so a stale in-memory one never gets written back into the remembered entry.
-        let freshPolicy = reachedServer ? me?.policy : current.policy
+        let freshPermissions = reachedServer ? me?.permissions : current.permissions
         let freshName = reachedServer ? (me?.name ?? current.name) : current.name
-        let tagChanged = current.primaryImageTag != tag
-        let policyChanged = current.policy != freshPolicy
+        let tagChanged = Self.storedAvatar(current.avatar) != tag
+        let permissionsChanged = current.permissions != freshPermissions
         let nameChanged = current.name != freshName
-        guard tagChanged || policyChanged || nameChanged else { return .kept(nil) }
+        guard tagChanged || permissionsChanged || nameChanged else { return .kept(nil) }
 
-        let fresh = JellyfinUser(
+        let entry = listRememberedUsers(serverID: serverID).first { $0.id == userID }
+        let fresh = UserProfile(
             id: current.id,
             name: freshName,
             serverID: current.serverID,
             hasPassword: current.hasPassword,
-            primaryImageTag: tag,
-            policy: freshPolicy
+            avatar: entry?.renamed(freshName, imageTag: tag).avatar ?? tag.map { .user(id: current.id, tag: $0) },
+            permissions: freshPermissions
         )
         if let tag, !tag.isEmpty {
             try? keychainService.save(tag, for: KeychainKeys.activeUserImageTag)
@@ -1226,20 +1366,19 @@ final class DependencyContainer {
         if nameChanged {
             try? keychainService.save(freshName, for: KeychainKeys.activeUserName)
         }
-        if let existing = listRememberedUsers(serverID: serverID)
-            .first(where: { $0.id == userID }) {
-            try? rememberUser(
-                RememberedUser(
-                    id: existing.id,
-                    serverID: existing.serverID,
-                    name: fresh.name,
-                    imageTag: tag,
-                    token: existing.token,
-                    addedAt: existing.addedAt
-                )
-            )
+        if let existing = entry {
+            try? rememberUser(existing.renamed(fresh.name, imageTag: tag))
         }
         return .kept(fresh)
+    }
+
+    /// What a remembered entry stores for an avatar: Jellyfin's tag, or an account profile's address.
+    static func storedAvatar(_ ref: ArtworkRef?) -> String? {
+        switch ref {
+        case .user(_, let tag): tag
+        case .url(let url, _): url.relativeString
+        default: nil
+        }
     }
 
     /// Image-tag lookup against /Users/Public for the fallback path
@@ -1248,7 +1387,7 @@ final class DependencyContainer {
     private func fetchPublicImageTag(for userID: String) async -> String? {
         if let publicUsers = try? await jellyfinAuthService.getPublicUsers(),
            let match = publicUsers.first(where: { $0.id == userID }),
-           let tag = match.primaryImageTag,
+           let tag = match.avatar?.tag,
            !tag.isEmpty {
             return tag
         }
@@ -1354,19 +1493,19 @@ final class DependencyContainer {
             deleteJellyfinPasswords(serverID: known.id)
             try? keychainService.delete(for: KeychainKeys.accessToken(serverID: known.id))
             try? keychainService.delete(for: KeychainKeys.userID(serverID: known.id))
+            try? keychainService.delete(for: KeychainKeys.siloRefreshToken(serverID: known.id))
             try? keychainService.delete(for: KeychainKeys.rememberedUsers(serverID: known.id))
             try? keychainService.delete(for: KeychainKeys.forgottenUsers(serverID: known.id))
         }
 
         try? keychainService.delete(for: KeychainKeys.knownServers)
+        noteKnownServersChanged()
         try? keychainService.delete(for: KeychainKeys.activeServerID)
         try? keychainService.delete(for: KeychainKeys.activeUserName)
         try? keychainService.delete(for: KeychainKeys.activeUserImageTag)
 
-        jellyfinClient.baseURL = nil
-        jellyfinClient.accessToken = nil
+        pointLiveAtNoServer()
         refreshSessionRegistry()
-        liveRouteDidChange()
 
         SharedSessionMirror.clearAll()
 
@@ -1467,6 +1606,19 @@ final class DependencyContainer {
         try keychainService.save(try JSONEncoder().encode(blob), for: blobKey(for: .profile(ref)))
         try? keychainService.delete(for: throttleKey(for: .profile(ref)))
         if !isApplyingCloudChanges { cloudSync?.markSecurityDirty() }
+    }
+
+    /// A profile that moved to another key (Silo's compat layer to its native API) keeps its lock:
+    /// the role, and for pin-to-enter its own PIN. A key that already has a lock of its own keeps it.
+    func carryProfileLock(from old: ProfileRef, to new: ProfileRef) {
+        let role = parentalControlsPreferences.role(old)
+        guard role != .open, parentalControlsPreferences.role(new) == .open else { return }
+        setLockRole(role, for: new)
+        if role == .pinToEnter, !hasOwnPIN(new), let blob = try? keychainService.loadData(for: blobKey(for: .profile(old))) {
+            try? keychainService.save(blob, for: blobKey(for: .profile(new)))
+            if !isApplyingCloudChanges { cloudSync?.markSecurityDirty() }
+        }
+        sessionNote("lock \(role.rawValue) of \(old.compositeID.prefix(8)) carried to \(new.serverID.prefix(8)).")
     }
 
     func clearOwnPIN(for ref: ProfileRef) {
@@ -1890,7 +2042,7 @@ final class DependencyContainer {
         // this is the home network, and the launch pass is still finding out (audit NET-201). At
         // home that takes tens of milliseconds.
         if verifiesServerIdentity {
-            await jellyfinClient.routeGate?.waitUntilSettled()
+            await liveConnection.routeGate?.waitUntilSettled()
             guard generation == seerrSyncGeneration, !Task.isCancelled else { return .transientFailure }
             seerrClient.baseURL = preferredSeerrURL(for: server)
             // A LAN-only Seerr off the proved home network may be anybody's: the cookie stays here

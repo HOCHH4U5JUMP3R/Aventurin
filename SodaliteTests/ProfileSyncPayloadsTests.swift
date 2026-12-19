@@ -30,6 +30,14 @@ struct ProfileSyncPayloadsTests {
         #expect(storedSettingNames(of: store) == fields(ProfilePlaybackPayload(collecting: store, stamp: .distantPast)))
     }
 
+    /// The box was a fixed 60% with plain text, and the text solid, before these settings existed.
+    @Test func subtitleOpacityDefaultsMatchTheOldLook() {
+        let store = PlaybackPreferences(store: scratch("opacityDefaults"))
+        #expect(store.subtitleTextOpacity == 100)
+        #expect(store.subtitleBoxOpacity == 60)
+        #expect(store.subtitleBoxShadow == false)
+    }
+
     @Test func everyProfileAppearanceSettingIsInItsPayload() {
         let store = AppearancePreferences(store: scratch("ap"))
         #expect(storedSettingNames(of: store) == fields(ProfileAppearancePayload(collecting: store, stamp: .distantPast)))
@@ -41,6 +49,9 @@ struct ProfileSyncPayloadsTests {
         let source = PlaybackPreferences(store: defaults, scope: "s:a", device: device)
         source.preferredAudioLanguage = "ger"
         source.subtitleBackground = .outline
+        source.subtitleTextOpacity = 70
+        source.subtitleBoxOpacity = 40
+        source.subtitleBoxShadow = true
         source.nextEpisodeCountdownAnchor = .end
         let look = AppearancePreferences(store: defaults, scope: "s:a", device: device)
         look.hiddenTabs = [.catalog]
@@ -60,6 +71,9 @@ struct ProfileSyncPayloadsTests {
 
         #expect(target.preferredAudioLanguage == "ger")
         #expect(target.subtitleBackground == .outline)
+        #expect(target.subtitleTextOpacity == 70)
+        #expect(target.subtitleBoxOpacity == 40)
+        #expect(target.subtitleBoxShadow)
         #expect(target.nextEpisodeCountdownAnchor == .end)
         #expect(targetLook.hiddenTabs == [.catalog])
         #expect(targetLook.navigationStyle == .sidebar)
@@ -145,6 +159,23 @@ struct ProfileSyncPayloadsTests {
 
         #expect(!store.touchpadScrubbing)
         #expect(store.skipForwardSeconds == 45)
+    }
+
+    @Test func theRingChoiceTravels() {
+        let from = PlaybackPreferences(store: scratch("ringFrom"))
+        from.touchpadScrubGesture = .ring
+        let to = PlaybackPreferences(store: scratch("ringTo"))
+        ProfilePlaybackPayload(collecting: from, stamp: .now).apply(to: to)
+        #expect(to.touchpadScrubGesture == .ring)
+    }
+
+    @Test func aRecordWithoutTheRingChoiceKeepsTheLocalValue() {
+        let store = PlaybackPreferences(store: scratch("noRing"))
+        store.touchpadScrubGesture = .ring
+        var payload = ProfilePlaybackPayload(collecting: store, stamp: .now)
+        payload.ringScrubbing = nil
+        payload.apply(to: store)
+        #expect(store.touchpadScrubGesture == .ring)
     }
 
     @Test func aRecordWithoutTheCardSwitchKeepsTheLocalValue() {

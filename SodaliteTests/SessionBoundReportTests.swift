@@ -7,16 +7,23 @@ import Testing
 @Suite("Session-bound reports", .serialized)
 @MainActor
 struct SessionBoundReportTests {
-    private func track(_ id: String, serverID: String? = nil) throws -> JellyfinItem {
+    private func track(_ id: String, serverID: String? = nil) throws -> MediaItem {
         let server = serverID.map { #","ServerId":"\#($0)""# } ?? ""
-        return try JSONDecoder().decode(
-            JellyfinItem.self,
+        return try JSONDecoder().decodeJellyfinItem(
             from: Data(#"{"Id":"\#(id)","Name":"\#(id)","Type":"Audio"\#(server)}"#.utf8)
         )
     }
 
+    private static let stopAtOneTick = PlaybackEvent(
+        itemID: "A", versionID: "src", session: PlaybackSessionHandle(rawValue: "ps"),
+        position: Duration(jellyfinTicks: 1), isPaused: false, method: nil, liveTuner: nil)
+
     private func waitFor(_ condition: () -> Bool) async {
         for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    private static func baseURL(of reporter: (any PlaybackReporting)?) -> URL? {
+        (reporter as? JellyfinPlaybackService)?.client.baseURL
     }
 
     // MARK: LTM-201
@@ -28,7 +35,7 @@ struct SessionBoundReportTests {
         let coordinator = MusicPlaybackCoordinator(
             engine: DependencyContainer.playerEngine,
             playbackService: parent,
-            imageService: JellyfinImageService(baseURLProvider: { nil }),
+            imageService: ArtworkService(baseURLProvider: { nil }),
             userIDProvider: { "user" },
             bindActiveReporter: { let bound = box.current; return { bound } }
         )
@@ -50,7 +57,7 @@ struct SessionBoundReportTests {
         let coordinator = MusicPlaybackCoordinator(
             engine: DependencyContainer.playerEngine,
             playbackService: active,
-            imageService: JellyfinImageService(baseURLProvider: { nil }),
+            imageService: ArtworkService(baseURLProvider: { nil }),
             userIDProvider: { "user" },
             isRoutable: { $0.serverID != "gone" }
         )
@@ -65,7 +72,7 @@ struct SessionBoundReportTests {
     @Test func aServerThatLeftTheRegistryResolvesToNothing() {
         let http = HTTPClient()
         let live = JellyfinClient(httpClient: http)
-        let registry = ServerSessionRegistry(activeClient: live, httpClient: http)
+        let registry = ServerSessionRegistry(activeBackend: JellyfinBackend(client: live), httpClient: http)
         let server = JellyfinServer(id: "a", name: "a", internalURL: URL(string: "http://a.lan:8096"), externalURL: nil)
         registry.apply(active: (server, "u-a"), secondaries: [], baseURL: { $0.url })
         #expect(registry.resolve(serverID: "a") === registry.active)
@@ -78,20 +85,20 @@ struct SessionBoundReportTests {
         container.verifiesServerIdentity = false
         let serverA = JellyfinServer(id: "a", name: "A", internalURL: URL(string: "http://a.lan:8096"), externalURL: nil)
         let serverB = JellyfinServer(id: "b", name: "B", internalURL: URL(string: "http://b.lan:8096"), externalURL: nil)
-        let parent = try JSONDecoder().decode(JellyfinUser.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"a"}"#.utf8))
-        let child = try JSONDecoder().decode(JellyfinUser.self, from: Data(#"{"Id":"child","Name":"C","ServerId":"b"}"#.utf8))
+        let parent = try JSONDecoder().decode(UserProfile.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"a"}"#.utf8))
+        let child = try JSONDecoder().decode(UserProfile.self, from: Data(#"{"Id":"child","Name":"C","ServerId":"b"}"#.utf8))
         try container.saveSession(server: serverA, user: parent, token: "tok-parent")
         let reporter = container.boundPlaybackReporter()
         // Built per report from the session as it is then, never the live service (R-W2-1).
         #expect((reporter().map { $0 as AnyObject }) !== (container.jellyfinPlaybackService as AnyObject))
-        #expect(reporter()?.baseURL == URL(string: "http://a.lan:8096"))
+        #expect(Self.baseURL(of: reporter()) == URL(string: "http://a.lan:8096"))
 
         try container.saveSession(server: serverB, user: child, token: "tok-child")
 
         let service = reporter()
         #expect(service != nil)
         #expect((service.map { $0 as AnyObject }) !== (container.jellyfinPlaybackService as AnyObject))
-        #expect(service?.baseURL == URL(string: "http://a.lan:8096"))
+        #expect(Self.baseURL(of: service) == URL(string: "http://a.lan:8096"))
     }
 
     /// FR-NET-2: a re-login of the same profile rotates the token, the track keeps reporting.
@@ -104,13 +111,12 @@ struct SessionBoundReportTests {
         )
         container.verifiesServerIdentity = false
         let server = JellyfinServer(id: "srv", name: "Home", internalURL: URL(string: "http://10.0.0.2:8096"), externalURL: nil)
-        let parent = try JSONDecoder().decode(JellyfinUser.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
+        let parent = try JSONDecoder().decode(UserProfile.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
         try container.saveSession(server: server, user: parent, token: "tok-old")
         let reporter = container.boundPlaybackReporter()
 
         try container.saveSession(server: server, user: parent, token: "tok-new")
-        try await reporter()?.reportPlaybackStopped(
-            PlaybackStopReport(itemId: "A", mediaSourceId: "src", playSessionId: "ps", positionTicks: 1, liveStreamId: nil))
+        try await reporter()?.reportStop(Self.stopAtOneTick)
 
         let stop = http.sent.first { $0.path == "/Sessions/Playing/Stopped" }
         #expect(stop?.headers["Authorization"]?.contains("tok-new") == true)
@@ -127,21 +133,20 @@ struct SessionBoundReportTests {
         )
         container.verifiesServerIdentity = true
         container.currentPathReading = { nil }
-        container.jellyfinProbe = { _, _ in false }
+        container.serverProbe = { _, _, _ in false }
         let proven = RouteTestFlag()
-        container.jellyfinIdentity = { _, _ in
+        container.serverIdentity = { _, _, _ in
             while await !(MainActor.run { proven.value }) { try? await Task.sleep(for: .milliseconds(10)) }
             return .matches
         }
         let server = JellyfinServer(id: "srv", name: "Home", internalURL: URL(string: "http://10.0.0.2:8096"), externalURL: nil)
-        let parent = try JSONDecoder().decode(JellyfinUser.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
+        let parent = try JSONDecoder().decode(UserProfile.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
         try container.saveSession(server: server, user: parent, token: "tok-parent")
-        #expect(container.jellyfinClient.verifiedBaseURL == nil)
+        #expect(container.liveConnection.verifiedBaseURL == nil)
 
         let service = container.sessionBoundReportService(for: container.jellyfinPlaybackService)
         let stop = Task {
-            try? await service.reportPlaybackStopped(
-                PlaybackStopReport(itemId: "A", mediaSourceId: "src", playSessionId: "ps", positionTicks: 1, liveStreamId: nil))
+            try? await service.reportStop(Self.stopAtOneTick)
         }
         try? await Task.sleep(for: .milliseconds(50))
         try container.switchToUser(
@@ -165,7 +170,7 @@ struct SessionBoundReportTests {
         )
         container.verifiesServerIdentity = false
         let serverA = JellyfinServer(id: "srv", name: "Home", internalURL: URL(string: "http://10.0.0.2:8096"), externalURL: nil)
-        let parent = try JSONDecoder().decode(JellyfinUser.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
+        let parent = try JSONDecoder().decode(UserProfile.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
         try container.saveSession(server: serverA, user: parent, token: "tok-parent")
         container.musicPlaybackCoordinator.play(queue: [try track("A")], startAt: 0)
         await waitFor { http.sent.contains { $0.path == "/Items/A/PlaybackInfo" } }
@@ -187,7 +192,7 @@ struct SessionBoundReportTests {
         let container = DependencyContainer(keychainService: keychain)
         container.verifiesServerIdentity = false
         let server = JellyfinServer(id: "srv", name: "Home", internalURL: URL(string: "http://10.0.0.2:8096"), externalURL: nil)
-        let parent = try JSONDecoder().decode(JellyfinUser.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
+        let parent = try JSONDecoder().decode(UserProfile.self, from: Data(#"{"Id":"parent","Name":"P","ServerId":"srv"}"#.utf8))
         try container.saveSession(server: server, user: parent, token: "tok-parent")
         container.musicPlaybackCoordinator.play(queue: [try track("A")], startAt: 0)
         #expect(container.musicPlaybackCoordinator.currentItem != nil)
@@ -213,8 +218,8 @@ struct SessionBoundReportTests {
                                      mediaSourceID: "src", audioStreamIndex: nil, playSessionID: nil, state: .queued, createdAt: t0)
             m.transition(to: .downloading)
             m.transition(to: .complete)
-            let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"X","Name":"x","Type":"Movie"}"#.utf8))
-            let src = try JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"src"}"#.utf8))
+            let item = try JSONDecoder().decode(JellyfinItemDTO.self, from: Data(#"{"Id":"X","Name":"x","Type":"Movie"}"#.utf8)).toMediaItem()
+            let src = try JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(#"{"Id":"src"}"#.utf8)).toMediaVersion()
             try store.create(m, snapshot: DownloadSnapshot(item: item, series: nil, season: nil, source: src))
         }
         store.activate(a)
@@ -236,8 +241,8 @@ struct SessionBoundReportTests {
 
 @MainActor
 private final class ServiceBox {
-    var current: JellyfinPlaybackServiceProtocol
-    init(_ service: JellyfinPlaybackServiceProtocol) { current = service }
+    var current: MediaPlaybackBackend
+    init(_ service: MediaPlaybackBackend) { current = service }
 }
 
 private final class GatedUserDataService: UserItemDataServing, @unchecked Sendable {
@@ -249,5 +254,5 @@ private final class GatedUserDataService: UserItemDataServing, @unchecked Sendab
             UserItemData.self,
             from: Data(#"{"PlaybackPositionTicks":777,"Played":true,"LastPlayedDate":"2027-01-15T09:00:00.0000000Z"}"#.utf8))
     }
-    func updateUserData(itemID: String, userID: String, positionTicks: Int64, played: Bool, lastPlayed: Date) async throws {}
+    func updateUserData(itemID: String, userID: String, position: Duration, played: Bool, lastPlayed: Date) async throws {}
 }

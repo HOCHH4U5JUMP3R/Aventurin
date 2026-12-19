@@ -61,6 +61,9 @@ struct ProfilePlaybackPayload: Codable, Equatable {
     /// later build and the profile's playback settings never reached another device. nil keeps the
     /// local value.
     var touchpadScrubbing: Bool?
+    /// Sodalite#281, which gesture scrubs when `touchpadScrubbing` is on. Optional for the same
+    /// reason; nil keeps the local value.
+    var ringScrubbing: Bool?
     /// Optional for the same reason. nil keeps the local value.
     var showNextEpisodeCard: Bool?
     /// Optional for the same reason. nil keeps the local value.
@@ -72,6 +75,8 @@ struct ProfilePlaybackPayload: Codable, Equatable {
     var versionOrder: String?
     /// Sodalite#219. Optional for the same reason; nil keeps the local value.
     var playThemeSongs: Bool?
+    /// Raw value of `ThemeSongVolume`. Optional for the same reason; nil keeps the local value.
+    var themeSongVolume: String?
     /// Sodalite#224. Optional for the same reason; nil keeps the local value.
     var autoSkipCommercials: Bool?
     /// Sodalite#242, raw value of `MusicNormalization`. Optional for the same reason; nil keeps the
@@ -81,6 +86,15 @@ struct ProfilePlaybackPayload: Codable, Equatable {
     var playPrerolls: Bool?
     /// Sodalite#251. Optional for the same reason; nil keeps the local value.
     var showPlayerClock: Bool?
+    /// Optional for the same reason, so nil keeps the local value. "" is "no fallback", which a nil
+    /// could not say.
+    var fallbackSubtitleLanguage: String?
+    /// Percent. Optional for the same reason; nil keeps the local value.
+    var subtitleTextOpacity: Int?
+    /// Percent. Optional for the same reason; nil keeps the local value.
+    var subtitleBoxOpacity: Int?
+    /// Optional for the same reason; nil keeps the local value.
+    var subtitleBoxShadow: Bool?
 }
 
 extension ProfilePlaybackPayload {
@@ -115,15 +129,21 @@ extension ProfilePlaybackPayload {
             rememberTrackSelections: p.rememberTrackSelections,
             subtitlesOnSkipBack: p.subtitlesOnSkipBack,
             touchpadScrubbing: p.touchpadScrubbing,
+            ringScrubbing: p.ringScrubbing,
             showNextEpisodeCard: p.showNextEpisodeCard,
             askForRatingAfterMovie: p.askForRatingAfterMovie,
             playerControls: p.playerControls.encoded(),
             versionOrder: p.versionOrder.rawValue,
             playThemeSongs: p.playThemeSongs,
+            themeSongVolume: p.themeSongVolume.rawValue,
             autoSkipCommercials: p.autoSkipCommercials,
             musicNormalization: p.musicNormalization.rawValue,
             playPrerolls: p.playPrerolls,
-            showPlayerClock: p.showPlayerClock
+            showPlayerClock: p.showPlayerClock,
+            fallbackSubtitleLanguage: p.fallbackSubtitleLanguage ?? "",
+            subtitleTextOpacity: p.subtitleTextOpacity,
+            subtitleBoxOpacity: p.subtitleBoxOpacity,
+            subtitleBoxShadow: p.subtitleBoxShadow
         )
     }
 
@@ -157,6 +177,7 @@ extension ProfilePlaybackPayload {
         p.rememberTrackSelections = rememberTrackSelections
         p.subtitlesOnSkipBack = subtitlesOnSkipBack
         if let touchpadScrubbing { p.touchpadScrubbing = touchpadScrubbing }
+        if let ringScrubbing { p.ringScrubbing = ringScrubbing }
         if let showNextEpisodeCard { p.showNextEpisodeCard = showNextEpisodeCard }
         if let askForRatingAfterMovie { p.askForRatingAfterMovie = askForRatingAfterMovie }
         if let playerControls {
@@ -164,10 +185,17 @@ extension ProfilePlaybackPayload {
         }
         if let order = versionOrder.flatMap(VersionOrder.init(rawValue:)) { p.versionOrder = order }
         if let playThemeSongs { p.playThemeSongs = playThemeSongs }
+        if let volume = themeSongVolume.flatMap(ThemeSongVolume.init(rawValue:)) { p.themeSongVolume = volume }
         if let autoSkipCommercials { p.autoSkipCommercials = autoSkipCommercials }
         if let mode = musicNormalization.flatMap(MusicNormalization.init(rawValue:)) { p.musicNormalization = mode }
         if let playPrerolls { p.playPrerolls = playPrerolls }
         if let showPlayerClock { p.showPlayerClock = showPlayerClock }
+        if let fallbackSubtitleLanguage {
+            p.fallbackSubtitleLanguage = fallbackSubtitleLanguage.isEmpty ? nil : fallbackSubtitleLanguage
+        }
+        if let subtitleTextOpacity { p.subtitleTextOpacity = subtitleTextOpacity }
+        if let subtitleBoxOpacity { p.subtitleBoxOpacity = subtitleBoxOpacity }
+        if let subtitleBoxShadow { p.subtitleBoxShadow = subtitleBoxShadow }
     }
 }
 
@@ -277,6 +305,9 @@ struct ProfileAppearancePayload: Codable, Equatable {
     var showPosterRating: Bool? = nil
     /// nil from a build without tab reordering (Sodalite#235), unapplied for the same reason.
     var tabOrder: [String]? = nil
+    /// nil from a build without the opt-in Favorites and My Media tabs (Sodalite#270), unapplied for
+    /// the same reason.
+    var enabledTabNames: [String]? = nil
 }
 
 extension ProfileAppearancePayload {
@@ -308,7 +339,8 @@ extension ProfileAppearancePayload {
             pinnedLibraryTabs: a.pinnedLibraryTabs,
             uprightArtwork: a.uprightArtwork.rawValue,
             showPosterRating: a.showPosterRating,
-            tabOrder: a.tabOrder
+            tabOrder: a.tabOrder,
+            enabledTabNames: a.enabledTabNames
         )
     }
 
@@ -339,6 +371,7 @@ extension ProfileAppearancePayload {
         }
         if let showPosterRating { a.showPosterRating = showPosterRating }
         if let tabOrder { a.setTabOrder(tabOrder) }
+        if let enabledTabNames { a.setEnabledTabNames(enabledTabNames) }
     }
 }
 
@@ -367,6 +400,9 @@ struct ProfileHomePayload: Codable, Equatable {
     var heroExcludedLibraries: [String]?
     /// DroppedSeriesStore's list. Optional so a record from an older build decodes.
     var droppedSeriesJSON: Data?
+    /// The Genres row's HomeGenreScope. Optional so a record from an older build decodes, and nil
+    /// while the profile never chose.
+    var genreScope: String? = nil
 }
 
 /// Type-erased profile payload, the per-profile counterpart of `SettingsSyncPayload`.

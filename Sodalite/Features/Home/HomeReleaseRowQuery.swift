@@ -10,34 +10,34 @@ import Foundation
 /// series, and a clamp on the release date.
 enum HomeReleaseRowQuery {
 
-    static func movies(now: Date, limit: Int) -> ItemQuery {
-        ItemQuery(
-            includeItemTypes: [.movie],
-            sortBy: "PremiereDate,ProductionYear,SortName",
-            sortOrder: "Descending",
-            limit: limit,
-            maxPremiereDate: now,
-            fields: JellyfinEndpoint.homeRowFields
+    static func movies(now: Date, limit: Int) -> MediaQuery {
+        MediaQuery(
+            kinds: [.movie],
+            sort: [.premiereDate, .productionYear, .title],
+            direction: .descending,
+            page: .first(limit),
+            premieredBefore: now,
+            fields: .row
         )
     }
 
     /// Episodes, not series: the caller folds them onto their parent series. `limit` is expected to
     /// over-fetch, because several episodes of one show collapse into a single tile.
-    static func episodes(now: Date, limit: Int) -> ItemQuery {
-        ItemQuery(
-            includeItemTypes: [.episode],
-            sortBy: "PremiereDate",
-            sortOrder: "Descending",
-            limit: limit,
+    static func episodes(now: Date, limit: Int) -> MediaQuery {
+        MediaQuery(
+            kinds: [.episode],
+            sort: [.premiereDate],
+            direction: .descending,
+            page: .first(limit),
             isMissing: false,
-            maxPremiereDate: now,
-            fields: JellyfinEndpoint.homeRowFields
+            premieredBefore: now,
+            fields: .row
         )
     }
 
     /// Third net under `MaxPremiereDate` and `IsMissing`: an entry the library lists without holding
     /// a file cannot be opened, and `IsMissing` covers missing but not unaired ones (Sodalite#57).
-    static func airedOnly(_ items: [JellyfinItem]) -> [JellyfinItem] {
+    static func airedOnly(_ items: [MediaItem]) -> [MediaItem] {
         items.filter { !$0.isVirtual }
     }
 }

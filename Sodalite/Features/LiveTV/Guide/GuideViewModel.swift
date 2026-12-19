@@ -8,14 +8,6 @@ import Observation
 @MainActor
 final class GuideViewModel {
 
-    /// Channels are fetched in full rather than 50-at-a-time, because client-side search needs the
-    /// whole set and the scroll-triggered page load was a visible stutter. 200 is a compromise
-    /// between round trips and first-page latency.
-    static let pageSize = 200
-    /// IPTV playlists can carry tens of thousands of entries. Past this the guide stops fetching;
-    /// the search cover says so rather than pretending the set is complete.
-    static let channelHardCap = 2000
-
     let metrics: GuideMetrics
     let timers: LiveTimerStore
 
@@ -23,19 +15,20 @@ final class GuideViewModel {
     /// The channel and program loader this guide shares with the channel list (LTM-R203).
     private let lineup: LiveLineup
     /// What the grid renders: the fetched set narrowed by the search text.
-    var channels: [JellyfinChannel] { lineup.channels }
-    var programsByChannel: [String: [JellyfinProgram]] { lineup.programsByChannel }
+    var channels: [Channel] { lineup.channels }
+    var programsByChannel: [String: [Program]] { lineup.programsByChannel }
     var isLoadingChannels: Bool { lineup.isLoadingChannels }
     var channelsComplete: Bool { lineup.channelsComplete }
     var loadError: String? { lineup.loadError }
+    var stoppedPartway: Bool { lineup.stoppedPartway }
     /// Drives whether the Radio chip is offered at all. Latched: a favourites-only list without a
     /// radio channel must not take the chip away again.
     var hasRadioChannels: Bool { lineup.hasRadioChannels }
 
     /// Hero content: the last program focused IN THE GRID, held while focus sits on the ruler or
     /// the controls so the strip does not blank out mid-navigation.
-    private(set) var heroProgram: JellyfinProgram?
-    private(set) var heroChannel: JellyfinChannel?
+    private(set) var heroProgram: Program?
+    private(set) var heroChannel: Channel?
 
     /// The user's time position, as a time rather than an x. It survives reloads, filter switches
     /// and jumps, and it is what vertical moves aim at.
@@ -60,12 +53,12 @@ final class GuideViewModel {
     /// Category narrowing (#201), applied client-side like the genres.
     var categories: GuideCategoryController { lineup.categories }
 
-    private let service: JellyfinLiveTvServiceProtocol
+    private let service: LiveTVBackend
     private var didLoad = false
     /// The server's EPG horizon, kept because every later axis rebuild has to honour it too.
     private var guideEnd: Date?
 
-    init(service: JellyfinLiveTvServiceProtocol,
+    init(service: LiveTVBackend,
          userID: String,
          timers: LiveTimerStore,
          metrics: GuideMetrics = .current,
@@ -80,7 +73,7 @@ final class GuideViewModel {
         lineup.genres.onSnapToNow = { [unowned self] in jumpToNow() }
     }
 
-    var allLoadedPrograms: [JellyfinProgram] { programsByChannel.values.flatMap { $0 } }
+    var allLoadedPrograms: [Program] { programsByChannel.values.flatMap { $0 } }
 
     // MARK: - Loading
 
@@ -155,7 +148,7 @@ final class GuideViewModel {
 
     /// Name substring or channel-number prefix, case- and diacritic-insensitive. Number matching is
     /// a prefix on purpose: containment would make "3" drag in channel 13 and 30.
-    static func matches(channel: JellyfinChannel, query: String) -> Bool {
+    static func matches(channel: Channel, query: String) -> Bool {
         let needle = query.guideFolded
         guard !needle.isEmpty else { return true }
         if channel.name.guideFolded.contains(needle) { return true }
@@ -170,7 +163,7 @@ final class GuideViewModel {
         await lineup.ensurePrograms(for: channelIDs)
     }
 
-    func programs(for channelID: String) -> [JellyfinProgram] {
+    func programs(for channelID: String) -> [Program] {
         programsByChannel[channelID] ?? []
     }
 
@@ -182,7 +175,7 @@ final class GuideViewModel {
 
     // MARK: - Hero and navigation
 
-    func setHero(program: JellyfinProgram?, channel: JellyfinChannel?) {
+    func setHero(program: Program?, channel: Channel?) {
         heroProgram = program
         heroChannel = channel
     }

@@ -63,6 +63,14 @@ final class CatalogViewModel {
     var requestTVDetails: [Int: SeerrTVDetail] = [:]
 
     var isLoadingDiscover = false
+    @ObservationIgnored private var statusesSyncedAt: Date?
+    /// A known change (request sent, title available) the Discover rows do not show yet.
+    @ObservationIgnored private var statusesDirty = false
+    @ObservationIgnored private var isRefreshingStatuses = false
+    /// What the view last reported: a pass running when the Catalog gets covered stops at the next page.
+    @ObservationIgnored private var isHidden = false
+    /// Lets an await that outlived a loadDiscover drop its result instead of writing into the new rows.
+    @ObservationIgnored private var discoverGeneration = 0
     var isLoadingRequests = false
     var errorMessage: String?
     /// The admin queue's own load failure. It used to land in `errorMessage`, which this view never
@@ -122,7 +130,10 @@ final class CatalogViewModel {
         // First-page bulk load of every row in parallel; later pages via loadMore(row:) on demand.
         isLoadingDiscover = true
         errorMessage = nil
-        defer { isLoadingDiscover = false }
+        discoverGeneration &+= 1
+        let generation = discoverGeneration
+        // Cleared before the fetch, not after: a change landing while the rows load is newer than them.
+        statusesDirty = false
 
         trending = PagedSection()
         popularMovies = PagedSection()
@@ -141,18 +152,26 @@ final class CatalogViewModel {
                 trendingTask, moviesTask, tvTask,
                 upcomingMoviesTask, upcomingTVTask
             )
+            // A Retry or reconnect started a newer load meanwhile; its rows and flags are the ones that count.
+            guard generation == discoverGeneration else { return }
             trending = PagedSection(items: t.results, currentPage: 1, totalPages: t.totalPages)
             popularMovies = PagedSection(items: m.results, currentPage: 1, totalPages: m.totalPages)
             popularTV = PagedSection(items: tv.results, currentPage: 1, totalPages: tv.totalPages)
             upcomingMovies = PagedSection(items: um.results, currentPage: 1, totalPages: um.totalPages)
             upcomingTV = PagedSection(items: ut.results, currentPage: 1, totalPages: ut.totalPages)
+            statusesSyncedAt = .now
         } catch {
+            guard generation == discoverGeneration else { return }
             errorMessage = ErrorText.user(for: error)
         }
 
         // Best-effort background loads; failures just leave rows plain, don't poison the discover screen.
         Task { await loadGenres() }
         Task { await loadProviderBackdrops() }
+
+        // A request sent or a title made available while the rows loaded.
+        isLoadingDiscover = false
+        if statusesDirty { await refreshDiscoverStatusesIfDue(hidden: isHidden) }
     }
 
     private func loadGenres() async {
@@ -314,7 +333,7 @@ final class CatalogViewModel {
 
     private enum ProviderKind { case network, studio }
 
-    enum DiscoverRow {
+    enum DiscoverRow: CaseIterable {
         case trending, movies, tv, upcomingMovies, upcomingTV
     }
 
@@ -326,35 +345,98 @@ final class CatalogViewModel {
         section.isLoading = true
         updateSection(row, to: section)
 
-        do {
-            let nextPage = section.currentPage + 1
-            let result: SeerrDiscoverResult
-            switch row {
-            case .trending:
-                result = try await discoverService.trending(page: nextPage)
-            case .movies:
-                result = try await discoverService.popularMovies(page: nextPage)
-            case .tv:
-                result = try await discoverService.popularTV(page: nextPage)
-            case .upcomingMovies:
-                result = try await discoverService.upcomingMovies(page: nextPage)
-            case .upcomingTV:
-                result = try await discoverService.upcomingTV(page: nextPage)
-            }
-
-            let existingKeys = Set(section.items.map(\.stableKey))
+        let generation = discoverGeneration
+        let result = try? await fetch(row, page: section.currentPage + 1)
+        // Re-read: writing back the pre-await copy would undo a status patch made meanwhile.
+        guard generation == discoverGeneration else { return }
+        var current = self.section(for: row)
+        current.isLoading = false
+        if let result {
+            let existingKeys = Set(current.items.map(\.stableKey))
             let additions = result.results.filter { !existingKeys.contains($0.stableKey) }
-
-            section.items.append(contentsOf: additions)
-            section.currentPage = result.page
-            section.totalPages = result.totalPages
-            section.isLoading = false
-            updateSection(row, to: section)
-        } catch {
-            section.isLoading = false
-            updateSection(row, to: section)
-            // Swallow pagination errors; page 1 stays visible, a mid-scroll banner would jar.
+            current.items.append(contentsOf: additions)
+            current.currentPage = result.page
+            current.totalPages = result.totalPages
         }
+        // A failed page is swallowed; page 1 stays visible, a mid-scroll banner would jar.
+        updateSection(row, to: current)
+    }
+
+    private func fetch(_ row: DiscoverRow, page: Int) async throws -> SeerrDiscoverResult {
+        switch row {
+        case .trending: try await discoverService.trending(page: page)
+        case .movies: try await discoverService.popularMovies(page: page)
+        case .tv: try await discoverService.popularTV(page: page)
+        case .upcomingMovies: try await discoverService.upcomingMovies(page: page)
+        case .upcomingTV: try await discoverService.upcomingTV(page: page)
+        }
+    }
+
+    // MARK: - Discover statuses
+
+    /// Patches the Discover badges in place (no spinner, no row reset, extra pages kept). A known
+    /// change landing mid-refresh sends it round once more; one only due by age does not.
+    func refreshDiscoverStatusesIfDue(hidden: Bool, dirty: Bool = false) async {
+        isHidden = hidden
+        if dirty { statusesDirty = true }
+        guard CatalogStatusRefreshPolicy.shouldRefresh(
+            syncedAt: statusesSyncedAt, dirty: statusesDirty, hidden: hidden, now: .now
+        ) else { return }
+        guard !isRefreshingStatuses, !isLoadingDiscover else { return }
+        isRefreshingStatuses = true
+        defer { isRefreshingStatuses = false }
+        repeat {
+            // Only a known change stays due after a failed or interrupted pass. One due by age
+            // alone waits for the age rule again, or every trigger would refetch every page.
+            let hadKnownChange = statusesDirty
+            statusesDirty = false
+            guard await refreshStatusesOnce() else {
+                statusesDirty = statusesDirty || hadKnownChange
+                return
+            }
+        } while statusesDirty && !isHidden
+    }
+
+    /// False on a failed page or a superseding reload, so the next trigger retries.
+    private func refreshStatusesOnce() async -> Bool {
+        let generation = discoverGeneration
+        let fetched = await withTaskGroup(of: (DiscoverRow, [SeerrMedia]?).self) { group in
+            for row in DiscoverRow.allCases {
+                group.addTask { (row, await self.loadedPages(row)) }
+            }
+            var collected: [(DiscoverRow, [SeerrMedia]?)] = []
+            for await item in group { collected.append(item) }
+            return collected
+        }
+        guard generation == discoverGeneration else { return false }
+        var complete = true
+        for (row, fresh) in fetched {
+            guard let fresh else {
+                complete = false
+                continue
+            }
+            var current = section(for: row)
+            if let patched = SeerrMediaStatusMerge.patched(current.items, with: fresh) {
+                current.items = patched
+                updateSection(row, to: current)
+            }
+        }
+        if complete { statusesSyncedAt = .now }
+        return complete
+    }
+
+    /// nil if a page failed. Pages in sequence to stay gentle on the shared request limiter.
+    private func loadedPages(_ row: DiscoverRow) async -> [SeerrMedia]? {
+        let pages = section(for: row).currentPage
+        guard pages > 0 else { return [] }
+        var results: [SeerrMedia] = []
+        for page in 1...pages {
+            // Covered meanwhile: stop here, the change stays due until the Catalog shows again.
+            guard !isHidden else { return nil }
+            guard let result = try? await fetch(row, page: page) else { return nil }
+            results.append(contentsOf: result.results)
+        }
+        return results
     }
 
     func loadMyRequests(userID: Int) async {
@@ -411,6 +493,60 @@ final class CatalogViewModel {
         }
     }
 
+    // MARK: - Live refresh (downloads in flight)
+
+    /// Last `download-sync` schedule read for an admin; reused while its next run is still ahead.
+    private var downloadSyncJob: SeerrJob?
+    /// Set once the schedule could not be read (old Seerr, proxy, revoked admin): no retry for this
+    /// view model, the fixed interval takes over.
+    private var downloadSyncJobUnavailable = false
+
+    /// Something in the loaded list is still on its way (see `SeerrRequest.isInFlight`).
+    var hasInFlightRequests: Bool {
+        myRequests.contains(where: \.isInFlight)
+    }
+
+    /// How long to wait before the next `refreshMyRequestsInPlace()`. Admins get a delay aligned on
+    /// Seerr's next queue sync; everyone else the fixed fallback.
+    func liveRefreshDelay(isAdmin: Bool, now: Date = .now) async -> TimeInterval {
+        guard myRequests.contains(where: \.isDownloading) else { return MyRequestsLiveRefresh.settleDelay }
+        guard isAdmin, !downloadSyncJobUnavailable else { return MyRequestsLiveRefresh.fallbackDelay }
+        if !MyRequestsLiveRefresh.isFresh(downloadSyncJob, now: now) {
+            downloadSyncJob = await requestService.downloadSyncJob()
+            if downloadSyncJob == nil { downloadSyncJobUnavailable = true }
+        }
+        return MyRequestsLiveRefresh.nextDelay(job: downloadSyncJob, now: .now)
+    }
+
+    /// Re-reads the pages already on screen and swaps them in place: no spinner, no reset, and the
+    /// rows keep their ids, so scroll position and tvOS focus survive. Errors are ignored; the next
+    /// tick tries again.
+    func refreshMyRequestsInPlace() async {
+        guard let userID = myRequestsUserID,
+              !isLoadingRequests,
+              !isLoadingMoreRequests else { return }
+        let shownIDs = myRequests.map(\.id)
+        guard let result = try? await requestService.myRequests(
+            userID: userID,
+            take: max(shownIDs.count, 50),
+            skip: 0,
+            sort: .added
+        ),
+        // A page loaded or a reload landed meanwhile: these rows are older than the list, drop them.
+        userID == myRequestsUserID, myRequests.map(\.id) == shownIDs else { return }
+
+        let known = Set(myRequests.map(\.id))
+        if result.results != myRequests {
+            myRequests = result.results
+        }
+        myRequestsTotal = result.pageInfo.results
+        myRequestsSkip = result.results.count
+        let additions = result.results.filter { !known.contains($0.id) }
+        if !additions.isEmpty {
+            Task { await enrichRequestMetadata(for: additions) }
+        }
+    }
+
     private func enrichRequestMetadata(for requests: [SeerrRequest]) async {
         // Dedupe not-yet-enriched tmdbIDs, then fetch details in parallel; row bodies read through the dicts and update as entries land.
         var movieIDs = Set<Int>()
@@ -444,6 +580,20 @@ final class CatalogViewModel {
                     }
                 }
             }
+        }
+    }
+
+    /// A detail page saw a newer state for a title: carry it onto the Discover cards showing it.
+    func applyMediaInfo(of updated: SeerrMedia) {
+        for row in DiscoverRow.allCases {
+            var shown = section(for: row)
+            var changed = false
+            for index in shown.items.indices where shown.items[index].stableKey == updated.stableKey
+                && shown.items[index].mediaInfo != updated.mediaInfo {
+                shown.items[index].mediaInfo = updated.mediaInfo
+                changed = true
+            }
+            if changed { updateSection(row, to: shown) }
         }
     }
 

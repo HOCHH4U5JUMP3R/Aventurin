@@ -10,10 +10,10 @@ struct CollectionDetailView: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var viewModel: DetailViewModel?
-    @State private var selectedItem: JellyfinItem?
+    @State private var selectedItem: MediaItem?
     @State private var showPlayer = false
-    @State private var playItem: JellyfinItem?
-    @State private var playQueue: [JellyfinItem] = []
+    @State private var playItem: MediaItem?
+    @State private var playQueue: [MediaItem] = []
     /// Play resumes a partially watched film; Shuffle always starts its pick from the top.
     @State private var playFromBeginning = true
     /// Value-based focus, keyed by item id: binding a per-row Bool would need a branch inside the
@@ -30,8 +30,10 @@ struct CollectionDetailView: View {
     /// every return from a film or a pushed detail page.
     @State private var didFocusFirstRow = false
     @State private var memberFilter: CollectionMembers.Filter = .all
+    /// Width the member grid lays out in, for its column count.
+    @State private var gridWidth: CGFloat = 0
 
-    let item: JellyfinItem
+    let item: MediaItem
 
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
     private var isPhonePortrait: Bool {
@@ -59,8 +61,9 @@ struct CollectionDetailView: View {
                     isPresented: $showPlayer,
                     item: showPlayer ? playItem : nil,
                     startFromBeginning: playFromBeginning,
-                    playbackService: session.playbackService,
-                    itemService: session.itemService,
+                    playbackService: session.backend.playback,
+                    backend: session.backend,
+                    itemService: session.backend.items,
                     userID: userID,
                     preferences: dependencies.playbackPreferences,
                     trackMemory: dependencies.trackSelectionMemory,
@@ -79,14 +82,14 @@ struct CollectionDetailView: View {
         // checkmarks and Play's start index kept the state the page opened with (audit DET-202).
         .onReceive(NotificationCenter.default.publisher(for: .playbackProgressDidChange)) { note in
             let itemID = note.userInfo?[PlaybackProgressKey.itemID] as? String
-            let ticks = note.userInfo?[PlaybackProgressKey.positionTicks] as? Int64
+            let position = note.userInfo?[PlaybackProgressKey.position] as? Duration
             Task { @MainActor in
-                await viewModel?.handlePlaybackStop(itemID: itemID, ticks: ticks)
+                await viewModel?.handlePlaybackStop(itemID: itemID, position: position)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .libraryItemDidReplace)) { note in
             guard let staleID = note.userInfo?[LibraryItemReplacementKey.staleID] as? String,
-                  let replacement = note.userInfo?[LibraryItemReplacementKey.item] as? JellyfinItem else { return }
+                  let replacement = note.userInfo?[LibraryItemReplacementKey.item] as? MediaItem else { return }
             viewModel?.applyItemReplacement(staleID: staleID, newItem: replacement)
         }
         .navigationDestination(item: $selectedItem) { item in
@@ -98,8 +101,8 @@ struct CollectionDetailView: View {
         // flips at a 500ms snapshot deadline and hasFullDetail can take 10s+ on a slow library, so
         // gating the view on either would reinstate the wait Sodalite#15 removed.
         //
-        // The list shows every member while Play filters to playable leaves, so focus follows the
-        // list's first row, not the queue's.
+        // The list shows every member while Play has its own queue (films, and each show as its
+        // episodes), so focus follows the list's first row, not the queue's.
         .task(id: viewModel?.collectionItems.count) {
             #if os(tvOS)
             guard !didFocusFirstRow, let first = viewModel?.collectionItems.first else { return }
@@ -111,11 +114,14 @@ struct CollectionDetailView: View {
             if viewModel == nil, let userID = sessionUserID {
                 viewModel = DetailViewModel(
                     item: item,
-                    itemService: session.itemService,
-                    imageService: dependencies.jellyfinImageService,
+                    itemService: session.backend.items,
+                    imageService: dependencies.artworkService,
                     userID: userID,
-                    playbackService: session.playbackService,
-                    streamingQuality: { [dependencies] in dependencies.playbackPreferences.defaultStreamingQuality() }
+                    playbackService: session.backend.playback,
+                    streamingQuality: { [dependencies] in dependencies.playbackPreferences.defaultStreamingQuality() },
+                    preloadsStreams: { [dependencies, serverID = session.server?.id] in
+                        dependencies.streamPreload.preloads(serverID: serverID)
+                    }
                 )
                 Task {
                     // loadFullDetail loads collection items internally for .boxSet; a separate loadCollectionItems would be a redundant round trip.
@@ -210,10 +216,10 @@ struct CollectionDetailView: View {
         }
     }
 
-    /// Plays the first unfinished film and queues the rest behind it. Until Sodalite#53 this
+    /// Plays the first unfinished entry and queues the rest behind it. Until Sodalite#53 this
     /// navigated to the first item's detail page, duplicating its own first list row.
     private func primaryActionButton(vm: DetailViewModel) -> some View {
-        let queue = playableItems(vm: vm)
+        let queue = vm.collectionPlayQueue
         let start = CollectionPlaybackQueue.startIndex(
             playedFlags: queue.map { vm.isPlayed($0) }
         )
@@ -235,19 +241,13 @@ struct CollectionDetailView: View {
         .focused($playButtonFocused)
     }
 
-    /// Members already loaded; filtered to playable leaf types so a nested series can't seed an
-    /// unplayable queue entry.
-    private func playableItems(vm: DetailViewModel) -> [JellyfinItem] {
-        vm.collectionItems.filter { CollectionPlaybackQueue.playableTypes.contains($0.type) }
-    }
-
     @ViewBuilder
     private func secondaryActionButtons(vm: DetailViewModel) -> some View {
         GlassActionButton(
             title: "action.shuffle",
             systemImage: "shuffle",
             action: {
-                let queue = playableItems(vm: vm).shuffled()
+                let queue = vm.collectionPlayQueue.shuffled()
                 guard let first = queue.first else { return }
                 playItem = first
                 playQueue = queue
@@ -256,11 +256,13 @@ struct CollectionDetailView: View {
             }
         )
 
-        GlassActionButton(
-            title: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
-            systemImage: vm.isFavorite ? "heart.fill" : "heart",
-            action: { Task { await vm.toggleFavorite() } }
-        )
+        if FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
+            GlassActionButton(
+                title: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
+                systemImage: vm.isFavorite ? "heart.fill" : "heart",
+                action: { Task { await vm.toggleFavorite() } }
+            )
+        }
     }
 
     // MARK: - Collection Items
@@ -299,53 +301,88 @@ struct CollectionDetailView: View {
         }
     }
 
+    /// Each section's first row is built eagerly, the rest stays lazy (Sodalite#269). The grid starts
+    /// at the fold, so a lazy grid there had not built a single card when the page opened, and the
+    /// focus engine found nothing below the buttons: Down did nothing and the opening focus push fell
+    /// back to Play. The real row gives it a target; the lazy rest keeps a 600-member list from
+    /// loading every poster at once.
     private func collectionGrid(_ sections: [CollectionMembers.GridSection], correctsUpMove: Bool) -> some View {
         let scale = dependencies.appearancePreferences.cardScale
+        let spacing = metrics.gridSpacing
         return VStack(alignment: .leading, spacing: 32) {
             ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
+                let columnCount = CollectionMembers.columnCount(
+                    width: gridWidth,
+                    minimum: metrics.gridColumnMinimum(for: section.style, cardScale: scale),
+                    spacing: spacing
+                )
+                let split = CollectionMembers.firstRowSplit(section.items, columns: columnCount)
                 VStack(alignment: .leading, spacing: 16) {
                     if let title = section.title {
                         Text(title)
                             .font(.headline)
                             .foregroundStyle(.secondary)
                     }
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: metrics.gridColumnMinimum(for: section.style, cardScale: scale)),
-                                           spacing: metrics.gridSpacing)],
-                        spacing: metrics.gridSpacing
-                    ) {
-                        ForEach(Array(section.items.enumerated()), id: \.element.id) { index, member in
-                            Button { selectedItem = member } label: {
-                                MediaCard(
-                                    item: member,
-                                    imageURL: dependencies.jellyfinImageService.posterURL(
-                                        for: member, maxWidth: ArtworkShape.imageWidth(for: section.style)),
-                                    style: section.style,
-                                    isFocused: focusedItemID == member.id
-                                )
+                    VStack(spacing: spacing) {
+                        HStack(alignment: .top, spacing: spacing) {
+                            ForEach(Array(split.head.enumerated()), id: \.element.id) { index, member in
+                                gridCard(member, style: section.style,
+                                         correctsUpMove: correctsUpMove && sectionIndex == 0 && index == 0)
+                                    .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(GridCardButtonStyle())
-                            .focused($focusedItemID, equals: member.id)
-                            .onFocusMoveUp(active: correctsUpMove && sectionIndex == 0 && index == 0) {
-                                playButtonFocused = true
+                            // Empty slots keep a short first row on the lazy rows' column widths.
+                            ForEach(split.head.count..<columnCount, id: \.self) { _ in
+                                Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                            }
+                        }
+                        if !split.tail.isEmpty {
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount),
+                                spacing: spacing
+                            ) {
+                                ForEach(split.tail) { member in
+                                    gridCard(member, style: section.style, correctsUpMove: false)
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            gridWidth = width
+        }
         .padding(.horizontal, metrics.rowInset)
+    }
+
+    private func gridCard(_ member: MediaItem, style: MediaCardStyle, correctsUpMove: Bool) -> some View {
+        Button { selectedItem = member } label: {
+            MediaCard(
+                item: member,
+                imageURL: dependencies.artworkService.posterURL(
+                    for: member, maxWidth: ArtworkShape.imageWidth(for: style)),
+                style: style,
+                isFocused: focusedItemID == member.id
+            )
+        }
+        .buttonStyle(GridCardButtonStyle())
+        .focused($focusedItemID, equals: member.id)
+        .onFocusMoveUp(active: correctsUpMove) {
+            playButtonFocused = true
+        }
     }
 
     /// `correctsUpMove` sends the first row's up-move back to Play; only set when no overview box
     /// sits between the row and the button row, which would otherwise become unreachable.
-    private func collectionList(_ members: [JellyfinItem], correctsUpMove: Bool) -> some View {
+    private func collectionList(_ members: [MediaItem], correctsUpMove: Bool) -> some View {
         Group {
             VStack(spacing: 12) {
                 ForEach(Array(members.enumerated()), id: \.element.id) { index, movie in
                     CollectionItemRow(
                         item: movie,
-                        imageURL: dependencies.jellyfinImageService.posterURL(for: movie, maxWidth: ImageWidth.thumbnail),
+                        imageURL: dependencies.artworkService.posterURL(for: movie, maxWidth: ImageWidth.thumbnail),
                         onSelect: { selectedItem = movie }
                     )
                     .focused($focusedItemID, equals: movie.id)
@@ -366,7 +403,7 @@ struct CollectionItemRow: View {
     @Environment(\.appState) private var appState
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
-    let item: JellyfinItem
+    let item: MediaItem
     let imageURL: URL?
     let onSelect: () -> Void
 
@@ -387,8 +424,8 @@ struct CollectionItemRow: View {
 
     /// `Friends · S3, E15` above an episode's title: a playlist mixes shows, and the episode title
     /// alone does not say which one it belongs to. Nil for everything that is not an episode.
-    static func seriesLine(for item: JellyfinItem) -> String? {
-        guard item.type == .episode, let series = item.seriesName, !series.isEmpty else { return nil }
+    static func seriesLine(for item: MediaItem) -> String? {
+        guard item.kind == .episode, let series = item.seriesName, !series.isEmpty else { return nil }
         return EpisodeMetadataFormatter.label(seriesName: series,
                                               season: item.parentIndexNumber,
                                               episode: item.indexNumber,
@@ -438,8 +475,8 @@ struct CollectionItemRow: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
-                        if let runtime = item.runTimeTicks {
-                            Text(runtime.ticksToDurationDisplay)
+                        if let runtime = item.runtime {
+                            Text(runtime.durationDisplay)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -483,10 +520,10 @@ struct CollectionItemRow: View {
 
                 Spacer()
 
-                if item.userData?.played == true {
+                if item.userState?.played == true {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(Color.Theme.success)
-                } else if let pct = item.userData?.playedPercentage, pct > 0 {
+                } else if let pct = item.userState?.playedPercentage, pct > 0 {
                     Text("\(Int(pct))%")
                         .font(.caption)
                         .foregroundStyle(.tint)

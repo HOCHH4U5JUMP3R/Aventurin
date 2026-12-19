@@ -2,15 +2,15 @@ import Foundation
 
 /// Which libraries the Home banner draws from, per profile scope (Sodalite#238).
 ///
-/// Stored as the libraries left OUT, keyed by `JellyfinLibrary.originKey`, so a library added on
+/// Stored as the libraries left OUT, keyed by `MediaLibrary.originKey`, so a library added on
 /// the server later shows up in the banner without anyone opening Customize Home again.
 nonisolated enum HomeHeroLibraries {
     /// The banner asks for movies and shows only, so these are the libraries that can feed it.
-    static let eligibleCollectionTypes: Set<String> = ["movies", "tvshows", "mixed"]
+    static let eligibleTypes: Set<LibraryType> = [.movies, .tvshows, .mixed]
 
-    static func eligible(_ libraries: [JellyfinLibrary]) -> [JellyfinLibrary] {
+    static func eligible(_ libraries: [MediaLibrary]) -> [MediaLibrary] {
         // An "All" tile (Sodalite#240) is no library the banner could draw from.
-        libraries.filter { eligibleCollectionTypes.contains($0.collectionType ?? "") && !MyMediaLibraries.isAggregate($0) }
+        libraries.filter { eligibleTypes.contains($0.type) && !MyMediaLibraries.isAggregate($0) }
     }
 
     private static func key(scope: String) -> String { "homeHeroExcludedLibraries.\(scope)" }
@@ -37,7 +37,7 @@ nonisolated enum HomeHeroLibraries {
 
     /// The libraries of one server the banner may still use. Ineligible types stay out, so a
     /// Collections view never turns into an unscoped query.
-    static func included(_ libraries: [JellyfinLibrary], serverID: String, excluded: Set<String>) -> [JellyfinLibrary] {
+    static func included(_ libraries: [MediaLibrary], serverID: String, excluded: Set<String>) -> [MediaLibrary] {
         // Spelled out rather than `originKey`, which is main-actor isolated; same format.
         eligible(libraries).filter { !excluded.contains("\($0.serverID ?? serverID)|\($0.id)") }
     }

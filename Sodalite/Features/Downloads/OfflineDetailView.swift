@@ -23,8 +23,8 @@ struct OfflineDetailView: View {
                     Text(seriesName).font(.headline).foregroundStyle(.secondary)
                 }
                 Text(displayName).font(.title2).fontWeight(.bold)
-                if let ticks = snapshot.runTimeTicks {
-                    Text(Duration.seconds(Double(ticks) / 10_000_000)
+                if let runtime = snapshot.runtime {
+                    Text(Duration.seconds(runtime.inSeconds)
                         .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -48,8 +48,9 @@ struct OfflineDetailView: View {
                     isPresented: $showPlayer,
                     item: showPlayer ? snapshot : nil,
                     startFromBeginning: false,
-                    playbackService: home?.playbackService ?? dependencies.jellyfinPlaybackService,
-                    itemService: home?.itemService ?? dependencies.jellyfinItemService,
+                    playbackService: home?.backend.playback ?? dependencies.jellyfinPlaybackService,
+                    backend: home?.backend,
+                    itemService: home?.backend.items ?? dependencies.jellyfinItemService,
                     userID: userID,
                     preferences: dependencies.playbackPreferences,
                     trackMemory: dependencies.trackSelectionMemory,

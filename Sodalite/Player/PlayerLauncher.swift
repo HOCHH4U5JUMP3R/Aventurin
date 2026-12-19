@@ -13,12 +13,15 @@ import UIKit
 /// child-VC press handlers / .onExitCommand never fire).
 struct PlayerLauncher: UIViewControllerRepresentable {
     @Binding var isPresented: Bool
-    let item: JellyfinItem?
+    let item: MediaItem?
     let startFromBeginning: Bool
-    let playbackService: JellyfinPlaybackServiceProtocol
+    let playbackService: MediaPlaybackBackend
+    /// The session backend `playbackService` belongs to, for the player's artwork. nil makes the
+    /// player look it up, which a rebuilt Combine secondary no longer answers.
+    var backend: (any MediaBackend)?
     /// Lets a session whose movie was replaced under it (a Radarr upgrade rewrites the file, so Jellyfin
     /// mints a new id) resolve the new item instead of dying on the old one. Episodes do not need it.
-    var itemService: JellyfinItemServiceProtocol?
+    var itemService: ItemsBackend?
     let userID: String
     let preferences: PlaybackPreferences
     /// Sodalite#46 per-title track memory; nil disables remembering for this launch.
@@ -33,7 +36,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
     /// Sodalite#250: the tracks picked on the detail page; nil leaves them to the automatic path.
     var launchTrackPick: LaunchTrackPick?
     /// Shuffle / play queue; empty = single-item playback.
-    var playQueue: [JellyfinItem] = []
+    var playQueue: [MediaItem] = []
     /// Sodalite#81: the downloaded file to play instead of the server's; nil streams.
     var localDownload: DownloadedItem?
     /// Where a local session writes its progress, and where the next downloaded episode is looked up.
@@ -51,6 +54,13 @@ struct PlayerLauncher: UIViewControllerRepresentable {
     @Environment(\.serverSession) private var serverSession
 
     private var serverName: String { serverSession?.server?.name ?? appState.activeServer?.name ?? "" }
+
+    /// The playing server's "Preload Video" switch (Sodalite#277), read when the next episode warms.
+    private var preloadsStreams: () -> Bool {
+        let serverID = serverSession?.server?.id ?? appState.activeServer?.id
+        let preferences = DependencyContainer.shared.streamPreload
+        return { preferences.preloads(serverID: serverID) }
+    }
 
     /// The reader is handed over, not the value: a server that dies forty minutes into a session is
     /// exactly the case the player needs this for.
@@ -75,6 +85,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                     item: item,
                     startFromBeginning: startFromBeginning,
                     playbackService: playbackService,
+                    mediaBackend: backend,
                     userID: userID,
                     preferences: preferences,
                     itemService: itemService,
@@ -87,6 +98,7 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                     playQueue: playQueue,
                     serverName: serverName,
                     serverReachability: reachability,
+                    preloadsStreams: preloadsStreams,
                     localDownload: localDownload,
                     downloadStore: downloadStore
                 )
@@ -103,6 +115,10 @@ struct PlayerLauncher: UIViewControllerRepresentable {
                         host?.tearDownPlayer(nil)
                     }
                 )
+                playerVC.onTakenAway = { [weak host, weak playerVC] in
+                    guard let host, let playerVC, host.release(playerVC) else { return }
+                    isPresentedBinding.wrappedValue = false
+                }
                 playerVC.modalPresentationStyle = .fullScreen
                 #if os(iOS)
                 // Engage the orientation mode BEFORE presenting: the system validates the player VC's
@@ -144,6 +160,10 @@ final class PlayerLauncherHostVC: UIViewController {
     /// Bumped on every launch request and on cancel so a stale, queued present
     /// attempt bails instead of presenting a player the user no longer wants.
     private var launchGeneration = 0
+    /// The settled top the previous attempt found. A present goes out only when two attempts in a row
+    /// find the same one (Sodalite#278): a sheet or cover closed in the same action as the launch is
+    /// still settled on the first look, and a player presented on it leaves with it.
+    private weak var candidatePresenter: UIViewController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -160,13 +180,24 @@ final class PlayerLauncherHostVC: UIViewController {
     /// on the scene's top-most view controller settling, then presents from it.
     func presentWhenContextIsFree(_ build: @escaping () -> UIViewController) {
         launchGeneration &+= 1
+        candidatePresenter = nil
         attemptPresent(generation: launchGeneration, build: build, attempts: 0)
     }
 
     /// Invalidates any queued present and clears the launch latch.
     func cancelPendingLaunch() {
         launchGeneration &+= 1
+        candidatePresenter = nil
         isLaunching = false
+    }
+
+    /// Lets go of `player` after something else closed it (Sodalite#278), without dismissing anything.
+    /// False when this host no longer holds it: its own teardown already ran, or a newer launch owns the latch.
+    func release(_ player: UIViewController) -> Bool {
+        guard presentedPlayer === player else { return false }
+        presentedPlayer = nil
+        isLaunching = false
+        return true
     }
 
     /// Dismisses the presented player (from whatever VC presented it) and clears
@@ -197,10 +228,13 @@ final class PlayerLauncherHostVC: UIViewController {
             return
         }
 
-        guard let presenter = settledTopPresenter() else {
-            // Chain busy (a sheet is presenting/dismissing) or no window yet. Poll,
-            // bounded to ~3s so a wedged chain can't spin forever.
+        let found = settledTopPresenter()
+        guard let presenter = found, presenter === candidatePresenter else {
+            // Chain busy (a sheet is presenting/dismissing), no window yet, or a top not yet seen twice.
+            // Poll, bounded to ~3s so a wedged chain can't spin forever.
+            candidatePresenter = found
             guard attempts < 60 else {
+                candidatePresenter = nil
                 isLaunching = false
                 return
             }
@@ -209,6 +243,7 @@ final class PlayerLauncherHostVC: UIViewController {
             }
             return
         }
+        candidatePresenter = nil
 
         // Second video while PiP runs: close the PiP session first (progress reported), Netflix behavior.
         #if os(tvOS)

@@ -24,6 +24,7 @@ final class PlaybackPreferences {
         static let legacySkipIntervalSeconds = "playback.skipIntervalSeconds"
         static let preferredAudioLanguage = "playback.preferredAudioLanguage"
         static let preferredSubtitleLanguage = "playback.preferredSubtitleLanguage"
+        static let fallbackSubtitleLanguage = "playback.fallbackSubtitleLanguage"
         static let autoSkipIntro = "playback.autoSkipIntro"
         static let autoSkipRecap = "playback.autoSkipRecap"
         static let autoSkipOutro = "playback.autoSkipOutro"
@@ -42,15 +43,20 @@ final class PlaybackPreferences {
         static let subtitleVerticalPosition = "playback.subtitleVerticalPosition"
         static let subtitleFont = "playback.subtitleFont"
         static let subtitleWeight = "playback.subtitleWeight"
+        static let subtitleTextOpacity = "playback.subtitleTextOpacity"
+        static let subtitleBoxOpacity = "playback.subtitleBoxOpacity"
+        static let subtitleBoxShadow = "playback.subtitleBoxShadow"
         static let pictureMode = "playback.pictureMode"
         static let showScrubPreview = "playback.showScrubPreview"
         static let preferServerTrickplay = "playback.preferServerTrickplay"
         static let rememberTrackSelections = "playback.rememberTrackSelections"
         static let subtitlesOnSkipBack = "playback.subtitlesOnSkipBack"
         static let touchpadScrubbing = "playback.touchpadScrubbing"
+        static let ringScrubbing = "playback.ringScrubbing"
         static let playerControls = "playback.playerControls"
         static let versionOrder = "playback.versionOrder"
         static let playThemeSongs = "playback.playThemeSongs"
+        static let themeSongVolume = "playback.themeSongVolume"
         static let playPrerolls = "playback.playPrerolls"
         static let showPlayerClock = "playback.showPlayerClock"
         static let musicNormalization = "playback.musicNormalization"
@@ -60,6 +66,11 @@ final class PlaybackPreferences {
 
     /// Offered for both directions. Every entry needs an SF Symbol to draw it with, see `SkipGlyph`.
     static let skipIntervalChoices: [Int] = [5, 10, 15, 30]
+
+    /// Percent steps for the subtitle text and the box behind it. The box was a fixed 60% before,
+    /// the text always solid, so the defaults change nothing (Reddit, 2026-12-12).
+    static let subtitleTextOpacityChoices: [Int] = [100, 85, 70, 50]
+    static let subtitleBoxOpacityChoices: [Int] = [20, 40, 60, 80, 100]
 
     /// Countdown lengths offered in Settings. 0 is the countdown switched OFF, never a zero-second
     /// one: on the credits anchor that would be an instant jump, and `autoSkipOutro` already is one.
@@ -113,6 +124,13 @@ final class PlaybackPreferences {
     static var subtitleLanguageChoices: [LanguageChoice] {
         [LanguageChoice(code: nil, short: "Auto", titleKey: "settings.playback.language.auto")]
             + baseLanguages
+    }
+
+    /// "None" first, then every language except the preferred one, which would be a second choice
+    /// that is the first.
+    static func fallbackSubtitleLanguageChoices(excluding preferred: String?) -> [LanguageChoice] {
+        [LanguageChoice(code: nil, short: "None", titleKey: "settings.playback.language.none")]
+            + baseLanguages.filter { $0.code != preferred }
     }
 
     struct LanguageChoice: Hashable, Sendable {
@@ -226,9 +244,10 @@ final class PlaybackPreferences {
         }
     }
 
-    /// `original` keeps aspect ratio (letterbox), `fill` crops to cover; maps to AVLayerVideoGravity in the engine.
+    /// `original` keeps aspect ratio (letterbox), `fit` zooms past bars painted into the frame without
+    /// cropping (Sodalite#271), `fill` crops to cover. An older build reads `fit` as its default.
     enum PictureMode: String, CaseIterable, Sendable, Identifiable {
-        case original, fill
+        case original, fit, fill
         var id: String { rawValue }
         var titleKey: String { "settings.playback.picture.\(rawValue)" }
     }
@@ -325,6 +344,11 @@ final class PlaybackPreferences {
         didSet { store.set(playThemeSongs, forKey: Keys.playThemeSongs) }
     }
 
+    /// How loud a theme song plays. Loud is the level every build before it used.
+    var themeSongVolume: ThemeSongVolume {
+        didSet { store.set(themeSongVolume.rawValue, forKey: Keys.themeSongVolume) }
+    }
+
     /// Sodalite#244: plays the server's pre-rolls (Local Intros plugin) before a start from the beginning.
     /// On by default like Jellyfin-Web's cinema mode; without such a plugin the server hands out none.
     var playPrerolls: Bool {
@@ -415,8 +439,33 @@ final class PlaybackPreferences {
     }
 
     var preferredSubtitleLanguage: String? {
-        didSet { store.set(preferredSubtitleLanguage, forKey: Keys.preferredSubtitleLanguage) }
+        didSet {
+            store.set(preferredSubtitleLanguage, forKey: Keys.preferredSubtitleLanguage)
+            // A fallback without a preferred language, or equal to it, does nothing and would sit
+            // hidden in the profile record until a later preferred language woke it up.
+            if fallbackSubtitleLanguage != nil,
+               preferredSubtitleLanguage == nil || preferredSubtitleLanguage == fallbackSubtitleLanguage {
+                fallbackSubtitleLanguage = nil
+            }
+        }
     }
+
+    /// Taken when a title has no track in `preferredSubtitleLanguage` ("Swedish, else English").
+    /// Only read while a preferred language is set; nil means no second choice.
+    var fallbackSubtitleLanguage: String? {
+        didSet { store.set(fallbackSubtitleLanguage, forKey: Keys.fallbackSubtitleLanguage) }
+    }
+
+    /// The subtitle languages to try, in order: the preferred one, then the fallback. Empty when no
+    /// preferred language is set, since a fallback alone would be a preferred language by another name.
+    var subtitleLanguageOrder: [String] {
+        guard let preferred = preferredSubtitleLanguage else { return [] }
+        guard let fallback = fallbackSubtitleLanguage, fallback != preferred else { return [preferred] }
+        return [preferred, fallback]
+    }
+
+    /// The fallback as the pick paths use it: nil while no preferred language is set or both are equal.
+    var activeFallbackSubtitleLanguage: String? { subtitleLanguageOrder.dropFirst().first }
 
     /// Auto-enable subs when audio isn't in preferred language; default ON per streaming-app convention.
     var autoSubtitleForForeignAudio: Bool {
@@ -464,6 +513,22 @@ final class PlaybackPreferences {
         didSet { store.set(subtitleWeight.rawValue, forKey: Keys.subtitleWeight) }
     }
 
+    /// Percent, text cues only. Outline and shadow fade with the glyphs; the box keeps its own value.
+    var subtitleTextOpacity: Int {
+        didSet { store.set(subtitleTextOpacity, forKey: Keys.subtitleTextOpacity) }
+    }
+
+    /// Percent of the black box behind text cues, read only while the background is `.box`.
+    var subtitleBoxOpacity: Int {
+        didSet { store.set(subtitleBoxOpacity, forKey: Keys.subtitleBoxOpacity) }
+    }
+
+    /// A drop shadow on the text inside the box, read only while the background is `.box`. Helps
+    /// once the box is faint enough that bright scenes show through it.
+    var subtitleBoxShadow: Bool {
+        didSet { store.set(subtitleBoxShadow, forKey: Keys.subtitleBoxShadow) }
+    }
+
     /// Default for new sessions; in-player picture button overrides transiently on PlayerViewModel, not here.
     var pictureMode: PictureMode {
         didSet { store.set(pictureMode.rawValue, forKey: Keys.pictureMode) }
@@ -491,6 +556,29 @@ final class PlaybackPreferences {
     /// is the navigation.
     var touchpadScrubbing: Bool {
         didSet { store.set(touchpadScrubbing, forKey: Keys.touchpadScrubbing) }
+    }
+
+    /// Sodalite#281 (tvOS): scrub by circling the clickpad's outer ring instead of swiping. A second
+    /// key rather than a new value in `touchpadScrubbing`, so the synced Bool keeps meaning on/off for
+    /// devices on an older build. Default OFF. Read through `touchpadScrubGesture`.
+    var ringScrubbing: Bool {
+        didSet { store.set(ringScrubbing, forKey: Keys.ringScrubbing) }
+    }
+
+    /// Which touch gesture scrubs. Swipe and Ring never run together: circling on the ring is also a
+    /// swipe to UIKit, and both at once made the playhead and the focus move from one thumb.
+    enum TouchpadScrubGesture: CaseIterable, Hashable {
+        case swipe, ring, off
+    }
+
+    /// The one setting over `touchpadScrubbing` and `ringScrubbing`. Off leaves the ring choice alone,
+    /// so turning scrubbing back on returns to the gesture it had.
+    var touchpadScrubGesture: TouchpadScrubGesture {
+        get { !touchpadScrubbing ? .off : (ringScrubbing ? .ring : .swipe) }
+        set {
+            touchpadScrubbing = newValue != .off
+            if newValue != .off { ringScrubbing = newValue == .ring }
+        }
     }
 
     /// Sodalite#63: after a backward jump, show subtitles until playback reaches the position the jump
@@ -529,6 +617,11 @@ final class PlaybackPreferences {
     var preferLosslessAudioBridge: Bool {
         get { device.preferLosslessAudioBridge }
         set { device.preferLosslessAudioBridge = newValue }
+    }
+
+    var bitstreamPassthrough: BitstreamPassthroughMode {
+        get { device.bitstreamPassthrough }
+        set { device.bitstreamPassthrough = newValue }
     }
 
     var trueHDAtmosHeights: Bool {
@@ -630,6 +723,11 @@ final class PlaybackPreferences {
         set { device.fullHDUpscaling = newValue }
     }
 
+    var deinterlaceDecomb: Bool {
+        get { device.deinterlaceDecomb }
+        set { device.deinterlaceDecomb = newValue }
+    }
+
     /// The settings picker's view of the two switches.
     var upscalingMode: EnhancedUpscalingMode {
         get { EnhancedUpscalingMode(enhanced: enhancedUpscaling, lineArt: lineArtUpscaling) }
@@ -720,6 +818,8 @@ final class PlaybackPreferences {
         self.showNextEpisodeCard = store.object(forKey: Keys.showNextEpisodeCard) as? Bool ?? true
         self.askForRatingAfterMovie = store.object(forKey: Keys.askForRatingAfterMovie) as? Bool ?? true
         self.playThemeSongs = store.object(forKey: Keys.playThemeSongs) as? Bool ?? false
+        self.themeSongVolume = store.string(forKey: Keys.themeSongVolume)
+            .flatMap(ThemeSongVolume.init(rawValue:)) ?? .loud
         self.playPrerolls = store.object(forKey: Keys.playPrerolls) as? Bool ?? true
         self.showPlayerClock = store.object(forKey: Keys.showPlayerClock) as? Bool ?? true
         self.versionOrder = store.string(forKey: Keys.versionOrder).flatMap(VersionOrder.init(rawValue:)) ?? .quality
@@ -737,6 +837,7 @@ final class PlaybackPreferences {
         self.skipBackwardSeconds = store.object(forKey: Keys.skipBackwardSeconds) as? Int ?? legacySkipInterval
         self.preferredAudioLanguage = store.string(forKey: Keys.preferredAudioLanguage)
         self.preferredSubtitleLanguage = store.string(forKey: Keys.preferredSubtitleLanguage)
+        self.fallbackSubtitleLanguage = store.string(forKey: Keys.fallbackSubtitleLanguage)
         self.autoSubtitleForForeignAudio = store.object(forKey: Keys.autoSubtitleForForeignAudio) as? Bool ?? true
         self.autoForcedSubtitles = store.object(forKey: Keys.autoForcedSubtitles) as? Bool ?? true
         self.styledASSSubtitles = store.object(forKey: Keys.styledASSSubtitles) as? Bool ?? true
@@ -752,6 +853,9 @@ final class PlaybackPreferences {
             .flatMap(SubtitleFont.init(rawValue:)) ?? .system
         self.subtitleWeight = (store.string(forKey: Keys.subtitleWeight))
             .flatMap(SubtitleWeight.init(rawValue:)) ?? .regular
+        self.subtitleTextOpacity = store.object(forKey: Keys.subtitleTextOpacity) as? Int ?? 100
+        self.subtitleBoxOpacity = store.object(forKey: Keys.subtitleBoxOpacity) as? Int ?? 60
+        self.subtitleBoxShadow = store.object(forKey: Keys.subtitleBoxShadow) as? Bool ?? false
         self.pictureMode = (store.string(forKey: Keys.pictureMode))
             .flatMap(PictureMode.init(rawValue:)) ?? .original
         self.showScrubPreview = store.object(forKey: Keys.showScrubPreview) as? Bool ?? true
@@ -759,6 +863,7 @@ final class PlaybackPreferences {
         self.rememberTrackSelections = store.object(forKey: Keys.rememberTrackSelections) as? Bool ?? true
         self.subtitlesOnSkipBack = store.object(forKey: Keys.subtitlesOnSkipBack) as? Bool ?? true
         self.touchpadScrubbing = store.object(forKey: Keys.touchpadScrubbing) as? Bool ?? true
+        self.ringScrubbing = store.object(forKey: Keys.ringScrubbing) as? Bool ?? false
         self.playerControls = store.string(forKey: Keys.playerControls)
             .map { PlayerControlsLayout.decoded($0, showsStats: device.showStatsForNerds) }
             ?? .defaults(showsStats: device.showStatsForNerds)
@@ -795,5 +900,27 @@ enum EnhancedUpscalingMode: String, CaseIterable, Sendable, Identifiable {
 
     init(enhanced: Bool, lineArt: Bool) {
         self = !enhanced ? .off : (lineArt ? .withAnimation : .on)
+    }
+}
+
+/// Reddit, 2026-12-12: theme songs were too loud under reading. Each step is half the level of the
+/// one above (6 dB).
+enum ThemeSongVolume: String, CaseIterable, Sendable {
+    case quiet, medium, loud
+
+    var gain: Float {
+        switch self {
+        case .quiet: 0.125
+        case .medium: 0.25
+        case .loud: 0.5
+        }
+    }
+
+    var titleKey: String.LocalizationValue {
+        switch self {
+        case .quiet: "settings.playback.themeSongs.quiet"
+        case .medium: "settings.playback.themeSongs.medium"
+        case .loud: "settings.playback.themeSongs.loud"
+        }
     }
 }

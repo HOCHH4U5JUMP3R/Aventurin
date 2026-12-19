@@ -206,8 +206,9 @@ struct PlayerOverlayView: View {
                     isLiveSession: viewModel.isLiveSession,
                     liveChannel: viewModel.liveChannel,
                     liveRoute: viewModel.liveRoute,
-                    liveStreamID: viewModel.activeLiveStreamID,
+                    liveStreamID: viewModel.activeLiveTuner?.rawValue,
                     playMethod: viewModel.activePlayMethod,
+                    isOnPlexRelay: viewModel.playsOverPlexRelay,
                     onClose: { viewModel.showStatsOverlay = false }
                 )
             }
@@ -445,7 +446,7 @@ struct PlayerOverlayView: View {
         #endif
     }
 
-    private func nextEpisodeOverlay(_ episode: JellyfinItem) -> some View {
+    private func nextEpisodeOverlay(_ episode: MediaItem) -> some View {
         // Absolute scene-screen `.position(x:,y:)` instead of frame/alignment anchors: at end-of-playback playNextEpisode tears down AVKit chrome, collapsing the SwiftUI parent's frame for ~100 ms, so any alignment-based anchor recomputes against the shrunken parent and drifts the prompt mid-screen. Scene-derived screen (not deprecated UIScreen.main); 1080p fallback is the impossible no-scene case.
         let screen = UIApplication.shared.connectedScenes
             .lazy.compactMap { $0 as? UIWindowScene }
@@ -483,7 +484,7 @@ struct PlayerOverlayView: View {
     }
 
     @ViewBuilder
-    private func nextEpisodePillButton(for episode: JellyfinItem, width: CGFloat, screen: CGSize, marginX: CGFloat, metrics: PlayerPillMetrics) -> some View {
+    private func nextEpisodePillButton(for episode: MediaItem, width: CGFloat, screen: CGSize, marginX: CGFloat, metrics: PlayerPillMetrics) -> some View {
         let pill = NextEpisodePill(
             title: nextEpisodeLabel(for: episode),
             metadata: nextEpisodeMetadata(for: episode),
@@ -505,8 +506,8 @@ struct PlayerOverlayView: View {
     }
 
     /// Episodes show "Next Episode"; a movie reached via a shuffle queue shows "Up Next".
-    private func nextEpisodeLabel(for episode: JellyfinItem) -> String {
-        episode.type == .episode
+    private func nextEpisodeLabel(for episode: MediaItem) -> String {
+        episode.kind == .episode
             ? String(localized: "player.nextEpisode", defaultValue: "Next Episode")
             : String(localized: "player.upNext", defaultValue: "Up Next")
     }
@@ -514,7 +515,7 @@ struct PlayerOverlayView: View {
     /// The line above the pill. Kept out of the pill so the pill stays one width per tier: in the
     /// label this would be the only part that varies per episode, and a long title runs to twice the
     /// width of the card this replaces. Naturally just the title for a movie, which has no S/E token.
-    private func nextEpisodeMetadata(for episode: JellyfinItem) -> String? {
+    private func nextEpisodeMetadata(for episode: MediaItem) -> String? {
         let token = EpisodeMetadataFormatter.seasonEpisode(
             season: episode.parentIndexNumber, episode: episode.indexNumber)
         let name = viewModel.spoilerPolicy.visibleTitle(of: episode) ?? ""
@@ -522,62 +523,19 @@ struct PlayerOverlayView: View {
         return token.isEmpty ? name : "\(token) · \(name)"
     }
 
-    /// Build episode thumbnail URL directly from item data
-    /// (avoids needing JellyfinImageService in the player). These land in the episode dropdown,
-    /// 120x68pt on tvOS and 64x38 on a phone, so they are thumbnails and not cards.
-    private func episodeThumbnailURL(for item: JellyfinItem) -> URL? {
-        guard let baseURL = viewModel.playbackService.baseURL else { return nil }
-        let width = ImageWidth.thumbnail
-        if let tag = item.imageTags?.primary {
-            return URL(string: "\(baseURL)/Items/\(item.id)/Images/Primary?tag=\(tag)&maxWidth=\(width)&quality=80")
-        }
-        if let tags = item.backdropImageTags, let tag = tags.first {
-            return URL(string: "\(baseURL)/Items/\(item.id)/Images/Backdrop?tag=\(tag)&maxWidth=\(width)&quality=80")
-        }
-        if let tags = item.parentBackdropImageTags, let tag = tags.first, let seriesId = item.seriesId {
-            return URL(string: "\(baseURL)/Items/\(seriesId)/Images/Backdrop?tag=\(tag)&maxWidth=\(width)&quality=80")
-        }
-        return nil
+    private func episodeThumbnailURL(for item: MediaItem) -> URL? {
+        guard let backend = viewModel.mediaBackend else { return nil }
+        return PlayerArtwork.episodeThumbnailURL(for: item, backend: backend)
     }
 
-    /// Poster for the remote view (Sodalite#156), built the same way and for the same reason as the
-    /// thumbnail above. An episode shows its SERIES poster: it is the portrait shape this screen is
-    /// laid out around, and the episode's own still is a 16:9 frame from the thing already playing
-    /// somewhere else. Sized like the system Now Playing cover, the app's other big single artwork.
     private var remoteViewArtworkURL: URL? {
-        guard let baseURL = viewModel.playbackService.baseURL else { return nil }
-        let item = viewModel.item
-        let width = ImageWidth.cover
-        if item.type == .episode, let seriesId = item.seriesId, let tag = item.seriesPrimaryImageTag {
-            return URL(string: "\(baseURL)/Items/\(seriesId)/Images/Primary?tag=\(tag)&maxWidth=\(width)&quality=85")
-        }
-        if let tag = item.imageTags?.primary {
-            return URL(string: "\(baseURL)/Items/\(item.id)/Images/Primary?tag=\(tag)&maxWidth=\(width)&quality=85")
-        }
-        if let tags = item.backdropImageTags, let tag = tags.first {
-            return URL(string: "\(baseURL)/Items/\(item.id)/Images/Backdrop?tag=\(tag)&maxWidth=\(width)&quality=85")
-        }
-        return nil
+        guard let backend = viewModel.mediaBackend else { return nil }
+        return PlayerArtwork.remoteViewArtworkURL(for: viewModel.item, backend: backend)
     }
 
-    /// The 16:9 art the landscape remote view fills the screen with. Backdrop first, then the
-    /// episode's own still, which is the same shape; the portrait poster is the last resort and only
-    /// because a filled screen beats a black one. Built here for the same reason its portrait sibling
-    /// above is, and sized full-bleed rather than at a card width.
     private var remoteViewBackdropURL: URL? {
-        guard let baseURL = viewModel.playbackService.baseURL else { return nil }
-        let item = viewModel.item
-        let width = ImageWidth.fullBleed
-        if let tags = item.backdropImageTags, let tag = tags.first {
-            return URL(string: "\(baseURL)/Items/\(item.id)/Images/Backdrop?tag=\(tag)&maxWidth=\(width)&quality=85")
-        }
-        if let tags = item.parentBackdropImageTags, let tag = tags.first, let seriesId = item.seriesId {
-            return URL(string: "\(baseURL)/Items/\(seriesId)/Images/Backdrop?tag=\(tag)&maxWidth=\(width)&quality=85")
-        }
-        if item.type == .episode, let tag = item.imageTags?.primary {
-            return URL(string: "\(baseURL)/Items/\(item.id)/Images/Primary?tag=\(tag)&maxWidth=\(width)&quality=85")
-        }
-        return remoteViewArtworkURL
+        guard let backend = viewModel.mediaBackend else { return nil }
+        return PlayerArtwork.remoteViewBackdropURL(for: viewModel.item, backend: backend)
     }
 
     /// The folded iPhone Duo split, unless the picture is not on this screen at all (AirPlay, an external
@@ -877,6 +835,11 @@ private extension PlayerOverlayView {
             }
             Spacer()
         }
+        #if os(tvOS)
+        // The title ignores the safe area and pads itself to 80/60. Without this the column got the
+        // tvOS safe area on top of the same padding and sat 60 pt lower and 80 pt further in.
+        .ignoresSafeArea()
+        #endif
         .animation(.easeInOut(duration: 0.2), value: viewModel.activeSpeedIndex)
         .animation(.easeInOut(duration: 0.2), value: viewModel.announcedVideoFormat)
         .allowsHitTesting(false)
@@ -919,7 +882,7 @@ private struct SpeedBadge: View {
     let index: Int
 
     var body: some View {
-        Text(TransportBar.speedLabel(for: index))
+        Text(PlayerChipFace.speedValue(index: index))
             .font(.system(size: 18, weight: .bold, design: .rounded))
             .foregroundStyle(.white)
             .monospacedDigit()
@@ -979,16 +942,19 @@ private struct SubtitleLayer: View {
         // owns them; drawing here as well double-draws on the device and on the way back from the route.
         // Keep the styled ASS layer mounted even while the cue array is momentarily empty (seek resets); libass already holds the assembled script.
         if !viewModel.nativeSubtitleRenderingActive,
-           viewModel.assRenderer != nil || !viewModel.subtitleCues.isEmpty || !viewModel.shownSecondarySubtitleCues.isEmpty {
+           viewModel.assRenderer != nil || !viewModel.overlayCues.isEmpty || !viewModel.shownSecondarySubtitleCues.isEmpty {
             SubtitleOverlayView(
-                cues: viewModel.subtitleCues,
+                cues: viewModel.overlayCues,
                 currentTime: viewModel.subtitleTime,
-                maxCueDuration: viewModel.subtitleMaxCueDuration,
+                maxCueDuration: viewModel.overlayMaxCueDuration,
                 secondaryCues: viewModel.shownSecondarySubtitleCues,
                 secondaryMaxCueDuration: viewModel.secondarySubtitleMaxCueDuration,
                 fontSize: viewModel.preferences.subtitleFontSize,
                 textColor: viewModel.preferences.subtitleColor,
                 background: viewModel.preferences.subtitleBackground,
+                textOpacity: Double(viewModel.preferences.subtitleTextOpacity) / 100,
+                boxOpacity: Double(viewModel.preferences.subtitleBoxOpacity) / 100,
+                boxShadow: viewModel.preferences.subtitleBoxShadow,
                 delaySeconds: viewModel.effectiveSubtitleDelay,
                 verticalPosition: viewModel.preferences.subtitleVerticalPosition,
                 font: viewModel.preferences.subtitleFont,
@@ -997,12 +963,13 @@ private struct SubtitleLayer: View {
                 controlsVisible: role == .all && viewModel.showControls,
                 assRenderer: viewModel.assRenderer,
                 assReloadSignal: viewModel.assReloadSignal,
-                activeSubtitleCodec: viewModel.activeSubtitleCodec,
+                activeSubtitleCodec: viewModel.overlaySubtitleCodec,
                 secondarySubtitleCodec: viewModel.activeSecondarySubtitleCodec,
                 hasSecondaryTrack: viewModel.activeSecondarySubtitleIndex != nil,
                 videoSize: viewModel.videoSize,
                 pixelAspect: viewModel.videoPixelAspect,
-                pictureMode: viewModel.pictureMode,
+                fillArea: viewModel.effectivePictureArea,
+                fillScaling: viewModel.activePictureChoice.scaling,
                 role: role
             )
         }

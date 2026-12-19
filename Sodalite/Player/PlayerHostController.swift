@@ -35,6 +35,14 @@ final class PlayerHostController: AVPlayerViewController {
     var onEnterMultiview: ((PlayerViewModel) -> Bool)?
 
     private var hasLaunched = false
+    /// Called once this controller left with its presenter instead of through its own exit (Sodalite#278: a
+    /// player presented on a sheet that was closing, or closed by `PlayerModalDismisser`). The launcher
+    /// releases its latch and binding there, or no later press opens a player. It must not dismiss anything:
+    /// the dismissal that took this controller is already done.
+    var onTakenAway: (() -> Void)?
+    /// Whether `onDismiss` went out since this controller last appeared.
+    private var dismissSent = false
+    private var owesTakenAway = false
     /// Set by handOffToMultiview so the dismiss that follows leaves the view model playing.
     private var handingOff = false
     /// An off-screen controller whose view model plays on elsewhere: its engine sinks must not take the surface back.
@@ -82,6 +90,20 @@ final class PlayerHostController: AVPlayerViewController {
     /// every click as a plain `.select` regardless of thumb position, so the edge click that the button
     /// remote spells as a left/right press has no other source.
     private let remoteSurface = SiriRemoteSurfaceTracker()
+    /// Sodalite#281: circling the clickpad ring scrubs, when Settings chose the ring over the swipe.
+    private let remoteJog = SiriRemoteJogTracker()
+    /// The pan that was running when the jog engaged belongs to the jog until the thumb lifts:
+    /// circling is also a swipe to UIKit, and its vertical half fired up/down navigation.
+    private var panConsumedByJog = false
+    /// When the last jog ended. A click on the ring right after circling is the thumb confirming
+    /// where it stopped, not a skip (see `ringClickConfirmsJog`).
+    private var lastJogEnd: Date?
+    /// What was focused when the thumb last landed, for `jogSpan`.
+    private var jogTouchFocus: PlayerViewModel.ControlsFocus?
+    /// Whether the current (or just ended) jog has moved the scrub. Everything a jog takes over (the
+    /// pan, focus, the lapse timer, a ring click) waits for this, because a jog armed by a plain rest
+    /// is also just a thumb parked on the ring after a swipe or a press.
+    private var jogMoved = false
     #endif
 
     /// Weak ref to our overlay's hosting view so suppressAVKitChrome's class-name heuristic skips it (it sits among AVKit's chrome views).
@@ -121,6 +143,15 @@ final class PlayerHostController: AVPlayerViewController {
     /// usesExternalPlaybackWhileExternalScreenIsActive, or an AirPlay receiver). Set from the
     /// isExternalPlaybackActive KVO, combined with pipActive to decide native-subtitle rendering.
     private var externalPlaybackActive = false
+    private weak var pictureLayer: AVPlayerLayer?
+    private var pictureLayerObservation: NSKeyValueObservation?
+    #if os(iOS)
+    /// The layer that carries the zoom on iOS, the render layer's parent (see `pictureZoomTarget`). Kept so
+    /// a swap to a layer under a different parent can take the zoom off the old one.
+    private weak var pictureZoomContainer: CALayer?
+    /// True while a rotation or resize is being laid out (see `viewWillTransition`).
+    private var pictureSizeTransitionActive = false
+    #endif
     /// Applied state of the native WebVTT rendering switch, so syncNativeSubtitleRendering only calls the VM on a
     /// real transition of the combined "video left the app's view hierarchy" state (PiP or external playback).
     private var nativeSubtitleRenderingApplied = false
@@ -266,8 +297,9 @@ final class PlayerHostController: AVPlayerViewController {
                     }
                     #endif
                     self.player = avPlayer
-                    // Each `self.player` assignment resets videoGravity to .resizeAspect, so re-apply the user's picture-mode after every rebind or an audio-switch reload silently drops fill mode.
-                    self.applyVideoGravity(for: self.viewModel.pictureMode)
+                    // Each `self.player` assignment resets videoGravity and AVKit may build a new render
+                    // layer, so re-apply the picture after every rebind or an audio-switch reload drops Fill.
+                    self.applyPictureGeometry()
                     #if os(tvOS)
                     self.pipController.bind(player: avPlayer)
                     self.updatePiPAvailability()
@@ -337,16 +369,16 @@ final class PlayerHostController: AVPlayerViewController {
         #endif
 
         // Applied to AVPlayerViewController directly because AVKit's internal layer renders the native path; engine.videoGravity's layer is never mounted here.
-        viewModel.onPictureModeChanged = { [weak self] mode in
-            self?.applyVideoGravity(for: mode)
+        viewModel.onPictureGeometryChanged = { [weak self] _, animated in
+            self?.applyPictureGeometry(animated: animated)
         }
 
         #if os(iOS)
         // Sodalite#98: turning subtitles on or off mid-playback flips one of the decision's inputs.
         viewModel.onSubtitleSelectionChanged = { [weak self] in self?.updateExternalSubtitleWindow() }
         #endif
-        // Seed initial gravity: applyPictureMode may have fired before the callback was wired, else AVKit stays at default .resizeAspect.
-        applyVideoGravity(for: viewModel.pictureMode)
+        // Seed: applyPictureMode may have fired before the callback was wired.
+        applyPictureGeometry()
 
         engine.$playbackBackend
             .receive(on: DispatchQueue.main)
@@ -371,6 +403,14 @@ final class PlayerHostController: AVPlayerViewController {
                 self?.dismissPlayer()
             }
         }
+        // The server ended the session (Silo: paused too long, an administrator). The player already
+        // stopped; close back to where it was opened from and say why there.
+        viewModel.onServerEndedPlayback = { [weak self] notice in
+            Task { @MainActor in
+                self?.dismissPlayer()
+                PlayerNotice.show(notice)
+            }
+        }
 
         #if os(tvOS)
         viewModel.onPiPStartRequested = { [weak self] in self?.pipController.start() }
@@ -390,7 +430,7 @@ final class PlayerHostController: AVPlayerViewController {
             self.viewModel.hideControls()
             // Same closure the normal exit uses: resets the launcher binding and dismisses this VC
             // (VOD tearDownPlayer / live host.dismiss); playback continues because pipActive is set.
-            self.onDismiss()
+            self.sendDismiss()
             LogTap.shared.note("[PiP] handoff: after onDismiss presenting=\(self.presentingViewController != nil) beingDismissed=\(self.isBeingDismissed)")
             // The launcher holds this VC only weakly (and not at all after a coordinator re-present), so
             // the closure above may be a no-op; the handoff must never depend on it. Same fallback as
@@ -534,18 +574,187 @@ final class PlayerHostController: AVPlayerViewController {
         )
     }
 
-    /// Apply picture-mode as videoGravity directly on this AVPlayerViewController, the surface AVKit renders the native path with (engine.nativeHost.playerLayer is unmounted here).
-    private func applyVideoGravity(for mode: PlaybackPreferences.PictureMode) {
-        switch mode {
-        case .original: self.videoGravity = .resizeAspect
-        case .fill:     self.videoGravity = .resizeAspectFill
-        }
-        stillView.videoGravity = videoGravity
-        #if os(tvOS)
-        // The PiP source layer covers AVKit's video; mismatched gravity would visibly double-expose.
-        pipController.setVideoGravity(videoGravity)
+    /// Sodalite#118: Fill as a zoom on the AVPlayerLayer AVKit renders the native path with (the engine's
+    /// own layer is not mounted here, so its fill area never reaches the screen), mirrored onto the held
+    /// still and the tvOS PiP source layer that sits over it. Gravity stays aspect-fit; the zoom does
+    /// the rest. AVKit leaves a transform on its layer alone (measured on tvOS 27.2, 2026-11-28), but
+    /// every `self.player` assignment and layout pass re-applies it anyway, like gravity before it.
+    func applyPictureGeometry(animated: Bool = false) {
+        #if os(iOS)
+        guard !pictureSizeTransitionActive else { return }
         #endif
+        // Only on a change: AVKit reposts videoRect for every gravity write, even an unchanged one, and the
+        // videoRect observer below lands back here. That loop held the main thread at 100% during native
+        // playback (measured on an A15 Apple TV, Release build).
+        if videoGravity != .resizeAspect { videoGravity = .resizeAspect }
+        if stillView.videoGravity != .resizeAspect { stillView.videoGravity = .resizeAspect }
+        #if os(tvOS)
+        pipController.setVideoGravity(.resizeAspect)
+        #endif
+        let layer = avkitPictureLayer()
+        let area = viewModel.effectivePictureArea
+        let scaling = viewModel.activePictureChoice.scaling
+        // A reused item reports an empty videoRect for a moment around a swap; keep the zoom instead of
+        // showing the bars until the next frame. The videoRect KVO re-applies once it is known.
+        if area != nil, let layer, layer.videoRect.isEmpty { return }
+        var transform = CGAffineTransform.identity
+        if let area, let layer, !layer.videoRect.isEmpty {
+            transform = PictureFillGeometry.transform(plane: layer.videoRect, area: area,
+                                                      bounds: layer.bounds.size, scaling: scaling)
+        } else if let area, layer == nil {
+            // No AVKit layer (the software path, or a native one AVKit has not built yet): the held still
+            // has to match the engine's zoomed surface under it.
+            transform = PictureFillGeometry.transform(presentationSize: viewModel.videoSize, area: area,
+                                                      bounds: stillView.bounds.size, scaling: scaling)
+        }
+        if let layer, applyPictureZoom(transform, to: layer, animated: animated) {
+            let areaText = area.map {
+                String(format: "(%.3f,%.3f,%.3f,%.3f)", $0.minX, $0.minY, $0.width, $0.height)
+            } ?? "none"
+            LogTap.shared.note("[Picture] choice=\(viewModel.activePictureChoice.logName) area=\(areaText) "
+                + "plane=\(Int(layer.videoRect.width))x\(Int(layer.videoRect.height)) "
+                + String(format: "scale=%.3f", transform.a) + (animated ? " animated" : "")
+                + pictureZoomTargetNote(for: layer))
+        }
+        #if os(tvOS)
+        pipController.setPictureTransform(transform, animated: animated)
+        #endif
+        stillView.layer.sublayerTransform = CATransform3DMakeAffineTransform(transform)
     }
+
+    /// Puts the zoom on AVKit's render layer, or on iOS on its parent. Returns whether anything changed.
+    ///
+    /// iOS: the render layer is the backing layer of a view (`__AVPlayerLayerView`), and UIKit keeps that
+    /// view's frame through a transform by shrinking its bounds. A 1.3 zoom shrank the bounds by 1.3 at
+    /// once, so the picture flashed bigger and came straight back (Sodalite#271, measured in an iOS 26
+    /// simulator 2026-12-18). A sublayerTransform on the parent stays put and leaves the layout alone.
+    /// tvOS keeps the layer's own transform, which holds there.
+    private func applyPictureZoom(_ transform: CGAffineTransform, to layer: AVPlayerLayer, animated: Bool) -> Bool {
+        #if os(iOS)
+        if let container = layer.superlayer, layer.delegate is UIView {
+            if let old = pictureZoomContainer, old !== container, !CATransform3DIsIdentity(old.sublayerTransform) {
+                Self.setTransform(.identity, on: old, keyPath: "sublayerTransform", animated: false)
+            }
+            pictureZoomContainer = container
+            if !CATransform3DIsIdentity(layer.transform) {
+                Self.setTransform(.identity, on: layer, animated: false)
+            }
+            let target = Self.containerTransform(transform, for: layer, in: container)
+            guard CATransform3DGetAffineTransform(container.sublayerTransform) != target else { return false }
+            Self.setTransform(target, on: container, keyPath: "sublayerTransform", animated: animated)
+            return true
+        }
+        // A layer that is not view-backed takes the zoom itself, so a container must not zoom it again.
+        if let old = pictureZoomContainer, !CATransform3DIsIdentity(old.sublayerTransform) {
+            Self.setTransform(.identity, on: old, keyPath: "sublayerTransform", animated: false)
+        }
+        pictureZoomContainer = nil
+        #endif
+        guard layer.affineTransform() != transform else { return false }
+        Self.setTransform(transform, on: layer, animated: animated)
+        return true
+    }
+
+    /// Where the zoom went, for the `[Picture]` line. On iOS the container zooms every sublayer, and the
+    /// simulator showed one empty UIView next to the render view; a device log tells if there is more.
+    private func pictureZoomTargetNote(for layer: AVPlayerLayer) -> String {
+        #if os(iOS)
+        if let container = pictureZoomContainer, layer.superlayer === container {
+            return " target=container siblings=\((container.sublayers?.count ?? 1) - 1)"
+        }
+        #endif
+        return " target=layer"
+    }
+
+    /// A sublayerTransform pivots on the parent's anchor point, the zoom on the layer's own position.
+    /// AVKit lays both out full screen, so this is the zoom itself, but it must not drift if that changes.
+    static func containerTransform(_ transform: CGAffineTransform, for layer: CALayer,
+                                   in container: CALayer) -> CGAffineTransform {
+        let pivot = CGPoint(x: container.bounds.minX + container.bounds.width * container.anchorPoint.x,
+                            y: container.bounds.minY + container.bounds.height * container.anchorPoint.y)
+        let dx = layer.position.x - pivot.x
+        let dy = layer.position.y - pivot.y
+        return CGAffineTransform(translationX: -dx, y: -dy)
+            .concatenating(transform)
+            .concatenating(CGAffineTransform(translationX: dx, y: dy))
+    }
+
+    /// An explicit animation, because AVKit's render layer and the tvOS PiP source layer can be a view's
+    /// backing layer, and a view answers no action for its layer outside a UIView animation block: a
+    /// transaction's duration did nothing there and the zoom jumped.
+    static func setTransform(_ transform: CGAffineTransform, on layer: CALayer,
+                             keyPath: String = "transform", animated: Bool) {
+        let target = CATransform3DMakeAffineTransform(transform)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if animated {
+            let current = (layer.presentation() ?? layer).value(forKeyPath: keyPath) as? NSValue
+            let animation = CABasicAnimation(keyPath: keyPath)
+            animation.fromValue = current ?? NSValue(caTransform3D: CATransform3DIdentity)
+            animation.toValue = NSValue(caTransform3D: target)
+            animation.duration = 0.35
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer.add(animation, forKey: "sodalite.fill")
+        } else {
+            layer.removeAnimation(forKey: "sodalite.fill")
+        }
+        layer.setValue(NSValue(caTransform3D: target), forKeyPath: keyPath)
+        CATransaction.commit()
+    }
+
+    /// AVKit's render layer for the current player, cached weakly and re-found when AVKit swaps it.
+    /// Its `videoRect` is observed so the zoom lands once the first frame gives the plane a size.
+    private func avkitPictureLayer() -> AVPlayerLayer? {
+        guard let avPlayer = player else { return nil }
+        if let cached = pictureLayer, cached.player === avPlayer, cached.superlayer != nil { return cached }
+        guard let found = findAVKitRenderLayer(for: avPlayer) else { return nil }
+        pictureLayer = found
+        pictureLayerObservation = found.observe(\.videoRect, options: [.old, .new]) { [weak self] _, change in
+            guard change.oldValue != change.newValue else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.applyPictureGeometry() } }
+        }
+        return found
+    }
+
+    /// The AVPlayerLayer AVKit renders `avPlayer` with. One search for the zoom and the diagnostics, so
+    /// both name the same layer.
+    private func findAVKitRenderLayer(for avPlayer: AVPlayer) -> AVPlayerLayer? {
+        #if os(tvOS)
+        // The PiP source layer sits in the same tree with the same player; it is zoomed separately.
+        let excluded: CALayer? = pipController.sourceView.layer
+        #else
+        let excluded: CALayer? = nil
+        #endif
+        func find(_ layer: CALayer) -> AVPlayerLayer? {
+            if layer === excluded { return nil }
+            if let pl = layer as? AVPlayerLayer, pl.player === avPlayer { return pl }
+            for sub in layer.sublayers ?? [] { if let hit = find(sub) { return hit } }
+            return nil
+        }
+        return viewIfLoaded.flatMap { find($0.layer) }
+    }
+
+    #if os(iOS)
+    /// The zoom comes off for a rotation or resize and goes back on once the new bounds are in place,
+    /// since the old one is computed for the old plane.
+    override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
+        if let container = pictureZoomContainer, !CATransform3DIsIdentity(container.sublayerTransform) {
+            Self.setTransform(.identity, on: container, keyPath: "sublayerTransform", animated: false)
+        }
+        // A layer that is not view-backed carries the zoom itself, and UIKit would lay it out through it.
+        if let layer = pictureLayer, !CATransform3DIsIdentity(layer.transform) {
+            Self.setTransform(.identity, on: layer, animated: false)
+        }
+        // The videoRect observation fires while the new size is laid out; it must not put the zoom
+        // back before the layout is done.
+        pictureSizeTransitionActive = true
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.pictureSizeTransitionActive = false
+            self?.applyPictureGeometry()
+        }
+    }
+    #endif
 
     /// Mount aetherView in AVKit's contentOverlayView for the SW (dav1d) path. Idempotent. contentOverlayView sits between AVKit's player layer and chrome, so engine frames render above the empty player surface and below our overlay.
     private func mountAetherViewIfNeeded() {
@@ -583,6 +792,8 @@ final class PlayerHostController: AVPlayerViewController {
     /// takes back over only once BOTH are inactive.
     func syncNativeSubtitleRendering() {
         let shouldRenderNatively = pipActive || externalPlaybackActive
+        // The zoom belongs to this screen; a PiP window or an external screen shows the plain picture.
+        viewModel.pictureZoomSuppressed = shouldRenderNatively
         guard shouldRenderNatively != nativeSubtitleRenderingApplied else { return }
         nativeSubtitleRenderingApplied = shouldRenderNatively
         if shouldRenderNatively {
@@ -611,7 +822,7 @@ final class PlayerHostController: AVPlayerViewController {
         if let avPlayer = viewModel.player.currentAVPlayer, player !== avPlayer {
             player = avPlayer
             // Each `self.player` assignment resets videoGravity to .resizeAspect.
-            applyVideoGravity(for: viewModel.pictureMode)
+            applyPictureGeometry()
         }
         syncNativeSubtitleRendering()
     }
@@ -746,15 +957,7 @@ final class PlayerHostController: AVPlayerViewController {
         avkitLayerObservation?.invalidate()
         avkitLayerObservation = nil
 
-        func findLayer(_ layer: CALayer) -> AVPlayerLayer? {
-            if let pl = layer as? AVPlayerLayer, pl.player === avPlayer { return pl }
-            for sub in layer.sublayers ?? [] {
-                if let hit = findLayer(sub) { return hit }
-            }
-            return nil
-        }
-
-        guard let root = viewIfLoaded?.layer, let layer = findLayer(root) else {
+        guard let layer = findAVKitRenderLayer(for: avPlayer) else {
             guard attempt < 20 else {
                 LogTap.shared.note("[AVKitLayer] render layer NOT found after \(attempt) attempts")
                 return
@@ -768,6 +971,9 @@ final class PlayerHostController: AVPlayerViewController {
 
         let attachedAt = Date()
         LogTap.shared.note("[AVKitLayer] observing render layer (found on attempt \(attempt), ready=\(layer.isReadyForDisplay))")
+        // AVKit often builds this layer after `self.player` is set, when the rebind's apply found none.
+        // Without this the zoom stayed off after a quality change until the next layout pass.
+        if attempt > 0 { applyPictureGeometry() }
         avkitLayerObservation = layer.observe(
             \.isReadyForDisplay, options: [.new, .initial]
         ) { layer, change in
@@ -786,14 +992,23 @@ final class PlayerHostController: AVPlayerViewController {
                 guard let self, !Task.isCancelled, self.player === avPlayer else { return }
                 let stamp = String(format: "%.0f", Date().timeIntervalSince(attachedAt))
                 // Re-find each tick: AVKit may have swapped its internal layer (identity in log exposes it).
-                guard let root = self.viewIfLoaded?.layer,
-                      let current = findLayer(root) else {
+                guard let current = self.findAVKitRenderLayer(for: avPlayer) else {
                     let sig = "GONE"
                     if sig != lastSignature {
                         lastSignature = sig
                         LogTap.shared.note("[AVKitLayer] sample t+\(stamp)s: layer GONE")
                     }
                     continue
+                }
+                // A swapped render layer starts without the Fill zoom, and since 7491668f no videoRect loop
+                // re-applies it by accident. Not seen on a device yet, but this pass finds it for free.
+                // Drop the cache first: an old layer AVKit detached with its parent still passes the cache's
+                // superlayer check, and the apply would keep zooming it.
+                if current !== self.pictureLayer {
+                    self.pictureLayerObservation?.invalidate()
+                    self.pictureLayerObservation = nil
+                    self.pictureLayer = nil
+                    self.applyPictureGeometry()
                 }
                 let r = current.videoRect
                 let t = avPlayer.currentTime().seconds
@@ -949,19 +1164,36 @@ final class PlayerHostController: AVPlayerViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // A PiP restore presents this controller again, and its next exit has to reach the launcher too.
+        dismissSent = false
         PlayerModalPresence.notifyDidChange()
         suppressAVKitGestures()
         suppressAVKitChrome()
         #if os(tvOS)
         remoteSurface.start()
+        remoteJog.allowed = { [weak self] in self?.jogSpan() }
+        remoteJog.onEvent = { [weak self] in self?.handleJog($0) }
+        remoteJog.onTouchBegan = { [weak self] in
+            guard let self else { return }
+            // Hidden controls come back on the progress bar.
+            jogTouchFocus = viewModel.showControls ? viewModel.controlsFocus : .progressBar
+        }
+        remoteJog.start()
         #endif
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        if owesTakenAway {
+            owesTakenAway = false
+            LogTap.shared.note("[NowPlaying] host \(diagnosticID) left with its presenter, releasing the launcher")
+            onTakenAway?()
+        }
         PlayerModalPresence.notifyDidChange()
         #if os(tvOS)
         remoteSurface.stop()
+        remoteJog.stop()
+        panConsumedByJog = false
         #endif
     }
 
@@ -975,6 +1207,10 @@ final class PlayerHostController: AVPlayerViewController {
         // the user holds), leaving the controls a few points wider than the screen in portrait.
         if let host = overlayHostingView, host.frame != view.bounds {
             host.frame = view.bounds
+        }
+        if viewModel.pictureSurfaceSize != view.bounds.size {
+            viewModel.pictureSurfaceSize = view.bounds.size
+            applyPictureGeometry()
         }
         #if os(iOS)
         updateFoldLayout()
@@ -993,6 +1229,7 @@ final class PlayerHostController: AVPlayerViewController {
         #endif
         let stops = mode.stopsOnDismiss && !handingOff
         unbindForDismissal(path: "viewWillDisappear", stops: stops)
+        if stops, !dismissSent { owesTakenAway = true }
         // A tile or a hand-off leaves the view model playing; dropping this surface lets the grid's take the layer back.
         guard stops else {
             detached = true
@@ -1173,7 +1410,7 @@ final class PlayerHostController: AVPlayerViewController {
     /// this moment, so this is the last point where anything can be said about it.
     private func armLiveSuspensionRelease() {
         viewModel.liveTunerReleasedWhileSuspended = false
-        guard viewModel.isLiveSession, viewModel.activeLiveStreamID != nil else { return }
+        guard viewModel.isLiveSession, viewModel.activeLiveTuner != nil else { return }
         liveSuspensionRelease?.cancel()
         // A second trip while the first release is still waiting: its assertion would be overwritten
         // below and never ended (audit PHOST-205).
@@ -1355,11 +1592,11 @@ final class PlayerHostController: AVPlayerViewController {
         // while the session slept. See `SuspendedSessionReturn`.
         let suspendedAt = backgroundedAt ?? Date()
         let awaySeconds = Date().timeIntervalSince(suspendedAt)
-        let positionTicks = viewModel.currentPositionTicks
+        let position = viewModel.currentPosition
         viewModel.beginBackgroundReload()
         Task { @MainActor in
             let movedOn = await viewModel.serverMovedOnWhileSuspended(since: suspendedAt,
-                                                                      positionTicks: positionTicks)
+                                                                      position: position)
             // Back pressed while the server was being asked: that dismissal already ran, held.
             guard !viewModel.didStopPlayback else { return }
             let decision = SuspendedSessionReturn.decide(awaySeconds: awaySeconds, serverMovedOn: movedOn)
@@ -1567,6 +1804,9 @@ final class PlayerHostController: AVPlayerViewController {
         if statsOverlayCapturesPresses { return }
         if viewModel.isDropdownOpen { stepHighlightedSubtitleOffset(by: -1); return }
         if viewModel.isScanLatched { viewModel.stepLatchedScan(direction: -1); return }
+        #if os(tvOS)
+        if ringClickConfirmsJog() { viewModel.commitScrub(); return }
+        #endif
         if viewModel.showControls && viewModel.controlsFocus != .progressBar {
             stepTransportFocus(direction: -1)
             viewModel.scheduleControlsHide()
@@ -1582,6 +1822,9 @@ final class PlayerHostController: AVPlayerViewController {
         if statsOverlayCapturesPresses { return }
         if viewModel.isDropdownOpen { stepHighlightedSubtitleOffset(by: 1); return }
         if viewModel.isScanLatched { viewModel.stepLatchedScan(direction: 1); return }
+        #if os(tvOS)
+        if ringClickConfirmsJog() { viewModel.commitScrub(); return }
+        #endif
         if viewModel.showControls && viewModel.controlsFocus != .progressBar {
             stepTransportFocus(direction: 1)
             viewModel.scheduleControlsHide()
@@ -1836,12 +2079,15 @@ final class PlayerHostController: AVPlayerViewController {
             let newIdx = max(0, min(count - 1, idx + offset))
             viewModel.trackDropdown = .quality(highlighted: newIdx)
         case .picture(let idx):
-            let count = PlaybackPreferences.PictureMode.allCases.count
-            let newIdx = max(0, min(count - 1, idx + offset))
-            viewModel.trackDropdown = .picture(highlighted: newIdx)
+            viewModel.trackDropdown = .picture(highlighted: viewModel.pictureHighlight(from: idx, moving: offset))
         case .none:
             break
         }
+    }
+
+    private func sendDismiss() {
+        dismissSent = true
+        onDismiss()
     }
 
     private func dismissPlayer() {
@@ -1858,7 +2104,7 @@ final class PlayerHostController: AVPlayerViewController {
         // controller was already given away, its dismiss belongs to the coordinator.
         guard stops else {
             detached = true
-            if !handingOff { onDismiss() }
+            if !handingOff { sendDismiss() }
             // The coordinator may be zooming back to the grid, or waiting for the zoom in to land first.
             if presentingViewController != nil, !isBeingDismissed, !isBeingPresented { dismiss(animated: false) }
             return
@@ -1866,7 +2112,7 @@ final class PlayerHostController: AVPlayerViewController {
         // stopPlayback fire-and-forgets the reportStop call (DrHurt #12); called inline so synchronous teardown finishes before onDismiss and the back press hits the dismiss animation immediately.
         viewModel.stopPlayback()
         PlayerHostDiagnostics.noteAftermath("stop")
-        onDismiss()
+        sendDismiss()
         #if os(tvOS)
         PiPSessionCoordinator.shared.playerDidDismiss(self)
         #endif
@@ -1894,7 +2140,79 @@ final class PlayerHostController: AVPlayerViewController {
     /// Touchpad travel (pt) per dropdown item (cumulative-translation nav). Kept well above verticalFireThreshold (150) because indirect touches over-report translation, so a flick at 120pt jumped 3-4 rows.
     private static let dropdownStepSize: CGFloat = 300
 
+    #if os(tvOS)
+    /// The span a ring jog maps across, or nil while it may not act. It scrubs where and when the
+    /// swipe would: playing or paused, transport hidden or the progress bar focused, nothing else
+    /// owning the remote. A thumb resting on the ring while watching cannot move the playhead, because
+    /// arming needs a rest or a sweep along the ring and nothing moves before a 10 degree turn.
+    private func jogSpan() -> Double? {
+        guard viewModel.preferences.touchpadScrubGesture == .ring,
+              // Focus as the thumb landed: circling also drives the focus pan, which stepped up to the
+              // button row before the jog engaged and refused every circle after it on the device.
+              !viewModel.showControls || (jogTouchFocus ?? viewModel.controlsFocus) == .progressBar,
+              !viewModel.isSubtitleDeletePromptVisible, !viewModel.subtitleSearchVisible,
+              viewModel.errorMessage == nil, !statsOverlayCapturesPresses, !viewModel.isDropdownOpen,
+              !viewModel.showNextEpisodeOverlay,
+              // Holding a ring direction to scan also rests the thumb on the ring.
+              viewModel.continuousSeekTask == nil, !viewModel.isScanLatched
+        else { return nil }
+        let span = viewModel.scrubReferenceDuration
+        return span > 0 ? span : nil
+    }
+
+    private func handleJog(_ event: SiriRemoteJog.Event) {
+        switch event {
+        case .began:
+            jogMoved = false
+        case .moved(let seconds):
+            if !jogMoved {
+                jogMoved = true
+                panConsumedByJog = true
+                // The circle drove the focus pan before the jog engaged.
+                if viewModel.showControls, viewModel.controlsFocus != .progressBar {
+                    viewModel.controlsFocus = .progressBar
+                }
+            }
+            viewModel.jogScrub(seconds: seconds)
+        case .ended:
+            // A jog that never moved leaves the open scrub alone: it may be a press-skip's or a scan's,
+            // and the lapse timer would throw it away (the swipe path guards the same).
+            guard jogMoved, viewModel.continuousSeekTask == nil else { return }
+            lastJogEnd = Date()
+            // Same as a swipe that lifted: the scrub waits for the confirming click, or lapses.
+            viewModel.scrubPanEnded()
+        }
+    }
+
+    /// With the ring chosen, a left or right click while a jog scrub is open, or just after one, is
+    /// the thumb pressing where it stopped circling. As a skip it moved the target by the interval and
+    /// the viewer landed ten seconds off.
+    private func ringClickConfirmsJog() -> Bool {
+        guard viewModel.preferences.touchpadScrubGesture == .ring, viewModel.isScrubbing, jogMoved else { return false }
+        if remoteJog.isEngaged { return true }
+        guard let lastJogEnd else { return false }
+        return Date().timeIntervalSince(lastJogEnd) < 0.5
+    }
+    #endif
+
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        #if os(tvOS)
+        // Decided afresh for every touch, so a jog that ended without a pan (rest, then lift) or a
+        // pan that ended before the jog cannot leave the flag on for the next swipe.
+        if gesture.state == .began { panConsumedByJog = false }
+        if remoteJog.isEngaged, jogMoved { panConsumedByJog = true }
+        if panConsumedByJog {
+            if gesture.state == .ended || gesture.state == .cancelled {
+                panConsumedByJog = false
+                panAxis = .undetermined
+                verticalStepFired = false
+                horizontalStepFired = false
+                scrubCommitted = false
+                lastDropdownStep = 0
+            }
+            return
+        }
+        #endif
         // Error screen and subtitle delete prompt: one horizontal swipe = one step between their buttons, like
         // a click. Without this the error screen's swipe fell through to the scrub branch below and the
         // prompt swallowed it, so only clicks moved the highlight.
@@ -2017,7 +2335,9 @@ final class PlayerHostController: AVPlayerViewController {
         // Sodalite#114: with touchpad scrubbing off the horizontal swipe is inert. Deliberately a
         // second gate rather than folding it into horizontalScrubs, which would drop the swipe into
         // the button-nav branch below and turn the gesture the user switched off into a skip.
-        let panScrubs = horizontalScrubs && viewModel.preferences.touchpadScrubbing
+        // Sodalite#281: with the ring chosen the swipe is inert in the same way, the two never share
+        // one thumb.
+        let panScrubs = horizontalScrubs && viewModel.preferences.touchpadScrubGesture == .swipe
 
         switch gesture.state {
         case .began:

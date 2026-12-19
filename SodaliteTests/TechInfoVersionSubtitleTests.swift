@@ -7,8 +7,8 @@ import Foundation
 /// version the cards describe. These pin when it appears and what it says.
 struct TechInfoVersionSubtitleTests {
 
-    private func decode(_ json: String) throws -> JellyfinItem {
-        try JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
+    private func decode(_ json: String) throws -> MediaItem {
+        try JSONDecoder().decodeJellyfinItem(from: Data(json.utf8))
     }
 
     /// The reporter's own library: a merged movie whose versions carry the server's names.
@@ -49,7 +49,7 @@ struct TechInfoVersionSubtitleTests {
     }
 
     /// Untouched, the page stands on the best version, and the line has to agree with the cards,
-    /// which read the same default through `effectiveMediaSource(id:)`.
+    /// which read the same default through `version(id:)`.
     @Test func theSubtitleFollowsTheDefaultWhenNothingIsChosen() throws {
         let item = try decode(#"""
         {"Id":"m","Name":"M","Type":"Movie",
@@ -92,7 +92,7 @@ struct TechInfoVersionSubtitleTests {
     @Test func aStaleSourceIDStillNamesWhatTheCardsShow() throws {
         let item = try decode(Self.twoVersionJSON)
         let subtitle = TechFacts.versionSubtitle(for: item, sourceID: "from-another-item")
-        #expect(subtitle == item.effectiveMediaSource(id: "from-another-item")?.name)
+        #expect(subtitle == item.version(id: "from-another-item")?.name)
         #expect(subtitle != nil)
     }
 }

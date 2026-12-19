@@ -9,15 +9,15 @@ import Foundation
 @MainActor
 struct ServerShapedCollectionsTests {
 
-    private func item(_ id: String, type: String = "BoxSet", ratio: Double? = nil, primary: Bool = true) -> JellyfinItem {
+    private func item(_ id: String, type: String = "BoxSet", ratio: Double? = nil, primary: Bool = true) -> MediaItem {
         var fields = ["\"Id\":\"\(id)\"", "\"Name\":\"\(id)\"", "\"Type\":\"\(type)\""]
         if let ratio { fields.append("\"PrimaryImageAspectRatio\":\(ratio)") }
         if primary { fields.append("\"ImageTags\":{\"Primary\":\"t\"}") }
-        return try! JSONDecoder().decode(JellyfinItem.self, from: Data("{\(fields.joined(separator: ","))}".utf8))
+        return try! JSONDecoder().decodeJellyfinItem(from: Data("{\(fields.joined(separator: ","))}".utf8))
     }
 
-    private func library(_ id: String, _ type: String) -> JellyfinLibrary {
-        JellyfinLibrary(id: id, name: id, collectionType: type, imageTags: nil)
+    private func library(_ id: String, _ type: String) -> MediaLibrary {
+        MediaLibrary(id: id, name: id, collectionType: type)
     }
 
     // MARK: Card shape
@@ -94,9 +94,9 @@ struct ServerShapedCollectionsTests {
 
     @Test func shelfQueryKeepsServerOrderAndScope() {
         let query = HomeViewModel.collectionShelfQuery(libraryID: "c1")
-        #expect(query.parentID == "c1")
-        #expect(query.sortBy == nil)
-        #expect(query.includeItemTypes == nil)
+        #expect(query.parent == "c1")
+        #expect(query.sort.isEmpty)
+        #expect(query.kinds == nil)
         #expect(query.recursive)
     }
 
@@ -105,8 +105,8 @@ struct ServerShapedCollectionsTests {
         #expect(MyMediaLibraries.scopesCollections(a, among: [a, b]))
         #expect(!MyMediaLibraries.scopesCollections(a, among: [a]))
         let scoped = MyMediaLibraries.gridQuery(for: a, grouping: .system, scopesCollections: true)
-        #expect(scoped.parentID == "c1")
-        #expect(MyMediaLibraries.gridQuery(for: a, grouping: .system).parentID == nil)
+        #expect(scoped.parent == "c1")
+        #expect(MyMediaLibraries.gridQuery(for: a, grouping: .system).parent == nil)
     }
 
     // MARK: Collection page
@@ -151,5 +151,22 @@ struct ServerShapedCollectionsTests {
         let sections = CollectionMembers.gridSections(mixed, filter: .all)
         #expect(sections.count == 1)
         #expect(sections[0].items.map(\.id) == ["s", "m"])
+    }
+
+    /// Sodalite#269: the grid's first row is built eagerly so focus can reach it below the fold.
+    @Test func firstRowTakesOneRowOfColumns() {
+        #expect(CollectionMembers.columnCount(width: 1660, minimum: 220, spacing: 40) == 6)
+        #expect(CollectionMembers.columnCount(width: 0, minimum: 220, spacing: 40) == 1)
+        #expect(CollectionMembers.columnCount(width: 100, minimum: 220, spacing: 40) == 1)
+
+        let members = (0..<30).map { item("m\($0)", type: "Movie", ratio: 0.67) }
+        let split = CollectionMembers.firstRowSplit(members, columns: 6)
+        #expect(split.head.map(\.id) == ["m0", "m1", "m2", "m3", "m4", "m5"])
+        #expect(split.tail.count == 24)
+        #expect(split.tail.first?.id == "m6")
+
+        let short = CollectionMembers.firstRowSplit(Array(members.prefix(3)), columns: 6)
+        #expect(short.head.count == 3)
+        #expect(short.tail.isEmpty)
     }
 }

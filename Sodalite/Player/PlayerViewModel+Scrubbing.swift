@@ -129,9 +129,13 @@ struct SeekScan: Equatable {
 extension PlayerViewModel {
 
     var effectiveDuration: Double {
+        // A stream that starts mid-file or is still being produced is not the item's length.
+        if let timeline = streamTimeline {
+            if let whole = timeline.itemDuration ?? item.runtime, whole > .zero { return whole.inSeconds }
+        }
         if player.duration > 0 { return player.duration }
-        if let ticks = item.runTimeTicks, ticks > 0 {
-            return Double(ticks) / 10_000_000
+        if let runtime = item.runtime, runtime > .zero {
+            return runtime.inSeconds
         }
         return 0
     }
@@ -176,18 +180,7 @@ extension PlayerViewModel {
             seekReadout = nil
             scrubStartProgress = scrubProgress
         }
-        if !isScrubbing {
-            isScrubbing = true
-            scrubStartProgress = progress
-            showControls = true
-            // Seed the preview so the card has a frame before first movement:
-            // VOD prewarms FrameExtractor, live fetches via updateLiveScrubPreview.
-            if !isLiveSession {
-                scrubPreview.prewarm()
-            } else {
-                updateLiveScrubPreview()
-            }
-        }
+        beginScrubIfNeeded()
         // Cancel the timer on EVERY call, not just the first: slow swipes can
         // momentarily flip UIPanGestureRecognizer to .ended (firing
         // scrubPanEnded's 5s auto-hide) while still touching; the old
@@ -195,8 +188,50 @@ extension PlayerViewModel {
         controlsTimer?.cancel()
 
         scrubProgress = clampedScrubProgress(scrubStartProgress + Float(delta) * 0.3)
-        // scrubTime VOD-only (live bar draws from behindLiveSeconds); preview
-        // is still fed for live via updateLiveScrubPreview.
+        publishScrubPosition(durationSeconds: dur)
+    }
+
+    /// Sodalite#281: the ring jog moves the pending scrub by a span of time rather than by a share
+    /// of the swipe's travel, so it adds to where the scrub stands instead of to where it began.
+    func jogScrub(seconds: Double) {
+        let dur = scrubReferenceDuration
+        guard dur > 0 else { return }
+        if continuousSeekTask != nil {
+            stopContinuousSeek()
+            seekReadout = nil
+        }
+        // A ring tap just before the jog leaves a skip waiting to commit; the jog takes it over from
+        // where it landed, the way a swipe takes over a scan.
+        if skipCommitTask != nil {
+            skipCommitTask?.cancel()
+            skipCommitTask = nil
+            seekReadout = nil
+        }
+        beginScrubIfNeeded()
+        controlsTimer?.cancel()
+        scrubProgress = clampedScrubProgress(scrubProgress + Float(seconds / dur))
+        scrubStartProgress = scrubProgress
+        publishScrubPosition(durationSeconds: dur)
+    }
+
+    private func beginScrubIfNeeded() {
+        guard !isScrubbing else { return }
+        isScrubbing = true
+        scrubStartProgress = progress
+        scrubProgress = progress
+        showControls = true
+        // Seed the preview so the card has a frame before first movement:
+        // VOD prewarms FrameExtractor, live fetches via updateLiveScrubPreview.
+        if !isLiveSession {
+            scrubPreview.prewarm()
+        } else {
+            updateLiveScrubPreview()
+        }
+    }
+
+    /// scrubTime is VOD-only (the live bar draws from behindLiveSeconds); the preview is still fed for
+    /// live via updateLiveScrubPreview.
+    private func publishScrubPosition(durationSeconds dur: Double) {
         if !isLiveSession {
             scrubTime = formatSeconds(Double(scrubProgress) * dur)
             scrubPreview.update(fraction: scrubProgress, durationSeconds: dur)
@@ -281,7 +316,7 @@ extension PlayerViewModel {
         scrubPreview.clear()
         openSkipBackSubtitlesIfNeeded(targetTime: targetTime)
         Task {
-            await player.seek(to: targetTime)
+            await seekItem(to: targetTime)
             if thenPlay { player.play() }
             reportProgressIfNeeded()
             scheduleControlsHide()

@@ -5,19 +5,21 @@ import Testing
 @Suite("GenreTilePick")
 struct GenreTilePickTests {
     private func tag(_ id: String, _ name: String) throws -> NamedItem {
-        try JSONDecoder().decode(NamedItem.self, from: Data(#"{"Id":"\#(id)","Name":"\#(name)"}"#.utf8))
+        try JSONDecoder().decode(JellyfinNamedItemDTO.self, from: Data(#"{"Id":"\#(id)","Name":"\#(name)"}"#.utf8)).neutral
     }
 
-    private func item(_ id: String, genres: [String]?) throws -> JellyfinItem {
+    private func item(_ id: String, genres: [String]?) throws -> MediaItem {
         var json: [String: Any] = ["Id": id, "Name": id, "Type": "Movie"]
         if let genres { json["Genres"] = genres }
-        return try JSONDecoder().decode(JellyfinItem.self, from: JSONSerialization.data(withJSONObject: json))
+        return try JSONDecoder().decodeJellyfinItem(from: JSONSerialization.data(withJSONObject: json))
     }
 
     @Test func fieldsAddGenresOnce() {
-        #expect(GenreTilePick.fields("") == "Genres")
-        #expect(GenreTilePick.fields("ImageTags") == "ImageTags,Genres")
-        #expect(GenreTilePick.fields("ImageTags,genres") == "ImageTags,genres")
+        func wire(_ fields: ItemFields) -> String { JellyfinFieldEncoding.fieldsParameter(GenreTilePick.fields(fields)) }
+        #expect(wire(.minimal) == "Genres")
+        #expect(wire(.row) == "ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,Width,Height,DateCreated,SortName,ProviderIds,PrimaryImageAspectRatio,Genres")
+        #expect(wire(.row.adding(.genres)) == "ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,Width,Height,DateCreated,SortName,ProviderIds,PrimaryImageAspectRatio,Genres")
+        #expect(wire(.detail) == "Overview,Genres,People,Studios,MediaStreams,MediaSources,CommunityRating,CriticRating,OfficialRating,ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,ProviderIds,Chapters,LocalTrailerCount,SpecialFeatureCount,RemoteTrailers,Trickplay,PrimaryImageAspectRatio")
     }
 
     /// The reported server: every probe answers with the same unfiltered item.

@@ -11,7 +11,7 @@ import SwiftUI
 /// (Sodalite#146 round 3 for the format pills, round 4 for the age rating, which is the same kind of
 /// box and kept its dots because the row could not tell the two sorts of segment apart).
 struct ItemMetadataRow: View {
-    let item: JellyfinItem
+    let item: MediaItem
     var showRuntime: Bool = true
     /// Segments appended after the built-in ones. A list rather than a closure so a caller with
     /// nothing to add adds nothing: a closure handing back an EmptyView is still a segment, and the
@@ -24,6 +24,9 @@ struct ItemMetadataRow: View {
     var externalRatings: ExternalRatings? = nil
     /// A Jellyseerr ratings fetch is still out, so the star waits for it.
     var awaitingExternalRatings: Bool = false
+    /// The viewer's own score, after the public ones, the way Infuse lines them up: an episode's or a
+    /// film's as rated, a show's derived from its seasons (`RatingAggregate`).
+    var userRating: Double? = nil
 
     @Environment(\.dependencies) private var dependencies
 
@@ -62,10 +65,10 @@ struct ItemMetadataRow: View {
             out.append(Segment(view: AnyView(Text(String(year)))))
         }
 
-        // `> 0` and not just non-nil: a file the server could not probe reports RunTimeTicks 0, and
+        // `> 0` and not just non-nil. A file the server could not probe reports a runtime of 0, and
         // "0 Min." is a measurement nobody made (Sodalite#146 round 2, seen on a test file).
-        if showRuntime, let runtime = item.runTimeTicks, runtime > 0 {
-            out.append(Segment(view: AnyView(Text(runtime.ticksToDurationDisplay))))
+        if showRuntime, let runtime = item.runtime, runtime > .zero {
+            out.append(Segment(view: AnyView(Text(runtime.durationDisplay))))
         }
 
         if let rating = item.officialRating {
@@ -100,6 +103,10 @@ struct ItemMetadataRow: View {
             out.append(Segment(view: AnyView(RottenTomatoesLabel(score: critic))))
         }
 
+        if let userRating {
+            out.append(Segment(view: AnyView(UserRatingLabel(rating: userRating))))
+        }
+
         out.append(contentsOf: extras.map { Segment(view: $0) })
         out.append(contentsOf: badges.map { Segment(view: $0, isBordered: true) })
 
@@ -122,5 +129,22 @@ extension View {
                 RoundedRectangle(cornerRadius: 4)
                     .stroke(.foreground, lineWidth: 1)
             )
+    }
+}
+
+/// The viewer's own score on a detail page: a filled star in the accent and the number, so it
+/// cannot be mistaken for the community's outlined star beside it.
+struct UserRatingLabel: View {
+    let rating: Double
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "star.fill")
+                .foregroundStyle(.tint)
+            Text(verbatim: PosterBadgePills.ratingText(rating))
+                .monospacedDigit()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(RatingPickerSheet.label(rating)))
     }
 }

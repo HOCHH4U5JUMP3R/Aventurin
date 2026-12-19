@@ -40,6 +40,10 @@ struct PINEntryView: View {
     let onComplete: (Bool) -> Void
 
     private static let pinLength = 4
+    /// Silo takes a PIN of 1 to 72 bytes; its own apps set four digits, but a longer one set through
+    /// its API must be typeable here too. Such a PIN is sent with an explicit OK.
+    private static let serverPINMaxLength = 72
+    static let serverPINDotCap = 12
 
     /// True = collecting a new PIN (setup, or post-recovery); false = verifying existing (unlock).
     @State private var collectingNewPIN: Bool
@@ -49,6 +53,8 @@ struct PINEntryView: View {
     @State private var isError = false
     @State private var lockoutUntil: Date?
     @State private var showRecovery = false
+    /// A server-side PIN is on its way to the server; the pad takes nothing meanwhile.
+    @State private var isCheckingWithServer = false
 
     // Re-evaluated every second so the lockout countdown ticks.
     @State private var now = Date()
@@ -134,6 +140,7 @@ struct PINEntryView: View {
             case .logout: return "parental.pin.unlock.logout"
             case .serverManagement: return "parental.pin.unlock.serverManagement"
             case .openParentalSettings: return "parental.pin.unlock.settings"
+            case .serverProfile: return "parental.pin.unlock.enterProfile"
             }
         }
     }
@@ -142,13 +149,26 @@ struct PINEntryView: View {
 
     private var dots: some View {
         HStack(spacing: 28) {
-            ForEach(0..<Self.pinLength, id: \.self) { i in
+            ForEach(0..<dotCount, id: \.self) { i in
                 Circle()
                     .strokeBorder(.white.opacity(0.6), lineWidth: 2)
                     .background(Circle().fill(i < entered.count ? Color.white : .clear))
                     .frame(width: 24, height: 24)
             }
+            // Past the last dot a key press would change nothing on screen, so the digits beyond
+            // it are counted instead.
+            if let extra = Self.digitsBeyondDots(typed: entered.count, isServerPIN: isServerPIN) {
+                Text(verbatim: "+\(extra)")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
         }
+    }
+
+    /// How many typed digits the dots cannot show; nil while every digit has its dot.
+    static func digitsBeyondDots(typed: Int, isServerPIN: Bool) -> Int? {
+        guard isServerPIN, typed > serverPINDotCap else { return nil }
+        return typed - serverPINDotCap
     }
 
     // MARK: Digit pad
@@ -184,7 +204,7 @@ struct PINEntryView: View {
             actionButton("common.cancel", systemImage: "xmark") {
                 onComplete(false)
             }
-            if case .unlock = mode, !collectingNewPIN {
+            if case .unlock = mode, !collectingNewPIN, !isServerPIN {
                 actionButton("parental.pin.forgot", systemImage: "questionmark.circle") {
                     showRecovery = true
                 }
@@ -206,6 +226,10 @@ struct PINEntryView: View {
             HStack(spacing: 20) {
                 DigitKey(label: "0") { append("0") }
                 DigitKey(systemImage: "delete.left") { deleteLast() }
+                if isServerPIN, fixedServerPINLength == nil {
+                    DigitKey(systemImage: "checkmark") { submitServerPIN() }
+                        .accessibilityLabel(Text("common.ok"))
+                }
             }
         }
         .focusSectionCompat()
@@ -241,7 +265,15 @@ struct PINEntryView: View {
     /// so a setup pad reads the Guardian door and simply has nothing to report.
     private var currentDoorLockout: Date? {
         guard case .unlock(let reason) = mode else { return dependencies.guardianPINLockout() }
+        // The server keeps that lock's count and says so when it answers.
+        if case .serverProfile = reason { return nil }
         return dependencies.pinLockout(for: reason)
+    }
+
+    /// The lock is the server's own PIN: the server checks it and nothing here can recover it.
+    private var isServerPIN: Bool {
+        if case .unlock(.serverProfile) = mode { return true }
+        return false
     }
 
     private var lockoutRemaining: Int? {
@@ -250,11 +282,40 @@ struct PINEntryView: View {
     }
 
     private func append(_ d: String) {
-        guard entered.count < Self.pinLength, lockoutRemaining == nil else { return }
+        guard lockoutRemaining == nil, !isCheckingWithServer else { return }
+        if isServerPIN, let fixed = fixedServerPINLength {
+            guard entered.count < fixed else { return }
+            entered += d
+            if entered.count == fixed { submit() }
+            return
+        }
+        if isServerPIN {
+            guard entered.utf8.count < Self.serverPINMaxLength else { return }
+            entered += d
+            return
+        }
+        guard entered.count < Self.pinLength else { return }
         entered += d
         if entered.count == Self.pinLength {
             submit()
         }
+    }
+
+    private func submitServerPIN() {
+        guard !entered.isEmpty, lockoutRemaining == nil, !isCheckingWithServer else { return }
+        submit()
+    }
+
+    /// The server's PIN has a fixed length (Plex Home), so the pad works like Sodalite's own.
+    private var fixedServerPINLength: Int? {
+        isServerPIN ? dependencies.parentalGate.serverPINLength : nil
+    }
+
+    /// Four dots for Sodalite's own PIN; a server PIN shows one per digit typed, at least four.
+    private var dotCount: Int {
+        if let fixedServerPINLength { return fixedServerPINLength }
+        guard isServerPIN else { return Self.pinLength }
+        return min(max(Self.pinLength, entered.count), Self.serverPINDotCap)
     }
 
     private func deleteLast() {
@@ -305,6 +366,7 @@ struct PINEntryView: View {
 
     private func handleUnlock(_ pin: String) {
         guard case .unlock(let reason) = mode else { return }
+        if case .serverProfile = reason { return checkWithServer(pin) }
         switch dependencies.verifyPIN(pin, for: reason) {
         case .success:
             onComplete(true)
@@ -315,6 +377,35 @@ struct PINEntryView: View {
             lockoutUntil = until
             message = nil
             isError = true
+        }
+    }
+}
+
+extension PINEntryView {
+    /// A server-side PIN goes to the server; a wrong one costs nothing locally, the server counts.
+    fileprivate func checkWithServer(_ pin: String) {
+        guard let check = dependencies.parentalGate.serverPINCheck else { return onComplete(false) }
+        isCheckingWithServer = true
+        message = nil
+        Task {
+            let answer = await check(pin)
+            isCheckingWithServer = false
+            switch answer {
+            case .unlocked:
+                onComplete(true)
+            case .wrong:
+                message = "parental.pin.wrong.server"
+                isError = true
+            case .lockedOut(let until):
+                lockoutUntil = until
+                message = nil
+                isError = true
+            case .failed:
+                message = "parental.pin.serverCheckFailed"
+                isError = true
+            case .noAccess:
+                onComplete(false)
+            }
         }
     }
 }

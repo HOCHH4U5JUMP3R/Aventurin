@@ -2,7 +2,7 @@ import AetherEngine
 import Foundation
 
 struct LiveZapBanner: Equatable {
-    let channel: JellyfinChannel?
+    let channel: Channel?
     let direction: Int
 }
 
@@ -11,11 +11,11 @@ extension PlayerViewModel {
     /// a commit lands on, and a started tune cannot be called back (Sodalite#173).
     static let zapSettle: Duration = .milliseconds(1200)
 
-    var zapTarget: JellyfinChannel? {
+    var zapTarget: Channel? {
         neighbourChannel(offset: zapPendingOffset)
     }
 
-    private func neighbourChannel(offset: Int) -> JellyfinChannel? {
+    private func neighbourChannel(offset: Int) -> Channel? {
         guard let current = liveChannel?.id else { return nil }
         return zapLineup?.neighbour(of: current, offset: offset, skipping: zapSkipsChannelIDs?() ?? [])
     }
@@ -49,20 +49,20 @@ extension PlayerViewModel {
         }
     }
 
-    static func fetchLineup(service: JellyfinLiveTvServiceProtocol, userID: String,
+    static func fetchLineup(service: LiveTVBackend, userID: String,
                                     filter: GuideFilter) async -> Result<LiveChannelLineup, Error> {
-        var channels: [JellyfinChannel] = []
-        var fetched = 0
-        while fetched < GuideViewModel.channelHardCap {
+        var channels: [Channel] = []
+        var paging = LiveChannelPaging()
+        while !paging.isComplete {
             do {
+                let limit = paging.limit
                 let page = try await service.getChannels(
-                    userID: userID, startIndex: fetched,
-                    limit: GuideViewModel.pageSize, filter: filter)
-                fetched += page.pageCount
+                    userID: userID, startIndex: paging.startIndex, limit: limit, filter: filter)
+                let fresh = paging.record(page, requestedLimit: limit)
                 // The kind is narrowed here, not by the server, which ignores Type (#201).
-                channels += page.items.filter(filter.admits(kindOf:))
-                if page.pageCount < GuideViewModel.pageSize { break }
+                channels += fresh.filter(filter.admits(kindOf:))
             } catch {
+                if paging.recordFailure(error) { continue }
                 return .failure(error)
             }
         }
@@ -200,10 +200,10 @@ extension PlayerViewModel {
     /// Single owner of channel-bound state for a zap (Sodalite#173), the live counterpart of
     /// `resetSessionState`. The audio pick goes too: a recovery retune keeps it on purpose, but stream
     /// indices only mean something on the channel they were picked on.
-    func resetLiveSessionState(switchingTo channel: JellyfinChannel) {
+    func resetLiveSessionState(switchingTo channel: Channel) {
         liveChannel = channel
         liveProgram = channel.currentProgram
-        item = JellyfinItem(liveChannel: channel, program: channel.currentProgram)
+        item = MediaItem(liveChannel: channel, program: channel.currentProgram)
         liveProgramFollow?.cancel()
         liveProgramFollow = nil
         liveProgramWindow = []

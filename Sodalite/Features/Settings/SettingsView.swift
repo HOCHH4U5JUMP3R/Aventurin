@@ -138,12 +138,12 @@ struct SettingsView: View {
             )))
     }
 
-    /// Loads from the server when `primaryImageTag` is set, else initials.
+    /// Loads from the server when the profile has an `avatar`, else initials.
     private var avatar: some View {
         ProfileAvatar(
             name: appState.activeUser?.name ?? "",
             url: appState.activeUser.flatMap {
-                dependencies.activeProfileAvatarURL(userID: $0.id, tag: $0.primaryImageTag)
+                dependencies.activeProfileAvatarURL($0.avatar)
             }
         )
     }
@@ -284,7 +284,7 @@ struct SettingsView: View {
                 TabVisibilitySettingsView()
             }
 
-            SettingsSectionHeader(verbatim: "Sodalite")
+            SettingsSectionHeader(verbatim: "Hackmanit")
 
             SettingsTile(
                 icon: "chart.bar.xaxis",
@@ -393,7 +393,7 @@ struct SettingsView: View {
             footerLogo
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 96, height: 96)
-            Text("Sodalite \(version) (\(build))")
+            Text("Hackmanit \(version) (\(build))")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()

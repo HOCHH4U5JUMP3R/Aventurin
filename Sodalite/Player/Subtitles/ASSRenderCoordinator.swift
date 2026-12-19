@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import AetherEngine
 import SwiftAssRenderer
+import Synchronization
 
 /// Drives swift-ass-renderer from AetherEngine's data surface for
 /// styled ASS/SSA subtitle tracks (AetherEngine#30 host contract):
@@ -42,7 +43,7 @@ final class ASSRenderCoordinator {
     /// in steady-state streaming the side demuxer runs ~90 s ahead so new events are far off.
     private let reloadInterval: TimeInterval = 5
     /// Events starting further out than this wait in the builder. Every reload reparses the whole
-    /// growing script (and swift-ass-renderer 1.3.1 never frees the track it replaces), so a 5 s
+    /// growing script (and swift-ass-renderer 1.3.2 never frees the track it replaces), so a 5 s
     /// cadence on a heavily typeset track meant a full parse every 5 s for lines a minute away.
     /// The clock sink re-checks on every tick, so a waiting event still loads well before it shows.
     private let reloadLeadSeconds: Double = 30
@@ -76,6 +77,11 @@ final class ASSRenderCoordinator {
     var onRendererChanged: ((AssSubtitlesRenderer?) -> Void)?
     /// Guards async font-write completion against a deactivate/re-activate during the writes.
     private var activationGeneration = 0
+    /// Moves with every renderer built, so a glyph failure only drops the renderer that raised it.
+    /// Since swift-ass-renderer 1.3.2 each library logs to its own renderer's output, so a last
+    /// render still running on a replaced renderer's queue counts against that one and lands here
+    /// with a stale generation.
+    private var rendererGeneration = 0
 
     /// Activate for the selected embedded track (`header` = track's `assHeader`). Bails (renderer
     /// stays nil, caller keeps the text path) when the header is missing or setup fails.
@@ -93,13 +99,13 @@ final class ASSRenderCoordinator {
         ASSFontCache.prune(keeping: fontsDir)
         let fonts = player.fontAttachments
         if Self.allFontsPresent(fonts, in: fontsDir) {
-            installRenderer(fontsDir: fontsDir)
+            installRenderer(fontsDir: fontsDir, fullScript: false)
         } else {
             Task.detached(priority: .userInitiated) { [weak self] in
                 Self.writeFontAttachments(fonts, to: fontsDir)
                 await MainActor.run {
                     guard let self, self.activationGeneration == generation else { return }
-                    self.installRenderer(fontsDir: fontsDir)
+                    self.installRenderer(fontsDir: fontsDir, fullScript: false)
                 }
             }
         }
@@ -164,24 +170,58 @@ final class ASSRenderCoordinator {
     /// libass reads its font directory when the renderer is built, so new fonts need a new one. It
     /// starts without a track, so the whole script goes in at once instead of waiting for a batch.
     private func reinstallRenderer(fontsDir: URL) {
-        renderer?.freeTrack()
-        installRenderer(fontsDir: fontsDir)
-        guard builder != nil else { return }
-        pendingEvents = true
-        earliestPendingStart = lastOffset
-        lastReloadAt = .distantPast
-        flushPendingEventsIfDue()
+        installRenderer(fontsDir: fontsDir, fullScript: true)
     }
 
-    private func installRenderer(fontsDir: URL) {
+    private func installRenderer(fontsDir: URL, fullScript: Bool) {
+        // Two font writes can finish in either order, so a renderer may already be up. It is
+        // replaced like a reinstall, or it would keep its track and keep rendering.
+        var fullScript = fullScript
+        if let previous = renderer {
+            previous.freeTrack()
+            fullScript = true
+        }
         let config = FontConfig(fontsPath: fontsDir, fontProvider: .coreText)
-        let renderer = AssSubtitlesRenderer(fontConfig: config)
+        rendererGeneration += 1
+        let generation = rendererGeneration
+        // A custom output hears warnings in Release too. libass substituting a requested family
+        // is normal, so only characters it could not draw at all count (`ASSFontFallback`).
+        let glyphFailures = ASSGlyphFailures()
+        let renderer = AssSubtitlesRenderer(fontConfig: config, logOutput: .custom { [weak self] message in
+            #if DEBUG
+            if message.level != .verbose { print(message.message) }
+            #else
+            if message.level == .fatal { print(message.message) }
+            #endif
+            guard glyphFailures.take(message: message.message) else { return }
+            Task { @MainActor [weak self] in
+                self?.handleFontFailure(message.message, generation: generation)
+            }
+        })
         self.renderer = renderer
         // Paused, the clock does not tick, so without this the new renderer would sit at 0.
         renderer.setTimeOffset(scriptTime)
         onRendererChanged?(renderer)
+        if fullScript, builder != nil {
+            pendingEvents = true
+            earliestPendingStart = lastOffset
+            lastReloadAt = .distantPast
+        }
         // Surface events that arrived in the builder while fonts were being written.
         flushPendingEventsIfDue()
+    }
+
+    private func handleFontFailure(_ message: String, generation: Int) {
+        guard generation == rendererGeneration, renderer != nil else { return }
+        // Publishing nil switches the overlay to its ASS-to-plain-text path. The raw cues and the
+        // saved preference stay, and so does the activation. The builder keeps collecting events
+        // and the font sink stays up, because the engine reads a Matroska file's fonts after the
+        // first frame (AE#1129) and the face that has these characters may be one of them. When
+        // it lands, `reinstallRenderer` brings styling back with the whole script.
+        LogTap.shared.note("[Subtitles] styled ASS shows plain text, libass could not draw \(ASSFontFallback.threshold) characters, last: \(message)")
+        renderer?.freeTrack()
+        renderer = nil
+        onRendererChanged?(nil)
     }
 
     /// Which cues have already been handed to the builder, so a publication carrying the whole
@@ -289,5 +329,52 @@ final class ASSRenderCoordinator {
                 try? font.data.write(to: url, options: .atomic)
             }
         }
+    }
+}
+
+/// When styled ASS gives up. libass substituting a missing family is fine, and so is the first
+/// "Glyph ... not found, selecting one more font" line, which a fallback face usually resolves.
+/// What counts is a character it could not draw with any face. A few such characters (a PUA sign
+/// glyph, a symbol no font has) are not worth the typesetting of the whole track, so the switch
+/// waits for `threshold` distinct ones over the renderer's life. One or two Chinese lines next to
+/// English reach that at once.
+nonisolated struct ASSFontFallback {
+    static let threshold = 5
+    private var missing: Set<UInt32> = []
+    private var fired = false
+
+    /// True exactly once, for the message that brings the count of distinct characters libass
+    /// could not draw to `threshold`.
+    mutating func take(message: String) -> Bool {
+        guard !fired, let codepoint = Self.unrenderableCodepoint(message) else { return false }
+        missing.insert(codepoint)
+        guard missing.count >= Self.threshold else { return false }
+        fired = true
+        return true
+    }
+
+    /// The character from one of libass 1.4's two terminal messages (`ass_fontselect.c`,
+    /// `ass_font.c`), nil for anything else. A generic "font not found" is not one of them,
+    /// another attached or installed face may still have the character.
+    static func unrenderableCodepoint(_ message: String) -> UInt32? {
+        let markers = ["fontselect: failed to find any fallback with glyph 0x", "Glyph 0x"]
+        for marker in markers {
+            guard let start = message.range(of: marker) else { continue }
+            let rest = message[start.upperBound...]
+            if marker == "Glyph 0x", !rest.contains(" not found in font for (") { continue }
+            let hex = rest.prefix { $0.isHexDigit }
+            if let codepoint = UInt32(hex, radix: 16) { return codepoint }
+        }
+        return nil
+    }
+}
+
+/// One renderer's `ASSFontFallback`. libass logs from the renderer's work queue, so the count
+/// takes a lock there and only the one message that crosses the threshold hops to the main actor.
+nonisolated final class ASSGlyphFailures: Sendable {
+    private let state = Mutex(ASSFontFallback())
+
+    func take(message: String) -> Bool {
+        state.withLock { $0.take(message: message) }
     }
 }

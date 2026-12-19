@@ -4,32 +4,32 @@ import SwiftUI
 struct DownloadFacts: Equatable {
     let bitrate: Int?
     let size: Int64?
-    let runtimeTicks: Int64?
+    let runtime: Duration?
 
-    static func of(_ item: JellyfinItem, sourceID: String?, order: VersionOrder) -> DownloadFacts {
-        let source = item.effectiveMediaSource(id: sourceID ?? VersionSelection(order: order).preferredSourceID(for: item))
-        return DownloadFacts(bitrate: source?.bitrate, size: source?.size, runtimeTicks: item.runTimeTicks)
+    static func of(_ item: MediaItem, sourceID: String?, order: VersionOrder) -> DownloadFacts {
+        let source = item.version(id: sourceID ?? VersionSelection(order: order).preferredSourceID(for: item))
+        return DownloadFacts(bitrate: source?.bitrate, size: source?.size, runtime: item.runtime)
     }
 
     /// A season is an estimate over its episodes: the highest bitrate decides which rungs bite, sizes
     /// and runtimes add up, and one unknown size makes the original's total unknown.
-    static func of(season episodes: [JellyfinItem], order: VersionOrder) -> DownloadFacts {
+    static func of(season episodes: [MediaItem], order: VersionOrder) -> DownloadFacts {
         let selection = VersionSelection(order: order)
-        let sources = episodes.map { $0.effectiveMediaSource(id: selection.preferredSourceID(for: $0)) }
+        let sources = episodes.map { $0.version(id: selection.preferredSourceID(for: $0)) }
         let sizes = sources.map { $0?.size }
         return DownloadFacts(
             bitrate: sources.compactMap { $0?.bitrate }.max(),
             size: sizes.contains(where: { $0 == nil }) ? nil : sizes.compactMap { $0 }.reduce(0, +),
-            runtimeTicks: episodes.compactMap(\.runTimeTicks).reduce(0, +))
+            runtime: episodes.compactMap(\.runtime).reduce(.zero, +))
     }
 }
 
 /// One movie or episode, or a whole season (Sodalite#81). `sourceID` is the version the page has
 /// selected, nil where there is no choice; the dialog downloads exactly that one (Sodalite#200).
 enum DownloadTarget: Identifiable {
-    case item(JellyfinItem, sourceID: String?)
+    case item(MediaItem, sourceID: String?)
     /// `serverID` is the series' server in a combined Home (Sodalite#202).
-    case season(seriesID: String, seasonID: String, episodes: [JellyfinItem], serverID: String?)
+    case season(seriesID: String, seasonID: String, episodes: [MediaItem], serverID: String?)
 
     var id: String {
         switch self {
@@ -64,7 +64,9 @@ extension DownloadFailure {
 }
 
 #if !os(tvOS)
-/// Asks which rung to download at, every time, best first (Sodalite#81).
+/// Asks which rung to download at, best first (Sodalite#81). With a default quality in Settings it
+/// does not ask and starts at that rung right away, a whole season included: the setting exists for
+/// queueing many titles quickly. The per-episode space check still refuses what does not fit.
 private struct DownloadRungDialog: ViewModifier {
     @Binding var target: DownloadTarget?
     @Environment(\.dependencies) private var dependencies
@@ -76,7 +78,7 @@ private struct DownloadRungDialog: ViewModifier {
         content
             .confirmationDialog(
                 "downloads.dialog.title",
-                isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+                isPresented: Binding(get: { target.map { !startsWithoutAsking($0) } ?? false }, set: { if !$0 { target = nil } }),
                 titleVisibility: .visible,
                 presenting: target
             ) { target in
@@ -88,29 +90,45 @@ private struct DownloadRungDialog: ViewModifier {
                 let message = message(for: target)
                 if !message.isEmpty { Text(message) }
             }
+            // `initial`: a target already set when the modifier mounts would otherwise sit unseen.
+            .onChange(of: target?.id, initial: true) { _, _ in startWithDefaultQuality() }
             .alert(errorMessage ?? "", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button("common.ok") {}
             }
     }
 
+    /// Reads the setting only once a target exists, so an idle card (this modifier sits on every
+    /// media card) does not observe it.
+    private func startsWithoutAsking(_ target: DownloadTarget) -> Bool {
+        dependencies.downloadPreferences.defaultQuality != nil
+    }
+
+    private func startWithDefaultQuality() {
+        guard let target, startsWithoutAsking(target),
+              let defaultQuality = dependencies.downloadPreferences.defaultQuality else { return }
+        self.target = nil
+        guard let option = DownloadRungOption.preset(defaultQuality, in: options(for: target)) else { return }
+        start(target, option: option)
+    }
+
     private func options(for target: DownloadTarget) -> [DownloadRungOption] {
         let facts = target.facts(order: dependencies.playbackPreferences.versionOrder)
         return DownloadRungOption.options(sourceBitrate: facts.bitrate, sourceSize: facts.size,
-                                          runtimeTicks: facts.runtimeTicks,
+                                          runtime: facts.runtime,
                                           canTranscodeVideo: appState.canTranscodeVideo(on: serverSession))
     }
 
     /// The version the page has selected, the one Play would start. Listing every version here as
     /// well left the smaller rungs without a version to read (Sodalite#200 follow-up, AJPerez).
-    private func selectedVersion(for target: DownloadTarget) -> MediaSource? {
+    private func selectedVersion(for target: DownloadTarget) -> MediaVersion? {
         guard case .item(let item, let sourceID) = target else { return nil }
         let order = dependencies.playbackPreferences.versionOrder
-        return item.effectiveMediaSource(id: sourceID ?? VersionSelection(order: order).preferredSourceID(for: item))
+        return item.version(id: sourceID ?? VersionSelection(order: order).preferredSourceID(for: item))
     }
 
     private func message(for target: DownloadTarget) -> String {
         var lines: [String] = []
-        if case .item(let item, _) = target, item.selectableMediaSources.count > 1,
+        if case .item(let item, _) = target, item.selectableVersions.count > 1,
            let version = selectedVersion(for: target)?.versionLabel(includingSize: false), !version.isEmpty {
             lines.append(String(localized: "downloads.dialog.version \(version)"))
         }
@@ -164,7 +182,7 @@ extension View {
 
 /// The download control of a detail page: starts, shows progress, and offers pause, retry and removal.
 struct DownloadActionButton: View {
-    let item: JellyfinItem
+    let item: MediaItem
     /// The version the page has selected, carried into the dialog (Sodalite#200).
     var sourceID: String? = nil
     @Binding var target: DownloadTarget?
@@ -175,23 +193,26 @@ struct DownloadActionButton: View {
         if let manager = dependencies.downloadManager {
             let downloaded = dependencies.downloadStore.item(item.id)
             let state = DownloadButtonState.from(downloaded, liveProgress: manager.liveProgress[item.id])
-            GlassActionButton(
-                title: LocalizedStringKey(state.titleKey),
-                systemImage: state.systemImage,
-                progressFraction: state.progressFraction
-            ) {
-                switch state {
-                case .available: target = .item(item, sourceID: sourceID)
-                case .paused:
-                    manager.resume(itemID: item.id)
-                    dependencies.beginDownloadActivity()
-                default: showsMenu = true
+            // A server with downloads off offers none; one already on the device is still managed here.
+            if state != .available || dependencies.downloadAvailability(serverID: item.serverID).showsAction {
+                GlassActionButton(
+                    title: LocalizedStringKey(state.titleKey),
+                    systemImage: state.systemImage,
+                    progressFraction: state.progressFraction
+                ) {
+                    switch state {
+                    case .available: target = .item(item, sourceID: sourceID)
+                    case .paused:
+                        manager.resume(itemID: item.id)
+                        dependencies.beginDownloadActivity()
+                    default: showsMenu = true
+                    }
                 }
-            }
-            .confirmationDialog("", isPresented: $showsMenu, titleVisibility: .hidden) {
-                DownloadMenuActions(itemID: item.id, state: state, manager: manager)
-            } message: {
-                if let failure = downloaded?.manifest.failure, state == .failed { Text(failure.message) }
+                .confirmationDialog("", isPresented: $showsMenu, titleVisibility: .hidden) {
+                    DownloadMenuActions(itemID: item.id, state: state, manager: manager)
+                } message: {
+                    if let failure = downloaded?.manifest.failure, state == .failed { Text(failure.message) }
+                }
             }
         }
     }
@@ -225,7 +246,8 @@ struct DownloadPrimaryAction {
                 manager.retry(itemID: itemID)
                 dependencies.beginDownloadActivity()
             }
-        case .available, .downloaded:
+        // The server is making the file; cancelling is all there is to do meanwhile.
+        case .available, .preparing, .downloaded:
             return nil
         }
     }

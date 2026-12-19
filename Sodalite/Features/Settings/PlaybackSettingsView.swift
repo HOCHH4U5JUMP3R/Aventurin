@@ -43,6 +43,19 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
+                if prefs.preferredSubtitleLanguage != nil {
+                    languageRow(
+                        icon: "arrow.turn.down.right",
+                        title: "settings.playback.fallbackSubtitle",
+                        subtitle: "settings.playback.fallbackSubtitle.subtitle",
+                        choices: PlaybackPreferences.fallbackSubtitleLanguageChoices(excluding: prefs.preferredSubtitleLanguage),
+                        selection: Binding(
+                            get: { prefs.fallbackSubtitleLanguage },
+                            set: { prefs.fallbackSubtitleLanguage = $0 }
+                        )
+                    )
+                }
+
                 boolRow(
                     icon: "captions.bubble.fill",
                     title: "settings.playback.autoSubtitleForeign",
@@ -254,14 +267,25 @@ struct PlaybackSettingsView: View {
                 )
 
                 #if os(tvOS)
-                boolRow(
+                ValuePickerRow(
                     icon: "hand.draw",
-                    title: "settings.playback.touchpadScrubbing",
-                    subtitle: "settings.playback.touchpadScrubbing.subtitle",
-                    value: Binding(
-                        get: { prefs.touchpadScrubbing },
-                        set: { prefs.touchpadScrubbing = $0 }
-                    )
+                    title: "settings.playback.scrubGesture",
+                    subtitle: "settings.playback.scrubGesture.subtitle",
+                    options: PlaybackPreferences.TouchpadScrubGesture.allCases,
+                    selection: Binding(
+                        get: { prefs.touchpadScrubGesture },
+                        set: { prefs.touchpadScrubGesture = $0 }
+                    ),
+                    label: { gesture in
+                        switch gesture {
+                        case .swipe:
+                            String(localized: "settings.playback.scrubGesture.swipe", defaultValue: "Swipe")
+                        case .ring:
+                            String(localized: "settings.playback.scrubGesture.ring", defaultValue: "Circle the Ring")
+                        case .off:
+                            String(localized: "settings.playback.off", defaultValue: "Off")
+                        }
+                    }
                 )
                 #endif
 
@@ -347,6 +371,42 @@ struct PlaybackSettingsView: View {
                         set: { prefs.subtitleBackground = $0 }
                     ),
                     label: { String(localized: String.LocalizationValue($0.titleKey)) }
+                )
+
+                if prefs.subtitleBackground == .box {
+                    ValuePickerRow(
+                        icon: "square.fill.on.square",
+                        title: "settings.playback.subtitle.boxOpacity",
+                        subtitle: "settings.playback.subtitle.boxOpacity.subtitle",
+                        options: PlaybackPreferences.subtitleBoxOpacityChoices,
+                        selection: Binding(
+                            get: { Self.nearest(prefs.subtitleBoxOpacity, in: PlaybackPreferences.subtitleBoxOpacityChoices) },
+                            set: { prefs.subtitleBoxOpacity = $0 }
+                        ),
+                        label: Self.formatPercent
+                    )
+
+                    boolRow(
+                        icon: "shadow",
+                        title: "settings.playback.subtitle.boxShadow",
+                        subtitle: "settings.playback.subtitle.boxShadow.subtitle",
+                        value: Binding(
+                            get: { prefs.subtitleBoxShadow },
+                            set: { prefs.subtitleBoxShadow = $0 }
+                        )
+                    )
+                }
+
+                ValuePickerRow(
+                    icon: "circle.lefthalf.filled",
+                    title: "settings.playback.subtitle.textOpacity",
+                    subtitle: "settings.playback.subtitle.textOpacity.subtitle",
+                    options: PlaybackPreferences.subtitleTextOpacityChoices,
+                    selection: Binding(
+                        get: { Self.nearest(prefs.subtitleTextOpacity, in: PlaybackPreferences.subtitleTextOpacityChoices) },
+                        set: { prefs.subtitleTextOpacity = $0 }
+                    ),
+                    label: Self.formatPercent
                 )
 
                 ValuePickerRow(
@@ -555,6 +615,18 @@ struct PlaybackSettingsView: View {
                 )
                 .settingsValueScope(.device)
 
+                // AetherEngine#1230: on trial against bwdif, so it stays a switch of its own and off by default.
+                boolRow(
+                    icon: "line.3.horizontal",
+                    title: "settings.playback.deinterlaceDecomb",
+                    subtitle: "settings.playback.deinterlaceDecomb.subtitle",
+                    value: Binding(
+                        get: { prefs.deinterlaceDecomb },
+                        set: { prefs.deinterlaceDecomb = $0 }
+                    )
+                )
+                .settingsValueScope(.device)
+
                 sectionHeader("settings.playback.section.audio")
 
                 boolRow(
@@ -581,11 +653,28 @@ struct PlaybackSettingsView: View {
                 )
                 .settingsValueScope(.device)
 
+                #if os(tvOS)
+                // AetherEngine: IEC 61937 bursts in PCM, the only way past tvOS's own decoder.
+                ValuePickerRow(
+                    icon: "cable.connector",
+                    title: "settings.playback.bitstream",
+                    subtitle: "settings.playback.bitstream.subtitle",
+                    options: BitstreamPassthroughMode.allCases,
+                    selection: Binding(
+                        get: { prefs.bitstreamPassthrough },
+                        set: { prefs.bitstreamPassthrough = $0 }
+                    ),
+                    label: { String(localized: String.LocalizationValue($0.titleKey)) }
+                )
+                .settingsValueScope(.device)
+                #endif
+
                 // AetherEngine#923: shaping decodes the audio, so it also takes a track off passthrough.
                 ValuePickerRow(
                     icon: "speaker.wave.3",
                     title: "settings.playback.speakers",
-                    subtitle: "settings.playback.speakers.subtitle",
+                    subtitle: prefs.speakerLayout == .headphones
+                        ? "settings.playback.speakers.headphones.subtitle" : "settings.playback.speakers.subtitle",
                     options: SpeakerLayout.allCases,
                     selection: Binding(
                         get: { prefs.speakerLayout },
@@ -741,6 +830,15 @@ struct PlaybackSettingsView: View {
                     : String(localized: "settings.playback.off", defaultValue: "Off")
             }
         )
+    }
+
+    static func formatPercent(_ percent: Int) -> String {
+        (Double(percent) / 100).formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    /// A value off the list (a synced record from a newer build) shows as the closest step.
+    static func nearest(_ value: Int, in choices: [Int]) -> Int {
+        choices.min(by: { abs($0 - value) < abs($1 - value) }) ?? value
     }
 
     /// Uses U+2212 minus (not hyphen) for parity with "+", and trims trailing zeroes.

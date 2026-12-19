@@ -7,7 +7,7 @@ final class HomeViewModel {
     /// Built from the Trakt snapshot by HomeView, outside the Jellyfin fan-out.
     var traktRows: [TraktHomeRowData] = []
     /// The banner at the top of Home, in the profile's HomeHeroMode (see loadHero).
-    var heroItems: [JellyfinItem] = []
+    var heroItems: [MediaItem] = []
     @ObservationIgnored var heroTask: Task<Void, Never>?
     @ObservationIgnored var heroLoaded: HeroSelection?
     var isLoading = true
@@ -50,9 +50,9 @@ final class HomeViewModel {
     /// The library list of the load that is running, as one shared task rather than one fetch per
     /// reader: the fan-out consumes it to reconcile the row config, and Latest Shows awaits it for
     /// the library id its query needs. Internal so +Rows can reach it. nil between loads.
-    var librariesTask: Task<[JellyfinLibrary]?, Never>?
+    var librariesTask: Task<[MediaLibrary]?, Never>?
     /// Every source's library list for the running load, by server id (Sodalite#85).
-    var librariesTasks: [String: Task<[JellyfinLibrary]?, Never>] = [:]
+    var librariesTasks: [String: Task<[MediaLibrary]?, Never>] = [:]
 
     /// Where rows come from, active server first. One entry unless servers are combined.
     var sources: [HomeSource]
@@ -113,7 +113,7 @@ final class HomeViewModel {
         defer { isRefreshing = false }
         isDirty = false
         await loadContent()
-        for (itemID, ticks) in pendingPositions { applyPlaybackPosition(itemID: itemID, ticks: ticks) }
+        for (itemID, position) in pendingPositions { applyPlaybackPosition(itemID: itemID, position: position) }
         pendingPositions = [:]
     }
 
@@ -170,8 +170,8 @@ final class HomeViewModel {
     private(set) var loadGeneration: Int = 0
 
     // Internal (not private) so +Rows / +Precompute can reach the services + identity.
-    let libraryService: JellyfinLibraryServiceProtocol
-    let imageService: JellyfinImageService
+    let libraryService: LibraryBackend
+    let imageService: ArtworkService
     let discoverService: SeerrDiscoverServiceProtocol?
     let userID: String
     let serverID: String
@@ -181,15 +181,15 @@ final class HomeViewModel {
     var homeScope: String { ProfileKey(serverID: serverID, userID: userID).storageScope }
     /// Libraries the My Media row offers: the video ones plus Collections and Playlists, which
     /// Jellyfin serves as views of their own. Populated by loadContent().
-    var myMediaLibraries: [JellyfinLibrary] = []
+    var myMediaLibraries: [MediaLibrary] = []
     /// What the My Media row draws: `myMediaLibraries` plus the "All Movies" / "All Series" tiles
     /// (Sodalite#240), in the profile's order. Kept apart so nothing that treats an entry as a real
     /// library (Latest rows, labels, grid identity, the feed cache) ever meets an "All" tile.
-    var myMediaTiles: [JellyfinLibrary] = []
+    var myMediaTiles: [MediaLibrary] = []
 
     init(
-        libraryService: JellyfinLibraryServiceProtocol,
-        imageService: JellyfinImageService,
+        libraryService: LibraryBackend,
+        imageService: ArtworkService,
         discoverService: SeerrDiscoverServiceProtocol? = nil,
         userID: String,
         serverID: String,
@@ -252,8 +252,8 @@ final class HomeViewModel {
     /// One coalesced reload for every cause that asks for a full load (config toggles, a burst of
     /// progress notifications from the offline sync, audit BRW-207). Positions handed in are
     /// re-applied after the load so a cached re-fetch cannot regress the bar (issue #24).
-    func scheduleReload(applying position: (itemID: String, ticks: Int64)? = nil) {
-        if let position { pendingPositions[position.itemID] = position.ticks }
+    func scheduleReload(applying position: (itemID: String, position: Duration)? = nil) {
+        if let position { pendingPositions[position.itemID] = position.position }
         // A load that already started is not cancelled: a cancelled load still publishes, with
         // rows that came back empty (review R-BROWSE-3). Another reload follows it instead.
         if isScheduledLoadRunning {
@@ -273,7 +273,7 @@ final class HomeViewModel {
             isScheduledLoadRunning = true
             await loadContent()
             isScheduledLoadRunning = false
-            for (itemID, ticks) in pendingPositions { applyPlaybackPosition(itemID: itemID, ticks: ticks) }
+            for (itemID, position) in pendingPositions { applyPlaybackPosition(itemID: itemID, position: position) }
             pendingPositions = [:]
             if reloadAgain {
                 reloadAgain = false
@@ -286,7 +286,7 @@ final class HomeViewModel {
     @ObservationIgnored var isHidden = false
     @ObservationIgnored private var isScheduledLoadRunning = false
     @ObservationIgnored private var reloadAgain = false
-    @ObservationIgnored private(set) var pendingPositions: [String: Int64] = [:]
+    @ObservationIgnored private(set) var pendingPositions: [String: Duration] = [:]
 
     isolated deinit {
         // Fan-outs hold self weakly, also while their network work runs (see +Precompute), so this deinit is reached mid-pass; cancel flips Task.isCancelled so the next checkpoint stops early.
@@ -300,13 +300,13 @@ final class HomeViewModel {
 
     /// Patch a just-watched item's resume progress in place across every row holding it (issue #24). Mirrors the detail-side fix off the authoritative playback-stop payload so the Continue Watching progress bar is right immediately without racing a loadContent() re-fetch. loadContent() still runs for structural changes a patch can't make (re-ordering, dropping out once finished).
     @MainActor
-    func applyPlaybackPosition(itemID: String, ticks: Int64) {
+    func applyPlaybackPosition(itemID: String, position: Duration) {
         // A position still queued for a reload that was skipped must not outlive a newer one (audit FR-BRW-4).
-        if pendingPositions[itemID] != nil { pendingPositions[itemID] = ticks }
+        if pendingPositions[itemID] != nil { pendingPositions[itemID] = position }
         for rowIndex in rows.indices {
             for itemIndex in rows[rowIndex].items.indices
             where rows[rowIndex].items[itemIndex].id == itemID {
-                rows[rowIndex].items[itemIndex].setResumePosition(ticks)
+                rows[rowIndex].items[itemIndex].setResumePosition(position)
             }
         }
     }
@@ -333,7 +333,7 @@ final class HomeViewModel {
         /// time under a bare spinner, every launch. nil = the fetch failed and the stored config
         /// stands, which is the same fallback as before.
         /// `complete` is false when a combined Home's secondary did not answer (Sodalite#85).
-        case libraries([JellyfinLibrary]?, complete: Bool)
+        case libraries([MediaLibrary]?, complete: Bool)
     }
 
     /// One planned row, with everything the fetch needs already resolved.
@@ -351,11 +351,11 @@ final class HomeViewModel {
     }
 
     /// My Media's tiles: browsable libraries in the profile's order, hidden ones left out.
-    func myMediaVisible(_ libraries: [JellyfinLibrary]) -> [JellyfinLibrary] {
+    func myMediaVisible(_ libraries: [MediaLibrary]) -> [MediaLibrary] {
         libraryLayout.visible(MyMediaLibraries.browsable(libraries), fallbackServerID: sources.first?.serverID ?? serverID)
     }
 
-    func applyMyMedia(_ libraries: [JellyfinLibrary]) {
+    func applyMyMedia(_ libraries: [MediaLibrary]) {
         myMediaLibraries = myMediaVisible(libraries)
         myMediaTiles = libraryLayout.visible(MyMediaLibraries.tiles(libraries), fallbackServerID: sources.first?.serverID ?? serverID)
     }
@@ -372,6 +372,7 @@ final class HomeViewModel {
             .compactMap { config in
                 if config.type.isDiscoverProviderRow || config.type.isTraktRow { return nil }
                 if config.type == .myMedia { return nil }
+                if config.type.isFavoritesRow, !sources.offersFavorites { return nil }
                 if config.type == .libraryLatest, let id = config.libraryID,
                    libraryLayout.hidesLatestRow(libraryID: id) {
                     return nil
@@ -399,15 +400,14 @@ final class HomeViewModel {
         } else {
             let rows = await fetchAcrossSources(entry.config)
             guard let first = rows.first else { return .empty }
-            let items = HomeMerger.merge(
-                rows.map(\.items),
-                type: entry.type,
+            let (items, hasMore) = HomeMerger.mergeRows(
+                rows, type: entry.type,
                 mergedContinueWatching: HomeRowConfig.mergeContinueWatchingNextUp(scope: homeScope)
             )
             let merged = HomeRowData(
                 type: first.type, items: items, libraryID: first.libraryID,
                 libraryName: first.libraryName, serverID: rows.count == 1 ? first.serverID : nil,
-                collectionType: first.collectionType
+                collectionType: first.collectionType, hasMore: hasMore
             )
             return merged.items.isEmpty ? .emptied(id: entry.id, isTag: false) : .media(merged)
         }
@@ -526,10 +526,19 @@ final class HomeViewModel {
                     // A server missing from the list would read as a server whose libraries are
                     // gone, and retire its per-library rows for good (Sodalite#85).
                     guard complete else { break }
+                    let isFreshInstall = !HomeRowConfig.hasStoredConfig(scope: homeScope)
+                    async let offeredFetch = ServerSectionOffers.fetch(sources, secondaryDeadline: secondaryDeadline)
+                    // Only a first layout reads the server's own Home; a saved one keeps its rows.
+                    async let shownFetch: [String: Bool] = isFreshInstall
+                        ? ServerHomeLatest.fetch(sources, libraries: libraries, secondaryDeadline: secondaryDeadline)
+                        : [:]
+                    let (offered, shownOnServer) = await (offeredFetch, shownFetch)
                     let reconciled = HomeRowConfig.reconciled(
                         stored: rowConfigs,
                         libraries: libraries,
-                        isFreshInstall: !HomeRowConfig.hasStoredConfig(scope: homeScope)
+                        serverSections: offered,
+                        shownOnServer: shownOnServer,
+                        isFreshInstall: isFreshInstall
                     )
                     guard reconciled != rowConfigs else { break }
                     rowConfigs = reconciled
@@ -632,13 +641,13 @@ final class HomeViewModel {
     /// options, where the user asked for show art rather than the episode's own frame. Those two
     /// chains then stay on show-level art, which carries no plot, and the card drops the blur.
     func imageURL(
-        for item: JellyfinItem,
+        for item: MediaItem,
         rowType: HomeRowType,
         cwImage: AppearancePreferences.ContinueWatchingImage = .still,
         spoilerSafe: Bool = false
     ) -> URL? {
         if rowType == .upcoming {
-            if item.type == .movie {
+            if item.kind == .movie {
                 return imageService.backdropURL(for: item, maxWidth: ImageWidth.wideCard)
             }
             // Show art only: a Seerr entry has no image of its own, and a library one's still would
@@ -655,7 +664,7 @@ final class HomeViewModel {
         // disagree about the cell they share (Sodalite#129).
         switch cwImage {
         case .still:
-            if item.type == .episode {
+            if item.kind == .episode {
                 return imageService.episodeThumbnailURL(for: item)
             }
             return imageService.backdropURL(for: item, maxWidth: ImageWidth.wideCard)
@@ -669,21 +678,21 @@ final class HomeViewModel {
                 ?? imageService.posterURL(for: item, maxWidth: ImageWidth.wideCard)
         case .thumb:
             // Series Thumb by series id (tagless); paired with fallbackImageURL so a Thumb-less show degrades.
-            let seriesID = item.type == .episode ? item.seriesId : nil
+            let seriesID = item.kind == .episode ? item.seriesId : nil
             if spoilerSafe {
                 // Without a series id the item's own Thumb is the still again, so show art only.
                 guard let seriesID else { return imageService.seriesArtworkURL(for: item) }
                 return imageService.imageURL(
-                    itemID: seriesID, serverID: item.serverID, imageType: .thumb, maxWidth: ImageWidth.wideCard)
+                    itemID: seriesID, serverID: item.serverID, slot: .thumb, maxWidth: ImageWidth.wideCard)
             }
             return imageService.imageURL(
-                itemID: seriesID ?? item.id, serverID: item.serverID, imageType: .thumb, maxWidth: ImageWidth.wideCard)
+                itemID: seriesID ?? item.id, serverID: item.serverID, slot: .thumb, maxWidth: ImageWidth.wideCard)
         }
     }
 
     /// Fallback under the Thumb option so a Thumb-less show degrades to backdrop/still. Nil for the other options (their primary URL already chains).
     func fallbackImageURL(
-        for item: JellyfinItem,
+        for item: MediaItem,
         cwImage: AppearancePreferences.ContinueWatchingImage,
         spoilerSafe: Bool = false
     ) -> URL? {

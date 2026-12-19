@@ -17,6 +17,7 @@ final class DevicePreferences {
         static let preferLosslessAudioBridge = "playback.preferLosslessAudioBridge"
         static let trueHDAtmosHeights = "playback.trueHDAtmosHeights"
         static let objectAudioLayout = "playback.objectAudioLayout"
+        static let bitstreamPassthrough = "playback.bitstreamPassthrough"
         static let playerRotationLocked = "playback.playerRotationLocked"
         static let networkBufferDepth = "playback.networkBufferDepth"
         static let liveBufferDepth = "playback.liveBufferDepth"
@@ -29,6 +30,7 @@ final class DevicePreferences {
         static let enhancedUpscaling = "playback.enhancedUpscaling"
         static let lineArtUpscaling = "playback.lineArtUpscaling"
         static let fullHDUpscaling = "playback.fullHDUpscaling"
+        static let deinterlaceDecomb = "playback.deinterlaceDecomb"
         static let showTopShelfRow = "appearance.showTopShelfRow"
         static let topShelfImage = "appearance.topShelfImage"
         static let speakerLayout = "playback.speakerLayout"
@@ -49,7 +51,11 @@ final class DevicePreferences {
         didSet { store.set(showEngineDiagnostics, forKey: Keys.showEngineDiagnostics) }
     }
 
-    /// ON = lossless FLAC for non-stream-copyable (TrueHD/DTS/DTS-HD MA/MP3/Opus), but AVPlayer decodes to LPCM, downmixed to stereo on stereo-only HDMI sinks. OFF (default) = lossy EAC3 5.1 384 kbps, works on all soundbars but caps 7.1->5.1. Recommend ON only with multichannel-LPCM AVR.
+    /// ON (default since 1.2) = lossless FLAC up to 7.1 for what AVPlayer cannot take as it is (TrueHD, DTS,
+    /// DTS-HD MA), sent as multichannel PCM. OFF = Dolby Digital Plus 5.1, the only surround a soundbar on
+    /// legacy ARC takes; ON plays stereo there. On by default to match `trueHDAtmosHeights`, which already
+    /// needs a multichannel-PCM sink (eARC or an AVR). The route cannot tell ARC from eARC (AE#794), so an
+    /// ARC soundbar has to turn both off by hand. A stored false stays off.
     var preferLosslessAudioBridge: Bool {
         didSet { store.set(preferLosslessAudioBridge, forKey: Keys.preferLosslessAudioBridge) }
     }
@@ -69,6 +75,12 @@ final class DevicePreferences {
     /// choice. Kept apart from the switch so turning heights off and on again keeps the layout.
     var objectAudioLayout: SpatialSpeakerLayout {
         didSet { store.set(objectAudioLayout.rawValue, forKey: Keys.objectAudioLayout) }
+    }
+
+    /// tvOS, experimental: tracks sent to the receiver undecoded. Off by default: it needs Continuous Audio
+    /// Connection off, and with it on, the night mode, dialogue boost and speaker downmix give way.
+    var bitstreamPassthrough: BitstreamPassthroughMode {
+        didSet { store.set(bitstreamPassthrough.rawValue, forKey: Keys.bitstreamPassthrough) }
     }
 
     /// iPhone player orientation (the in-player lock icon's remembered state): true pins the session
@@ -147,14 +159,17 @@ final class DevicePreferences {
         }
     }
 
-    /// AetherEngine#846, default OFF. Upscales 8-bit SDR below 1080p on this device's GPU before it
-    /// reaches the screen. A device value: what the hardware can afford is not the profile's business.
+    /// AetherEngine#846, default ON since 1.2 (AE#1229 made 720p cheap: 2.6 ms a frame to 4K on an A15
+    /// instead of 34). Upscales SDR below 1080p on this device's GPU before it reaches the screen, and the
+    /// engine steps down or switches off where a device cannot keep up. A device value: what the hardware
+    /// can afford is not the profile's business. A stored false (switched off by hand) stays off.
     var enhancedUpscaling: Bool {
         didSet { store.set(enhancedUpscaling, forKey: Keys.enhancedUpscaling) }
     }
 
-    /// AetherEngine#1039, default OFF, read only while `enhancedUpscaling` is on: animated titles get the
-    /// engine's line-art scaler, which also takes 1080p and 10-bit SDR. A device value like it.
+    /// AetherEngine#1039, default ON since 1.2, read only while `enhancedUpscaling` is on: animated titles get
+    /// the engine's line-art scaler, which also takes 1080p and 10-bit SDR (11 to 17 ms a frame on an A15; an
+    /// overrun drops its restore pass, then falls to Lanczos). A device value like it.
     var lineArtUpscaling: Bool {
         didSet { store.set(lineArtUpscaling, forKey: Keys.lineArtUpscaling) }
     }
@@ -164,6 +179,14 @@ final class DevicePreferences {
     /// `enhancedUpscaling`, because it puts most of a library on the software player.
     var fullHDUpscaling: Bool {
         didSet { store.set(fullHDUpscaling, forKey: Keys.fullHDUpscaling) }
+    }
+
+    /// AetherEngine#1230, default ON since 1.2. Interlaced video runs through bwdecomb instead of bwdif, which
+    /// weaves fields that come from one picture back together (`LoadOptions.deinterlaceDecomb`). A device value,
+    /// since the GPU cost is the box's. The engine only uses it on Apple7 GPUs (A14 and later); measured on an
+    /// A15 it holds the decoder thread for 58% of a 1080i frame, against 43% for bwdif, with no dropped frames.
+    var deinterlaceDecomb: Bool {
+        didSet { store.set(deinterlaceDecomb, forKey: Keys.deinterlaceDecomb) }
     }
 
     /// tvOS Top Shelf row. On by default; see TopShelfEnabled for why it can be turned off at all.
@@ -226,10 +249,12 @@ final class DevicePreferences {
         self.store = store
         self.showStatsForNerds = store.object(forKey: Keys.showStatsForNerds) as? Bool ?? false
         self.showEngineDiagnostics = store.object(forKey: Keys.showEngineDiagnostics) as? Bool ?? false
-        self.preferLosslessAudioBridge = store.object(forKey: Keys.preferLosslessAudioBridge) as? Bool ?? false
+        self.preferLosslessAudioBridge = store.object(forKey: Keys.preferLosslessAudioBridge) as? Bool ?? true
         self.trueHDAtmosHeights = store.object(forKey: Keys.trueHDAtmosHeights) as? Bool ?? true
         self.objectAudioLayout = store.string(forKey: Keys.objectAudioLayout)
             .flatMap(SpatialSpeakerLayout.init(rawValue:)) ?? .l916
+        self.bitstreamPassthrough = store.string(forKey: Keys.bitstreamPassthrough)
+            .flatMap(BitstreamPassthroughMode.init(rawValue:)) ?? .off
         self.playerRotationLocked = store.object(forKey: Keys.playerRotationLocked) as? Bool ?? true
         self.networkBufferDepth = store.string(forKey: Keys.networkBufferDepth)
             .flatMap(PlaybackPreferences.NetworkBufferDepth.init(rawValue:)) ?? .system
@@ -248,9 +273,10 @@ final class DevicePreferences {
         self.preferHDR10PlusOverForcedDolbyVision =
             store.object(forKey: Keys.preferHDR10PlusOverForcedDolbyVision) as? Bool
             ?? Self.preferHDR10PlusOverForcedDolbyVisionDefault
-        self.enhancedUpscaling = store.object(forKey: Keys.enhancedUpscaling) as? Bool ?? false
-        self.lineArtUpscaling = store.object(forKey: Keys.lineArtUpscaling) as? Bool ?? false
+        self.enhancedUpscaling = store.object(forKey: Keys.enhancedUpscaling) as? Bool ?? true
+        self.lineArtUpscaling = store.object(forKey: Keys.lineArtUpscaling) as? Bool ?? true
         self.fullHDUpscaling = store.object(forKey: Keys.fullHDUpscaling) as? Bool ?? false
+        self.deinterlaceDecomb = store.object(forKey: Keys.deinterlaceDecomb) as? Bool ?? true
         self.showTopShelfRow = store.object(forKey: Keys.showTopShelfRow) as? Bool ?? true
         self.topShelfImage = store.string(forKey: Keys.topShelfImage)
             .flatMap(AppearancePreferences.ContinueWatchingImage.init(rawValue:)) ?? .thumb
@@ -277,6 +303,7 @@ final class DevicePreferences {
         update(\.preferLosslessAudioBridge)
         update(\.trueHDAtmosHeights)
         update(\.objectAudioLayout)
+        update(\.bitstreamPassthrough)
         update(\.playerRotationLocked)
         update(\.networkBufferDepth)
         update(\.liveBufferDepth)
@@ -289,6 +316,7 @@ final class DevicePreferences {
         update(\.enhancedUpscaling)
         update(\.lineArtUpscaling)
         update(\.fullHDUpscaling)
+        update(\.deinterlaceDecomb)
         update(\.showTopShelfRow)
         update(\.topShelfImage)
         update(\.speakerLayout)

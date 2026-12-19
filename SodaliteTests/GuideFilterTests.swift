@@ -15,19 +15,19 @@ struct GuideFilterTests {
     /// no channel carries (#201). Sending them changed nothing but the reader's expectations.
     @Test("the default filter sends nothing, kind and category are narrowed on the client")
     func defaultFilter() {
-        #expect(GuideFilter.default.queryItems.isEmpty)
+        #expect(JellyfinLiveTvEncoding.queryItems(for: .default).isEmpty)
         #expect(GuideFilter.default.isDefault)
         var filter = GuideFilter.default
         filter.kind = .radio
         filter.category = .sports
-        #expect(filter.queryItems.isEmpty)
+        #expect(JellyfinLiveTvEncoding.queryItems(for: filter).isEmpty)
     }
 
     /// The Live TV tab gate asks "does this server have channels at all". Narrowing that probe to
     /// TV would hide the whole tab from a server whose tuners are radio only.
     @Test("the any filter admits every kind")
     func anyFilter() {
-        #expect(GuideFilter.any.queryItems.isEmpty)
+        #expect(JellyfinLiveTvEncoding.queryItems(for: .any).isEmpty)
         #expect(!GuideFilter.any.isDefault)
         #expect(GuideFilter.any.admits(kindOf: channel(type: "Radio")))
         #expect(GuideFilter.any.admits(kindOf: channel(type: "TV")))
@@ -37,8 +37,8 @@ struct GuideFilterTests {
     func favorites() {
         var filter = GuideFilter.default
         filter.favoritesOnly = true
-        #expect(value(filter.queryItems, "IsFavorite") == "true")
-        #expect(filter.queryItems.count == 1)
+        #expect(value(JellyfinLiveTvEncoding.queryItems(for: filter), "IsFavorite") == "true")
+        #expect(JellyfinLiveTvEncoding.queryItems(for: filter).count == 1)
         #expect(!filter.isDefault)
     }
 
@@ -65,13 +65,14 @@ struct GuideFilterTests {
     @Test("ChannelType decodes off the channel list")
     func channelTypeDecodes() throws {
         let json = #"{"Id":"c1","Name":"Radio 1","ChannelType":"Radio"}"#
-        let decoded = try JSONDecoder().decode(JellyfinChannel.self, from: Data(json.utf8))
+        let decoded = try JSONDecoder().decode(Channel.self, from: Data(json.utf8))
         #expect(decoded.kind == .radio)
     }
 
-    private func channel(type: String?) -> JellyfinChannel {
-        JellyfinChannel(id: "c", name: "c", channelNumber: nil, imageTags: nil,
-                        currentProgram: nil, userData: nil, channelType: type)
+    /// Built from the wire type, so the narrowing is checked against what the server's word maps to.
+    private func channel(type: String?) -> Channel {
+        JellyfinChannelDTO(id: "c", name: "c", channelNumber: nil, currentProgram: nil, userData: nil,
+                           channelType: type).toChannel()
     }
 
     @Test("the endpoint merges filter items into the channel query")

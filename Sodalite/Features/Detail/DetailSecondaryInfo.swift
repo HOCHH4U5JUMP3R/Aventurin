@@ -34,8 +34,8 @@ struct PersonRoute: Identifiable, Hashable {
 /// Map Jellyfin cast people to CastMember (Jellyfin person id stored, TMDB personID nil until tap-resolved). Capped at 15.
 /// `imageWidth` comes from the caller's LayoutMetrics tier so the requested pixels track the rendered circle.
 func jellyfinCastMembers(
-    from people: [PersonInfo],
-    imageService: JellyfinImageService,
+    from people: [Person],
+    imageService: ArtworkService,
     imageWidth: Int,
     serverID: String? = nil
 ) -> [CastMember] {
@@ -46,7 +46,7 @@ func jellyfinCastMembers(
             role: person.role,
             imageURL: imageService.personImageURL(
                 personID: person.id,
-                tag: person.primaryImageTag,
+                tag: person.artwork?.tag,
                 maxWidth: imageWidth,
                 serverID: serverID
             ),
@@ -56,8 +56,8 @@ func jellyfinCastMembers(
     }
 }
 
-/// The detail pages' action row: one line on regular widths (tvOS, iPad), wrapping lines on compact
-/// ones. Deliberately not a horizontal scroll any more: an action past the right edge is an action
+/// The detail pages' action row. tvOS keeps one line on regular widths; iOS, iPadOS and macOS
+/// always wrap, see `wraps`. Deliberately not a horizontal scroll any more: an action past the right edge is an action
 /// nobody finds, which is exactly how the per-series spoiler button went unnoticed on the iPhone
 /// (Sodalite#50 follow-up). Wrapping also survives the next button, a scroller only hides it.
 struct DetailActionRow<Content: View>: View {
@@ -72,8 +72,12 @@ struct DetailActionRow<Content: View>: View {
     /// Every iOS width wraps, not just compact: a Pro Max in landscape reports a REGULAR width, and
     /// there an unwrapped HStack of a long resume label plus ten secondaries outgrew the screen,
     /// widened the whole page and clipped it on both sides. FlowLayout keeps one line while it fits.
+    ///
+    /// The Mac wraps for a second reason: its main window sizes itself to the content's minimum, so a
+    /// one-line row that outgrew the window (Version and Audio & Subtitles arriving with the detail)
+    /// dragged the whole window wider, and it stayed that way after the page closed.
     private var wraps: Bool {
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         true
         #else
         hSizeClass == .compact
@@ -87,19 +91,71 @@ struct DetailActionRow<Content: View>: View {
                     content()
                 }
             } else {
-                HStack(spacing: spacing) {
+                FittingActionRowLayout(spacing: spacing) {
                     content()
                 }
+                .environment(\.actionLabelMaySqueeze, true)
             }
         }
         .collapsesActionButtonLabel()
     }
 }
 
+/// The tvOS action row: one line that never grows past the width it is offered. A focused pill
+/// opens its label, and with a dozen pills in the row (a series with trailers, rating, spoiler,
+/// request, edit and delete) that took the row past the screen; the overflow widened the whole
+/// page and shifted it sideways. Now the open labels give up what does not fit, the widest first,
+/// and the first pill (Play) never does. With room to spare the row is the plain HStack it was.
+struct FittingActionRowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = Self.widths(available: proposal.width, subviews: subviews, spacing: spacing)
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: Self.total(widths, spacing: spacing), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let widths = Self.widths(available: proposal.width, subviews: subviews, spacing: spacing)
+        var x = bounds.minX
+        for (index, subview) in subviews.enumerated() {
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: widths[index], height: nil))
+            x += widths[index] + spacing
+        }
+    }
+
+    private static func total(_ widths: [CGFloat], spacing: CGFloat) -> CGFloat {
+        widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1))
+    }
+
+    static func widths(available: CGFloat?, subviews: Subviews, spacing: CGFloat) -> [CGFloat] {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard let available, available.isFinite else { return ideal }
+        let floors = subviews.map { $0.sizeThatFits(ProposedViewSize(width: 0, height: nil)).width }
+        return squeeze(ideal: ideal, floors: floors, available: available, spacing: spacing)
+    }
+
+    /// Takes the overflow out of what each pill could give up (ideal minus floor), widest first,
+    /// never from the first pill.
+    static func squeeze(ideal: [CGFloat], floors: [CGFloat], available: CGFloat, spacing: CGFloat) -> [CGFloat] {
+        var widths = ideal
+        var overflow = total(ideal, spacing: spacing) - available
+        guard overflow > 0 else { return widths }
+        let order = ideal.indices.dropFirst().sorted { (ideal[$0] - floors[$0]) > (ideal[$1] - floors[$1]) }
+        for index in order where overflow > 0 {
+            let give = min(max(0, ideal[index] - floors[index]), overflow)
+            widths[index] -= give
+            overflow -= give
+        }
+        return widths
+    }
+}
+
 /// The metadata line of the detail glass panels, with the tagline set against it on the trailing
 /// edge (Sodalite#15 round 6 follow-up). Baseline-aligned so the two sit level rather than drifting
-/// as independent stacks; the left cell takes layout priority and never truncates, the tagline gets
-/// what is left and truncates first. While detail is in flight the right cell reserves the line so
+/// as independent stacks; the left cell never truncates, and a tagline that does not fit whole is
+/// left out rather than cut. While detail is in flight the right cell reserves the line so
 /// the panel does not grow when the tagline lands.
 ///
 /// Genres and studios used to sit here too, on a second row (Sodalite#146 round 2). With the
@@ -109,7 +165,7 @@ struct DetailActionRow<Content: View>: View {
 /// then the reader was the synopsis over again. Director and writer were never here, they are in the
 /// cast row.
 struct DetailInfoRows<LeftPrimary: View>: View {
-    let item: JellyfinItem
+    let item: MediaItem
     let hasFullDetail: Bool
     @ViewBuilder let leftPrimary: () -> LeftPrimary
 
@@ -117,7 +173,7 @@ struct DetailInfoRows<LeftPrimary: View>: View {
     @Environment(\.dependencies) private var dependencies
 
     /// Whether there is anything for the trailing cell to show.
-    static func hasContent(_ item: JellyfinItem) -> Bool {
+    static func hasContent(_ item: MediaItem) -> Bool {
         !(item.taglines?.first?.isEmpty ?? true)
     }
 
@@ -137,18 +193,30 @@ struct DetailInfoRows<LeftPrimary: View>: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
         } else {
-            HStack(alignment: .firstTextBaseline) {
-                leftPrimary()
-                    .layoutPriority(1)
-                Spacer(minLength: 24)
-                if hasTagline, let tagline {
-                    Text(tagline)
-                        .font(.callout)
-                        .italic()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if showPlaceholder {
-                    placeholder
+            // A tagline shows whole or not at all. Cut after a row of badges it read as
+            // "Der Schlüssel zur Zukunft wird endlich gefund…", which is noise next to facts
+            // (UI round, 2026-12-13). Its own line would make the panel taller and push the
+            // action row down, so the fallback is the meta line alone.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    leftPrimary()
+                        .layoutPriority(1)
+                    Spacer(minLength: 24)
+                    if hasTagline, let tagline {
+                        Text(tagline)
+                            .font(.callout)
+                            .italic()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    } else if showPlaceholder {
+                        placeholder
+                    }
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    leftPrimary()
+                    Spacer(minLength: 0)
+                    if showPlaceholder { placeholder }
                 }
             }
         }

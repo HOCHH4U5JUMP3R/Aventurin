@@ -5,6 +5,7 @@ struct CatalogDetailView: View {
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.verticalSizeClass) private var vSizeClass
 
@@ -45,6 +46,9 @@ struct CatalogDetailView: View {
     @State private var selectedCastMember: CastMember?
     /// TMDB collection this movie belongs to; nil for standalone movies and for every series (Sodalite#52).
     @State private var navigateToCollection: SeerrCollectionRef?
+
+    /// The trailer playing: the embedded player on iOS and macOS, the YouTube app on tvOS.
+    @State private var youTubeTrailer: YouTubeTrailer?
 
     /// The request sheet: seasons, options and the confirm, all in one panel (Sodalite#132).
     @State private var showRequestSheet = false
@@ -108,6 +112,7 @@ struct CatalogDetailView: View {
             )
                 .detailCoverPush()
         }
+        .youTubeTrailerPresentation($youTubeTrailer)
         .menuPresentation(isPresented: $showRequestSheet, panel: .plain) {
             SeerrRequestSheet(
                 draft: draft,
@@ -131,6 +136,16 @@ struct CatalogDetailView: View {
             }
         }
         .task { await load() }
+        .task(id: isLiveRefreshing) {
+            guard isLiveRefreshing else { return }
+            await liveRefreshLoop()
+        }
+        .onChange(of: shownMediaInfo) { _, info in
+            // The card this page was opened from keeps the state it was loaded with otherwise.
+            var updated = media
+            updated.mediaInfo = info
+            NotificationCenter.default.post(name: .seerrMediaInfoDidChange, object: updated)
+        }
     }
 
     @ViewBuilder
@@ -194,29 +209,41 @@ struct CatalogDetailView: View {
 
     @ViewBuilder
     private var heroTitle: some View {
-        if isPhonePortrait {
-            // On the narrow phone the year + status badge would steal the title's line and squeeze it
-            // into a sliver that hard-wraps and truncates. Give the title the full width and drop the
-            // year/badge onto their own row beneath it.
-            VStack(alignment: .leading, spacing: 8) {
-                Text(displayTitle)
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                    .fixedSize(horizontal: false, vertical: true)
-                heroTitleMeta
+        VStack(alignment: .leading, spacing: 8) {
+            if isPhonePortrait {
+                // On the narrow phone the year + status badge would steal the title's line and squeeze it
+                // into a sliver that hard-wraps and truncates. Give the title the full width and drop the
+                // year/badge onto their own row beneath it.
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(displayTitle)
+                        .font(.largeTitle)
+                        .fontWeight(.bold)
+                        .fixedSize(horizontal: false, vertical: true)
+                    heroTitleMeta
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    Text(displayTitle)
+                        .font(.largeTitle)
+                        .fontWeight(.bold)
+                    heroTitleMeta
+                    Spacer(minLength: 0)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text(displayTitle)
-                    .font(.largeTitle)
-                    .fontWeight(.bold)
-                heroTitleMeta
-                Spacer(minLength: 0)
+            // The time left sits under the title rather than in the badge, so the badge stays short.
+            if let downloadRemainingProgress {
+                SeerrDownloadRemaining(progress: downloadRemainingProgress)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         // No extra horizontal padding: DetailContentOverlay's hero slot already insets by 50, lining up with the bubble and request button.
+    }
+
+    /// The download whose time left goes under the title: only while the badge itself shows the download.
+    private var downloadRemainingProgress: SeerrDownloadProgress? {
+        guard let status = mediaStatus, status == .processing || status == .partiallyAvailable,
+              let progress = downloadProgress, progress.phase == .downloading else { return nil }
+        return progress
     }
 
     @ViewBuilder
@@ -228,7 +255,7 @@ struct CatalogDetailView: View {
                     .foregroundStyle(.secondary)
             }
             if let status = mediaStatus, status != .unknown {
-                SeerrStatusBadge(status: status)
+                SeerrStatusBadge(status: status, progress: downloadProgress)
             }
         }
     }
@@ -338,6 +365,22 @@ struct CatalogDetailView: View {
             )
             .frame(maxWidth: isPhonePortrait ? .infinity : nil)
             .focusSuppressed(overviewHasFocus && openRequests.isEmpty)
+        }
+
+        if let trailer {
+            GlassActionButton(
+                title: "detail.trailer",
+                systemImage: "play.rectangle",
+                action: { youTubeTrailer = trailer }
+            )
+            .frame(maxWidth: isPhonePortrait ? .infinity : nil)
+            .focusSuppressed(overviewHasFocus)
+        }
+
+        if dependencies.trakt.isConnected, let watchlistTarget {
+            TraktWatchlistButton(target: watchlistTarget)
+                .frame(maxWidth: isPhonePortrait ? .infinity : nil)
+                .focusSuppressed(overviewHasFocus)
         }
 
         // Only offered while a request is actually open. Jellyseerr never revisits a request once it stops moving (its availability sync looks at available titles only), so a title pulled out of Sonarr elsewhere keeps reporting a pipeline state with no way to clear it from here.
@@ -619,6 +662,25 @@ struct CatalogDetailView: View {
         movieDetail?.displayYear ?? tvDetail?.displayYear ?? media.displayYear
     }
 
+    /// TMDB's first YouTube trailer, or a teaser when there is none. Nil on a tvOS without the
+    /// YouTube app, which is the only way it can play there.
+    private var trailer: YouTubeTrailer? {
+        guard YouTubeTrailerPlayback.isAvailable else { return nil }
+        return (movieDetail?.relatedVideos ?? tvDetail?.relatedVideos ?? []).youTubeTrailers.first
+    }
+
+    /// Nil until the detail has loaded, so the button never sends a title without its IMDb and TVDB ids.
+    private var watchlistTarget: TraktWatchlistTarget? {
+        guard movieDetail != nil || tvDetail != nil else { return nil }
+        return TraktWatchlistTarget(
+            seerrType: media.mediaType,
+            tmdbID: media.id,
+            externalIDs: movieDetail?.externalIds ?? tvDetail?.externalIds,
+            title: displayTitle,
+            year: displayYear.flatMap(Int.init)
+        )
+    }
+
     private var overview: String? {
         movieDetail?.overview ?? tvDetail?.overview ?? media.overview
     }
@@ -636,8 +698,44 @@ struct CatalogDetailView: View {
         movieDetail?.posterPath ?? tvDetail?.posterPath ?? media.posterPath
     }
 
+    private var currentMediaInfo: SeerrMediaInfo? {
+        movieDetail?.mediaInfo ?? tvDetail?.mediaInfo ?? media.mediaInfo
+    }
+
+    private var downloadProgress: SeerrDownloadProgress? {
+        shownMediaInfo?.downloadProgress
+    }
+
+    /// Seerr still has the movie in flight but Jellyfin already plays it: Seerr only catches up at its
+    /// next library scan, minutes later, and keeps the last queue reading until then.
+    private var isInLibraryAheadOfSeerr: Bool {
+        media.mediaType == .movie && titlePresence == .present
+            && currentMediaInfo?.displayStatus == .processing
+    }
+
+    /// What the page shows, and what it hands back to the cards.
+    private var shownMediaInfo: SeerrMediaInfo? {
+        isInLibraryAheadOfSeerr ? currentMediaInfo?.markedAvailable : currentMediaInfo
+    }
+
+    /// Re-read the detail while the title is on its way, so the badge follows the download and turns
+    /// available without leaving the page. Stops in the background and once the title settles.
+    private var isLiveRefreshing: Bool {
+        guard scenePhase == .active, !isLoading else { return false }
+        return mediaStatus == .processing || downloadProgress != nil
+    }
+
+    private func liveRefreshLoop() async {
+        while !Task.isCancelled {
+            let delay = downloadProgress != nil ? MyRequestsLiveRefresh.fallbackDelay : MyRequestsLiveRefresh.settleDelay
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            await refreshDetailAfterRequest()
+        }
+    }
+
     private var mediaStatus: SeerrMediaStatus? {
-        let info = movieDetail?.mediaInfo ?? tvDetail?.mediaInfo ?? media.mediaInfo
+        let info = shownMediaInfo
         let seerr = info?.displayStatus
         // Jellyfin ground truth: the whole title is gone, so override Seerr's stale "available" badge with .deleted.
         if (seerr == .available || seerr == .partiallyAvailable), titlePresence == .absent {
@@ -765,14 +863,16 @@ struct CatalogDetailView: View {
     private func reconcileAvailability() async {
         guard let userID = appState.activeUser?.id else { return }
         let seerrStatus = movieDetail?.mediaInfo?.status ?? tvDetail?.mediaInfo?.status
-        guard seerrStatus == .available || seerrStatus == .partiallyAvailable else { return }
+        // A movie in flight may already be imported: the library answers before Seerr's next scan does.
+        let mayHaveLanded = media.mediaType == .movie && seerrStatus == .processing
+        guard seerrStatus == .available || seerrStatus == .partiallyAvailable || mayHaveLanded else { return }
 
-        let service = dependencies.jellyfinItemService
+        let service = dependencies.activeItems
         switch media.mediaType {
         case .movie:
             do {
-                let item: JellyfinItem
-                switch try await resolveLibraryItem(userID: userID, types: [.movie]) {
+                let item: MediaItem
+                switch try await resolveLibraryItem(userID: userID, kinds: [.movie]) {
                 case .found(let found): item = found
                 case .gone:
                     titlePresence = .absent
@@ -782,15 +882,21 @@ struct CatalogDetailView: View {
                     titlePresence = .unknown
                     return
                 }
+                // Jellyfin lists a movie only once its file is imported, and the title search carries no media
+                // sources (nil). A detail read does, and an empty list there is a leftover item without a file.
+                if mayHaveLanded {
+                    titlePresence = (item.versions.map { !$0.isEmpty } ?? true) ? .present : .absent
+                    return
+                }
                 // Present only if the matched item carries a real media source; a shell with no file counts as gone.
-                titlePresence = (item.mediaSources?.isEmpty == false) ? .present : .absent
+                titlePresence = (item.versions?.isEmpty == false) ? .present : .absent
             } catch {
                 titlePresence = .unknown
             }
         case .tv:
             do {
-                let series: JellyfinItem
-                switch try await resolveLibraryItem(userID: userID, types: [.series]) {
+                let series: MediaItem
+                switch try await resolveLibraryItem(userID: userID, kinds: [.series]) {
                 case .found(let found): series = found
                 case .gone:
                     titlePresence = .absent
@@ -817,7 +923,7 @@ struct CatalogDetailView: View {
     }
 
     private enum LibraryLookup {
-        case found(JellyfinItem)
+        case found(MediaItem)
         /// Proven deleted.
         case gone
         /// Not found, which is not the same as gone.
@@ -826,8 +932,8 @@ struct CatalogDetailView: View {
 
     /// Jellyseerr's own `jellyfinMediaId` first: it is an exact link, written by the scan that decided this title is available. A 404 on it is real proof the item is gone, which no provider-id guess can give, but only for a user who could see it (`seesWholeLibrary`): a restricted profile gets the same 404 for an item outside its reach.
     /// Only when Seerr carries no link (Overseerr, or an unmatched title) does it fall back to the id-verified title search.
-    private func resolveLibraryItem(userID: String, types: [ItemType]) async throws -> LibraryLookup {
-        let service = dependencies.jellyfinItemService
+    private func resolveLibraryItem(userID: String, kinds: [MediaKind]) async throws -> LibraryLookup {
+        let service = dependencies.activeItems
         let info = movieDetail?.mediaInfo ?? tvDetail?.mediaInfo
         if let linkedID = info?.jellyfinMediaId, !linkedID.isEmpty {
             do {
@@ -841,7 +947,7 @@ struct CatalogDetailView: View {
             tmdbID: media.id,
             tvdbID: tvDetail?.externalIds?.tvdbId,
             imdbID: tvDetail?.externalIds?.imdbId ?? movieDetail?.externalIds?.imdbId,
-            includeItemTypes: types,
+            kinds: kinds,
             searchTerm: tvDetail?.name ?? movieDetail?.title ?? media.displayTitle
         )
         return match.map(LibraryLookup.found) ?? .unresolved

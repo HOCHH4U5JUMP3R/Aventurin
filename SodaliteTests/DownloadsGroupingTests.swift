@@ -10,8 +10,8 @@ struct DownloadsGroupingTests {
         if let series { fields += #","SeriesId":"\#(series)","SeriesName":"Show \#(series)","SeasonId":"\#(series)-\#(season ?? 0)""# }
         if let season { fields += #","ParentIndexNumber":\#(season)"# }
         if let index { fields += #","IndexNumber":\#(index)"# }
-        let item = try! JSONDecoder().decode(JellyfinItem.self, from: Data("{\(fields)}".utf8))
-        let src = try! JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"s"}"#.utf8))
+        let item = try! JSONDecoder().decode(JellyfinItemDTO.self, from: Data("{\(fields)}".utf8)).toMediaItem()
+        let src = try! JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(#"{"Id":"s"}"#.utf8)).toMediaVersion()
         var m = DownloadManifest(itemID: id, seriesID: series, seasonID: series.map { "\($0)-\(season ?? 0)" }, quality: .original,
                                  route: .original, mediaSourceID: "s", audioStreamIndex: nil, playSessionID: nil, state: .queued, createdAt: Date())
         if state != .queued { m.transition(to: .downloading) }

@@ -1,34 +1,44 @@
 import Foundation
 
-/// Sort key for the library grids (Sodalite#78). The raw value is the storage/wire form and must stay
-/// stable; `jellyfinValue` is the server's `SortBy`, which is free to differ.
+/// Sort key for the library grids (Sodalite#78). The raw value is the storage form and must stay
+/// stable; `itemSort` is what the query asks the server to order by, which is free to differ.
 enum LibrarySortKey: String, CaseIterable, Sendable {
     case title
     case releaseDate
     case dateAdded
     case rating
     case runtime
+    /// Series by their newest episode, the order of a Latest Shows row. Not in the menu: only the
+    /// grid behind that row's Show All opens in it (Sodalite#258).
+    case lastEpisodeAdded
+    /// Episodes by show, season and number, the order of the Favorite Episodes row. Not in the menu.
+    case episodeOrder
 
-    var jellyfinValue: String {
+    /// What the sort picker offers. The other keys only open the grid behind a Home row.
+    static let menuChoices: [LibrarySortKey] = [.title, .releaseDate, .dateAdded, .rating, .runtime]
+
+    var itemSort: [ItemSortKey] {
         switch self {
-        case .title: "SortName"
-        case .releaseDate: "PremiereDate"
-        case .dateAdded: "DateCreated"
-        case .rating: "CommunityRating"
-        case .runtime: "Runtime"
+        case .title: [.title]
+        case .releaseDate: [.premiereDate]
+        case .dateAdded: [.dateAdded]
+        case .rating: [.communityRating]
+        case .runtime: [.runtime]
+        case .lastEpisodeAdded: [.lastContentAdded]
+        case .episodeOrder: [.seriesTitle, .parentIndex, .index]
         }
     }
 
     /// Direction a freshly picked key starts in: newest, best and longest first everywhere except the alphabet.
-    var startsDescending: Bool { self != .title }
+    var startsDescending: Bool { self != .title && self != .episodeOrder }
 
     var localizedLabel: String {
         switch self {
-        case .title:
+        case .title, .episodeOrder:
             String(localized: "library.sort.key.title", defaultValue: "Title")
         case .releaseDate:
             String(localized: "library.sort.key.releaseDate", defaultValue: "Release date")
-        case .dateAdded:
+        case .dateAdded, .lastEpisodeAdded:
             String(localized: "library.sort.key.dateAdded", defaultValue: "Date added")
         case .rating:
             String(localized: "library.sort.key.rating", defaultValue: "Rating")
@@ -41,11 +51,11 @@ enum LibrarySortKey: String, CaseIterable, Sendable {
     /// ratings; the same two words for all five would leave the user guessing which end they get.
     func localizedDirection(descending: Bool) -> String {
         switch self {
-        case .title:
+        case .title, .episodeOrder:
             descending
                 ? String(localized: "library.sort.direction.zToA", defaultValue: "Z to A")
                 : String(localized: "library.sort.direction.aToZ", defaultValue: "A to Z")
-        case .releaseDate, .dateAdded:
+        case .releaseDate, .dateAdded, .lastEpisodeAdded:
             descending
                 ? String(localized: "library.sort.direction.newestFirst", defaultValue: "Newest first")
                 : String(localized: "library.sort.direction.oldestFirst", defaultValue: "Oldest first")
@@ -77,11 +87,11 @@ struct LibrarySort: Equatable, Sendable {
     /// Tolerant read for UserDefaults and cloud payloads: a missing value is a fresh install, an
     /// unparsable one a key written by a newer build. Both keep the shipped default rather than
     /// failing the read.
-    init(storedValue: String?) {
-        guard let storedValue else { self = .default; return }
+    init(storedValue: String?, fallback: LibrarySort = .default) {
+        guard let storedValue else { self = fallback; return }
         let parts = storedValue.split(separator: ":", maxSplits: 1)
         guard let rawKey = parts.first, let key = LibrarySortKey(rawValue: String(rawKey)) else {
-            self = .default
+            self = fallback
             return
         }
         self.key = key
@@ -92,26 +102,26 @@ struct LibrarySort: Equatable, Sendable {
         "\(key.rawValue):\(descending ? "desc" : "asc")"
     }
 
-    /// `SortBy` with SortName appended as the tiebreaker. Half a library carries no premiere date, no
+    /// The key with the title appended as the tiebreaker. Half a library carries no premiere date, no
     /// rating or no runtime, and Jellyfin returns those ties in whatever order the query plan hands
     /// over; that order is not stable between requests, so a paginated grid would drop and duplicate
     /// items across page boundaries.
-    var jellyfinSortBy: String {
-        key == .title ? key.jellyfinValue : "\(key.jellyfinValue),SortName"
+    var itemSort: [ItemSortKey] {
+        key == .title ? key.itemSort : key.itemSort + [.title]
     }
 
-    /// One value, not a per-field list: older servers apply a single order to every sort field, so the
-    /// SortName tiebreaker runs Z-A under a descending primary. Deterministic either way, which is all
+    /// One direction, not one per key: older servers apply a single order to every sort field, so the
+    /// title tiebreaker runs Z-A under a descending primary. Deterministic either way, which is all
     /// the tiebreaker is there for.
-    var jellyfinSortOrder: String {
-        descending ? "Descending" : "Ascending"
+    var direction: SortDirection {
+        descending ? .descending : .ascending
     }
 
     /// Applies the choice to a grid query.
-    func applied(to query: ItemQuery) -> ItemQuery {
+    func applied(to query: MediaQuery) -> MediaQuery {
         var copy = query
-        copy.sortBy = jellyfinSortBy
-        copy.sortOrder = jellyfinSortOrder
+        copy.sort = itemSort
+        copy.direction = direction
         return copy
     }
 
@@ -159,8 +169,9 @@ enum LibrarySortStore {
         prefix(scope: scope.scope) + scope.key
     }
 
-    static func sort(_ scope: LibrarySortScope) -> LibrarySort {
-        LibrarySort(storedValue: UserDefaults.standard.string(forKey: storageKey(scope)))
+    /// `fallback` is the grid's own order, for a scope the profile never picked a sort in.
+    static func sort(_ scope: LibrarySortScope, fallback: LibrarySort = .default) -> LibrarySort {
+        LibrarySort(storedValue: UserDefaults.standard.string(forKey: storageKey(scope)), fallback: fallback)
     }
 
     static func setSort(_ sort: LibrarySort, scope: LibrarySortScope) {
@@ -193,7 +204,7 @@ extension LibrarySort {
     /// The client-side order a merged grid needs, matching what the server returns for this sort:
     /// the key in the chosen direction, a missing value as the smallest, SortName as the
     /// tiebreaker. nil only for two items the order cannot tell apart.
-    func orders(_ lhs: JellyfinItem, before rhs: JellyfinItem) -> Bool? {
+    func orders(_ lhs: MediaItem, before rhs: MediaItem) -> Bool? {
         func compare<T: Comparable>(_ l: T?, _ r: T?) -> Bool? {
             switch (l, r) {
             case let (l?, r?): l == r ? nil : (descending ? l > r : l < r)
@@ -208,10 +219,19 @@ extension LibrarySort {
         let primary: Bool?
         switch key {
         case .title: primary = nil
-        case .releaseDate: primary = compare(lhs.premiereDate, rhs.premiereDate)
-        case .dateAdded: primary = compare(lhs.dateCreated, rhs.dateCreated)
+        case .releaseDate: primary = compare(lhs.premiere, rhs.premiere)
+        case .dateAdded: primary = compare(lhs.added, rhs.added)
         case .rating: primary = compare(lhs.communityRating, rhs.communityRating)
-        case .runtime: primary = compare(lhs.runTimeTicks, rhs.runTimeTicks)
+        case .runtime: primary = compare(lhs.runtime, rhs.runtime)
+        case .lastEpisodeAdded: primary = compare(lhs.lastEpisodeAdded, rhs.lastEpisodeAdded)
+        case .episodeOrder:
+            let show = (lhs.seriesName ?? "").localizedStandardCompare(rhs.seriesName ?? "")
+            if show != .orderedSame {
+                primary = descending ? show == .orderedDescending : show == .orderedAscending
+            } else {
+                primary = compare(lhs.parentIndexNumber, rhs.parentIndexNumber)
+                    ?? compare(lhs.indexNumber, rhs.indexNumber)
+            }
         }
         if let primary { return primary }
         let byName = (lhs.sortName ?? lhs.name).localizedStandardCompare(rhs.sortName ?? rhs.name)

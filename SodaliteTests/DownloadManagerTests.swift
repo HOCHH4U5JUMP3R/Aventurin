@@ -15,8 +15,8 @@ struct DownloadManagerTests {
         return (manager, store, transport)
     }
 
-    private func movie(_ id: String) -> JellyfinItem {
-        try! JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(id)","Name":"M","Type":"Movie","RunTimeTicks":36000000000}"#.utf8))
+    private func movie(_ id: String) -> MediaItem {
+        try! JSONDecoder().decodeJellyfinItem(from: Data(#"{"Id":"\#(id)","Name":"M","Type":"Movie","RunTimeTicks":36000000000}"#.utf8))
     }
 
     @Test func enqueueStoresTheSnapshotAndStartsTheTask() async throws {
@@ -161,7 +161,7 @@ struct DownloadManagerTests {
     @Test func enqueueWithoutAChoiceTakesTheBestVersion() async throws {
         let backend = FakeDownloadBackend()
         let (manager, store, transport) = makeManager(backend: backend)
-        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"""
+        let item = try JSONDecoder().decodeJellyfinItem(from: Data(#"""
             {"Id":"a","Name":"M","Type":"Movie","RunTimeTicks":36000000000,"MediaSources":[
             {"Id":"a","MediaStreams":[{"Index":0,"Type":"Video","Width":1920,"Height":1080}]},
             {"Id":"uhd","MediaStreams":[{"Index":0,"Type":"Video","Width":3840,"Height":2160}]}]}
@@ -177,6 +177,37 @@ struct DownloadManagerTests {
         try await manager.enqueue(item: movie("a"), quality: .original)
         #expect(backend.requestedSourceIDs.first == .some(nil))
         #expect(transport.started.first?.request.url?.path == "/Items/a/Download")
+    }
+
+    /// Resume data replays its request, the token included: it may only go back to the address the
+    /// gate admits now. Paused at home and resumed elsewhere, the file starts over from the new address.
+    @Test func resumeDataStaysOnItsAddress() async throws {
+        let backend = FakeDownloadBackend()
+        let (manager, store, transport) = makeManager(backend: backend)
+        transport.resumeDataOnCancel = Data("resume".utf8)
+        try await manager.enqueue(item: movie("a"), quality: .original)
+        await manager.pause(itemID: "a")
+        manager.resume(itemID: "a")
+        #expect(transport.started.count == 2)
+        #expect(transport.started[1].resumeData == Data("resume".utf8))
+
+        await manager.pause(itemID: "a")
+        backend.baseURL = URL(string: "https://other.example")
+        manager.resume(itemID: "a")
+        #expect(transport.started.count == 3)
+        #expect(transport.started[2].resumeData == nil)
+        #expect(transport.started[2].request.url?.host == "other.example")
+        #expect(store.item("a")?.manifest.state == .downloading)
+    }
+
+    @Test func aBaseOnlyMatchesItsOwnAddress() {
+        let base = URL(string: "https://jf.example/jellyfin")!
+        #expect(DownloadPlanner.lies(URL(string: "https://jf.example/jellyfin/Items/a/Download")!, under: base))
+        #expect(DownloadPlanner.lies(URL(string: "https://jf.example:443/jellyfin/Items/a/Download")!, under: base))
+        #expect(!DownloadPlanner.lies(URL(string: "https://jf.example.evil.com/jellyfin/Items/a")!, under: base))
+        #expect(!DownloadPlanner.lies(URL(string: "http://jf.example/jellyfin/Items/a")!, under: base))
+        #expect(!DownloadPlanner.lies(URL(string: "https://jf.example/jellyfinx/Items/a")!, under: base))
+        #expect(!DownloadPlanner.lies(URL(string: "http://192.168.1.5:8096/Items/a")!, under: URL(string: "https://jf.example")!))
     }
 
     @Test func enqueueSeasonAddsEveryEpisodeOnce() async throws {
@@ -197,34 +228,56 @@ final class FakeDownloadBackend: DownloadBackend {
     var transcodingUrl: String?
     var seasonEpisodes: [String] = []
     var killedSessions: [String] = []
-    let baseURL: URL? = URL(string: "https://jf.example")
+    var baseURL: URL? = URL(string: "https://jf.example")
     var userIDOverride: String?
     var userID: String { userIDOverride ?? "usr" }
     let preferredAudioLanguage: String? = nil
     var versionOrder: VersionOrder = .quality
     var canTranscodeVideo = true
 
-    func playbackInfo(itemID: String, profile: [String: Any], mediaSourceID: String?, audioStreamIndex: Int?) async throws -> PlaybackInfoResponse {
+    /// Anchored the way the Jellyfin backend does, on `baseURL`.
+    func transcodeURL(for source: OfferedSource) -> URL? {
+        baseURL.flatMap { jellyfinTranscodeURL(source, base: $0) }
+    }
+
+    func offer(_ request: PlaybackRequest) async throws -> PlaybackOffer {
+        let itemID = request.itemID
+        let mediaSourceID = request.versionID
         if yieldsInPlaybackInfo { try await Task.sleep(for: .milliseconds(20)) }
         if failingItemIDs.contains(itemID) { throw Refused() }
         let tc = transcodingUrl.map { #","TranscodingUrl":"\#($0)""# } ?? ""
         requestedSourceIDs.append(mediaSourceID)
-        let json = #"{"PlaySessionId":"ps-\#(itemID)","MediaSources":[{"Id":"\#(mediaSourceID ?? "src-\(itemID)")","Container":"mkv","Size":1000,"Bitrate":\#(sourceBitrate)\#(tc),"MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc"},{"Index":1,"Type":"Audio","Codec":"aac"}]}]}"#
-        return try JSONDecoder().decode(PlaybackInfoResponse.self, from: Data(json.utf8))
+        let json = #"{"PlaySessionId":"ps-\#(itemID)","MediaSources":[{"Id":"\#(mediaSourceID ?? "src-\(itemID)")","Container":"mkv","Size":1000,"Bitrate":\#(sourceBitrate)\#(tc),"MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc"},{"Index":1,"Type":"Audio","Codec":"aac"}\#(textSubtitle ? #",{"Index":2,"Type":"Subtitle","Codec":"subrip","IsExternal":true}"# : "")]}]}"#
+        let response = try JSONDecoder().decode(PlaybackInfoResponse.self, from: Data(json.utf8))
+        return JellyfinPlaybackRoute.offer(from: response, itemID: itemID)
     }
-    func itemDetail(itemID: String) async throws -> JellyfinItem {
-        try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(itemID)","Name":"x","Type":"Movie","RunTimeTicks":36000000000}"#.utf8))
+    /// Server `UserData` JSON the detail carries, for the progress a new manifest starts from.
+    var detailUserData: String?
+    func itemDetail(itemID: String) async throws -> MediaItem {
+        if itemID == gateResetDuringDetail, let url = baseURL {
+            parkedBaseURL = url
+            baseURL = nil
+        }
+        let userData = detailUserData.map { #","UserData":\#($0)"# } ?? ""
+        let series = itemID == detailSeriesID ? "" : detailSeriesID.map { #","SeriesId":"\#($0)""# } ?? ""
+        return try JSONDecoder().decodeJellyfinItem(from: Data(#"{"Id":"\#(itemID)","Name":"x","Type":"Movie","RunTimeTicks":36000000000\#(userData)\#(series)}"#.utf8))
     }
-    func seasonEpisodes(seriesID: String, seasonID: String) async throws -> [JellyfinItem] {
+    func seasonEpisodes(seriesID: String, seasonID: String) async throws -> [MediaItem] {
         try seasonEpisodes.map {
-            try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#($0)","Name":"e","Type":"Episode","SeriesId":"s","SeasonId":"se","RunTimeTicks":18000000000}"#.utf8))
+            try JSONDecoder().decodeJellyfinItem(from: Data(#"{"Id":"\#($0)","Name":"e","Type":"Episode","SeriesId":"s","SeasonId":"se","RunTimeTicks":18000000000}"#.utf8))
         }
     }
-    func subtitleURL(itemID: String, mediaSourceID: String, stream: MediaStream) -> URL? { nil }
-    func artworkURLs(for item: JellyfinItem) -> [DownloadArtwork: URL] { [:] }
-    func fetch(_ request: URLRequest) async throws -> Data { Data() }
+    /// Like Jellyfin's, nil while the address has not proved itself.
+    func subtitleURL(itemID: String, versionID: String, track: MediaTrack) -> URL? {
+        textSubtitle ? baseURL?.appendingPathComponent("Videos/\(itemID)/Subtitles/\(track.index)/Stream.srt") : nil
+    }
+    func artworkURLs(for item: MediaItem) -> [DownloadArtwork: URL] { [:] }
+    func fetch(_ request: URLRequest) async throws -> Data {
+        fetched.append(request.url)
+        return Data()
+    }
     func availableCapacity() -> Int64? { available }
-    func stopEncoding(playSessionID: String) async { killedSessions.append(playSessionID) }
+    func stopTranscode(_ session: PlaybackSessionHandle) async { killedSessions.append(session.rawValue) }
     var allowsCellular = false
     var probedDuration: Double?
     var yieldsInPlaybackInfo = false
@@ -232,6 +285,22 @@ final class FakeDownloadBackend: DownloadBackend {
     var requestedSourceIDs: [String?] = []
     struct Refused: Error {}
     func mediaDuration(of url: URL) async -> Double? { probedDuration }
+
+    /// Sodalite#280: a path callback resets the route gate while this item's detail request is out,
+    /// and the address comes back only through `awaitRouteProof`, unless it never proves again.
+    var gateResetDuringDetail: String?
+    var textSubtitle = false
+    var detailSeriesID: String?
+    private(set) var fetched: [URL?] = []
+    var provesAgain = true
+    private(set) var routeProofWaits = 0
+    private var parkedBaseURL: URL?
+    func awaitRouteProof() async {
+        routeProofWaits += 1
+        guard provesAgain, let parked = parkedBaseURL else { return }
+        baseURL = parked
+        parkedBaseURL = nil
+    }
 }
 
 @MainActor

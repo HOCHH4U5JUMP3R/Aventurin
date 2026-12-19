@@ -8,17 +8,17 @@ final class WatchStatsViewModel {
     /// Items summed so far during the scan, surfaced as live progress.
     var progressCount = 0
 
-    let imageService: JellyfinImageService
+    let imageService: ArtworkService
 
-    private let libraryService: JellyfinLibraryServiceProtocol
+    private let libraryService: LibraryBackend
     private let userID: String
 
     private let pageSize = 500
     private let scanCap = 20_000
 
     init(
-        libraryService: JellyfinLibraryServiceProtocol,
-        imageService: JellyfinImageService,
+        libraryService: LibraryBackend,
+        imageService: ArtworkService,
         userID: String
     ) {
         self.libraryService = libraryService
@@ -34,8 +34,8 @@ final class WatchStatsViewModel {
             async let totalMovies = count(types: [.movie], playedOnly: false)
             async let playedEpisodes = count(types: [.episode], playedOnly: true)
             async let totalEpisodes = count(types: [.episode], playedOnly: false)
-            async let rewatched = fetchRail(sortBy: "PlayCount", rewatchedOnly: true)
-            async let recent = fetchRail(sortBy: "DatePlayed", rewatchedOnly: false)
+            async let rewatched = fetchRail(sort: [.playCount], rewatchedOnly: true)
+            async let recent = fetchRail(sort: [.datePlayed], rewatchedOnly: false)
 
             let scan = try await runScan()
 
@@ -61,28 +61,28 @@ final class WatchStatsViewModel {
 
     // MARK: - Cheap count
 
-    private func count(types: [ItemType], playedOnly: Bool) async throws -> Int {
-        var q = ItemQuery(fields: "")  // no per-item payload needed for a count
-        q.includeItemTypes = types
-        q.limit = 0
-        if playedOnly { q.filters = ["IsPlayed"] }
+    private func count(types: [MediaKind], playedOnly: Bool) async throws -> Int {
+        var q = MediaQuery(fields: .minimal)  // no per-item payload needed for a count
+        q.kinds = types
+        q.page = .offset(start: nil, limit: 0)
+        if playedOnly { q.states = [.played] }
         let resp = try await libraryService.getItems(userID: userID, query: q)
-        return resp.totalRecordCount
+        return resp.total ?? resp.items.count
     }
 
     // MARK: - Rails
 
-    private func fetchRail(sortBy: String, rewatchedOnly: Bool) async throws -> [JellyfinItem] {
-        var q = ItemQuery(fields: JellyfinEndpoint.homeRowFields)
-        q.includeItemTypes = [.movie, .episode]
-        q.filters = ["IsPlayed"]
-        q.sortBy = sortBy
-        q.sortOrder = "Descending"
-        q.limit = 12
+    private func fetchRail(sort: [ItemSortKey], rewatchedOnly: Bool) async throws -> [MediaItem] {
+        var q = MediaQuery(fields: .row)
+        q.kinds = [.movie, .episode]
+        q.states = [.played]
+        q.sort = sort
+        q.direction = .descending
+        q.page = .first(12)
         let resp = try await libraryService.getItems(userID: userID, query: q)
         if rewatchedOnly {
             // Genuine rewatches only, so the rail isn't just "everything watched".
-            return resp.items.filter { ($0.userData?.playCount ?? 0) > 1 }
+            return resp.items.filter { ($0.userState?.playCount ?? 0) > 1 }
         }
         return resp.items
     }
@@ -103,27 +103,29 @@ final class WatchStatsViewModel {
         var seriesIDs = Set<String>()
         var start = 0
         var capped = false
+        // A server without offsets (Silo) hands out the next page's cursor instead.
+        let byCursor = !libraryService.pagesByOffset
+        var cursor: String?
 
         while true {
-            var q = ItemQuery(fields: "Genres")  // runtime / seriesId / userData ride along free
-            q.includeItemTypes = [.movie, .episode]
-            q.filters = ["IsPlayed"]
-            q.sortBy = "DatePlayed"
-            q.sortOrder = "Descending"
-            q.limit = pageSize
-            q.startIndex = start
+            var q = MediaQuery(fields: ItemFields.minimal.adding(.genres))  // runtime / seriesId / userData ride along free
+            q.kinds = [.movie, .episode]
+            q.states = [.played]
+            q.sort = [.datePlayed]
+            q.direction = .descending
+            q.page = byCursor ? .cursor(cursor, limit: pageSize) : .offset(start: start, limit: pageSize)
             let resp = try await libraryService.getItems(userID: userID, query: q)
             if resp.items.isEmpty { break }
 
             for item in resp.items {
-                let plays = Int64(max(item.userData?.playCount ?? 1, 1))
-                if let ticks = item.runTimeTicks {
-                    seconds += (ticks / 10_000_000) * plays
+                let plays = Int64(max(item.userState?.playCount ?? 1, 1))
+                if let runtime = item.runtime {
+                    seconds += runtime.components.seconds * plays
                 }
                 if let genres = item.genres {
                     for g in genres { genreCounts[g, default: 0] += 1 }
                 }
-                if item.type == .episode, let sid = item.seriesId {
+                if item.kind == .episode, let sid = item.seriesId {
                     seriesIDs.insert(sid)
                 }
             }
@@ -132,8 +134,13 @@ final class WatchStatsViewModel {
             progressCount = start
 
             if start >= scanCap { capped = true; break }
-            if start >= resp.totalRecordCount { break }
-            if resp.items.count < pageSize { break }
+            if let total = resp.total, start >= total { break }
+            if byCursor {
+                guard let next = resp.nextCursor else { break }
+                cursor = next
+            } else if resp.items.count < pageSize {
+                break
+            }
         }
 
         let top = genreCounts

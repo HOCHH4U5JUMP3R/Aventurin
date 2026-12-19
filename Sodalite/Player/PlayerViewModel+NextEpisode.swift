@@ -39,8 +39,18 @@ extension PlayerViewModel {
         Task { await fetchNextEpisode() }
     }
 
-    static func nextDownloadedEpisode(after item: JellyfinItem, in pool: [DownloadedItem]) -> DownloadedItem? {
-        guard let series = item.seriesId, let season = item.parentIndexNumber, let index = item.indexNumber else { return nil }
+    static func nextDownloadedEpisode(after item: MediaItem, in pool: [DownloadedItem]) -> DownloadedItem? {
+        guard let series = item.seriesId, let season = item.parentIndexNumber else { return nil }
+        guard let index = item.indexNumber else {
+            // A date-based show (no episode numbers) has no gap to detect offline: the next air date
+            // that is on the device is the one to play, which is what a week downloaded for a trip
+            // wants.
+            let sameSeason = pool.filter {
+                $0.snapshot.item.seriesId == series && $0.snapshot.item.parentIndexNumber == season
+            }
+            guard let next = EpisodeSuccession.next(after: item, in: sameSeason.map(\.snapshot.item)) else { return nil }
+            return sameSeason.first { $0.snapshot.item.id == next.id }
+        }
         // Only the IMMEDIATE successor: with E1 and E5 downloaded, E1 must not skip to E5. Without a
         // server nothing says whether a season has more episodes, so a season boundary is never
         // crossed offline; online the server names the successor and it plays from the device when
@@ -59,8 +69,9 @@ extension PlayerViewModel {
         let current = item
         let currentID = item.id
 
-        // Strict physical ordering, see EpisodeSuccession.
-        guard let currentSeasonID = item.seasonId, item.indexNumber != nil else { return }
+        // Strict physical ordering, see EpisodeSuccession. An episode without an index still has a
+        // successor there when it carries an air date (date-based shows).
+        guard let currentSeasonID = item.seasonId, EpisodeSuccession.canAdvance(from: item) else { return }
 
         do {
             let episodes = try await playbackService.getEpisodes(
@@ -107,30 +118,30 @@ extension PlayerViewModel {
         guard !hasWarmedSuccessor, !isLiveSession, let next = nextEpisode else { return }
         guard NextEpisodePolicy.shouldWarmSuccessor(
             outroStartSeconds: outroSegment?.startSeconds,
-            sourceTime: player.sourceTime,
+            sourceTime: itemSourceTime,
             remainingSeconds: remainingSeconds
         ) else { return }
         hasWarmedSuccessor = true
         Task { [weak self] in await self?.warmSuccessor(next) }
     }
 
-    func warmSuccessor(_ next: JellyfinItem) async {
+    func warmSuccessor(_ next: MediaItem) async {
         // A downloaded successor needs no PlaybackInfo and no stream to warm.
         if downloadStore?.completedItem(next.id) != nil { return }
         // Read once, before the await: a rung picked while this is in flight must not relabel a
         // response fetched at the old cap.
         let quality = effectiveStreamingQuality
-        guard let info = try? await playbackService.getPlaybackInfo(
+        guard let offer = try? await playbackService.offer(PlaybackRequest(
             itemID: next.id, userID: userID,
-            profile: DirectPlayProfile.current(maxStreamingBitrate: quality.maxStreamingBitrate)
-        ) else { return }
+            capabilities: .aetherEngine(maxStreamingBitrate: quality.maxStreamingBitrate), purpose: .stream
+        )) else { return }
         // Minutes pass at most, but the successor can still move underneath this: an episode picked
         // from the season list replaces it, and a response naming the old one would then put its
         // source id under the new item's path, which the server answers with a 400 (Sodalite#71).
         guard nextEpisode?.id == next.id else { return }
-        cachedPlaybackInfo = PrefetchedPlaybackInfo(itemID: next.id, quality: quality, response: info)
-        guard let source = PlaybackStreamSelection.defaultSource(in: info) else { return }
-        await PlaybackStreamSelection.warm(itemID: next.id, source: source, using: playbackService)
+        cachedPlaybackInfo = PrefetchedPlaybackInfo(itemID: next.id, quality: quality, offer: offer)
+        guard let source = PlaybackStreamSelection.defaultSource(in: offer) else { return }
+        await PlaybackStreamSelection.warm(source, using: playbackService, preloads: preloadsStreams())
     }
 
     /// Starts the auto-advance timer. `from` is always clock-derived (`NextEpisodePolicy.countdownStart`),
@@ -227,7 +238,7 @@ extension PlayerViewModel {
         cancellables.removeAll()
 
         // The shared close: Trakt stop, notification, shelf refresh and encode kill, fire-and-forget so a slow server cannot stall the switch (DrHurt #12).
-        makeServerSessionClose(positionTicks: completionAwarePositionTicks, refreshesShelf: false)()
+        makeServerSessionClose(position: completionAwarePosition, refreshesShelf: false)()
 
         // Do NOT call player.stop(): a full stop tears down the native AVPlayer, and AVKit fails to re-register its Now-Playing session against a swapped player, blanking the CC widget (issue #15). engine.load(newURL) reloads in place, preserving the AVPlayer across the seam.
         LogTap.shared.note("[NextEp] reload_in_place (no engine stop)")
@@ -242,7 +253,7 @@ extension PlayerViewModel {
     /// How much of the per-session state a reset wipes.
     enum SessionResetScope {
         /// The player moves to another item (auto-advance, queue, season picker).
-        case itemSwitch(to: JellyfinItem)
+        case itemSwitch(to: MediaItem)
         /// The same item loads again from a stopped engine (outage retry, rung switch, item recovery).
         case sameItemReload
     }
@@ -256,7 +267,24 @@ extension PlayerViewModel {
         resetTrackState(clearsStreams: scope.isItemSwitch)
         // The engine comes back at 1.0x; the speed badge must match it instead of the prior session's rate.
         activeSpeedIndex = 2
+        // Every new session starts its own picture scan (Sodalite#118). A same-item reload keeps the
+        // area, which seeds the next scan, so its look-ahead carries on where this one stopped.
+        stopPictureAreaScan()
+        if pictureAreaScanState == .scanning { pictureAreaScanState = .idle }
+        pictureChoiceCarries = !scope.isItemSwitch
+        // Every scope can bring a new play session id, and the reports must not ride the old one.
+        currentPlaybackSession = nil
+        streamTimeline = nil
+        routeSubtitleMethod = nil
+        openedRoute = nil
+        recoversLostSession = false
+        pausesAfterReopen = false
+        burnReopenAfterLoad = false
         guard case .itemSwitch(let newItem) = scope else { return }
+        // The next item's route can be direct play; until it lands, a pick goes to the engine.
+        lastRouteServesHLSPlaylist = false
+        lostRecoveriesThisItem = 0
+        burnedSubtitleIndex = nil
 
         item = newItem
         localDownload = downloadStore?.completedItem(newItem.id)
@@ -270,6 +298,13 @@ extension PlayerViewModel {
         )
         advanceSessionGeneration()
         startFromBeginning = true
+        // The outgoing episode's area keeps the zoom across the swap and until the new episode's own
+        // scan answers, so a scope series does not flash its bars at every episode. Display only: a
+        // seeded scan would skip sampling and could crop a wider episode.
+        provisionalPictureArea = detectedPictureArea ?? provisionalPictureArea
+        detectedPictureArea = nil
+        pictureAreaScanState = .idle
+        pictureAreaScanURL = nil
         // A response the successor warm fetched for THIS item is the one thing worth carrying across
         // the switch: it is exactly what the seam would otherwise ask the server for again while the
         // viewer waits on a black screen. Anything naming another item still goes, for the reason
@@ -304,7 +339,7 @@ extension PlayerViewModel {
         remainingSeconds = 0
         remainingSampledAt = nil
         lastDisplayedSecond = -1
-        resumePositionTicks = 0
+        resumePosition = .zero
         resumeOverrideSeconds = nil
         outageResumeSeconds = nil
         serverConfirmedUnreachable = false
@@ -329,10 +364,10 @@ extension PlayerViewModel {
             externalEngineTrackIDs = [:]
             activeAudioIndex = nil
         }
-        cancelSubtitleLoad()
         subtitleCues = []
         activeSubtitleIndex = nil
         activeSubtitleCodec = nil
+        subtitleLoadingDidChange(false)
         secondarySubtitleCues = []
         activeSecondarySubtitleIndex = nil
         // Silent forced fallback is per-item (streams + audio language); the next load re-resolves it.
@@ -375,7 +410,7 @@ extension PlayerViewModel {
 
     // MARK: - Season Episode Picker
 
-    /// Loads the current season's episodes (sorted by indexNumber) into `seasonEpisodes` for the transport-bar picker. No-ops for items without a series + season.
+    /// Loads the current season's episodes (in disc order, see `EpisodeSuccession.inDiscOrder`) into `seasonEpisodes` for the transport-bar picker. No-ops for items without a series + season.
     func loadSeasonEpisodes() async {
         guard let seriesID = item.seriesId,
               let seasonID = item.seasonId else {
@@ -386,7 +421,7 @@ extension PlayerViewModel {
             let episodes = try await playbackService.getEpisodes(
                 seriesID: seriesID, seasonID: seasonID, userID: userID
             )
-            seasonEpisodes = episodes.sorted { ($0.indexNumber ?? .max) < ($1.indexNumber ?? .max) }
+            seasonEpisodes = EpisodeSuccession.sortedInDiscOrder(episodes)
         } catch {
             #if DEBUG
             print("[SeasonPicker] Fetch failed: \(error)")
@@ -413,7 +448,7 @@ extension PlayerViewModel {
         cancellables.removeAll()
 
         // The shared close: Trakt stop, notification, shelf refresh and encode kill, fire-and-forget so a slow server cannot stall the switch (DrHurt #12).
-        makeServerSessionClose(positionTicks: completionAwarePositionTicks, refreshesShelf: false)()
+        makeServerSessionClose(position: completionAwarePosition, refreshesShelf: false)()
 
         // No player.stop() (mirrors playNextEpisode): engine.load(newURL) reloads in place so AVKit's Now-Playing session survives the seam (issue #15).
         resetSessionState(.itemSwitch(to: target))

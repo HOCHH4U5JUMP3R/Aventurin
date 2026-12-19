@@ -5,8 +5,8 @@ private let restoreLogger = Logger(subsystem: "de.superuser404.Sodalite", catego
 
 /// Routing verdict from SessionRestorer.restore(); AppRouter maps it onto AppState + launchPickerServer and runs the Seerr sync where wanted.
 enum RestoreOutcome {
-    /// Restored end-to-end: enter as `user` (keychain-bootstrapped, policy: nil, so caller kicks the /Users/Me refresh). Always followed by a Seerr sync.
-    case authenticated(server: JellyfinServer, user: JellyfinUser)
+    /// Restored end-to-end: enter as `user` (keychain-bootstrapped, permissions: nil, so caller kicks the /Users/Me refresh). Always followed by a Seerr sync.
+    case authenticated(server: JellyfinServer, user: UserProfile)
     /// Land in the launch picker. `syncSeerr` true for the full-restore multi-profile route (Seerr is profile-independent and should be ready), false for repair / missing-user routes.
     case picker(server: JellyfinServer, syncSeerr: Bool)
     /// Nothing restorable: AppRouter falls through to ServerDiscoveryView.
@@ -64,7 +64,7 @@ struct SessionRestorer {
 
             guard let target else { return .discovery }
             // Point the client at the known host so the picker's avatar fetches + any LoginView hit the right server (token unrecoverable here, host URL is enough). Route-aware so a dual-slot server lands on its last-known route, not the internal slot.
-            env.setClientBaseURL(env.preferredURL(for: target))
+            env.setClientBaseURL(env.preferredURL(for: target), server: target)
             return .picker(server: target, syncSeerr: false)
         }
 
@@ -84,20 +84,28 @@ struct SessionRestorer {
             return .picker(server: server, syncSeerr: false)
         }
 
-        // primaryImageTag is optional (no custom avatar = initials). Re-stamping the canonical key from the remembered blob also covers JellySeeTV migrations predating the activeUserImageTag entry.
+        // A Silo PIN profile asks its PIN on every launch too; its stored proof alone never enters
+        // it (review I1). The picker asks and then enters.
+        if rememberedForActive?.asksServerPIN == true {
+            return .picker(server: server, syncSeerr: true)
+        }
+
+        // The avatar is optional (no custom avatar = initials). Re-stamping the canonical key from the remembered blob also covers JellySeeTV migrations predating the activeUserImageTag entry.
         let imageTag: String? = {
             guard let rememberedForActive else { return env.loadActiveUserImageTag() }
             guard let tag = rememberedForActive.imageTag, !tag.isEmpty else { return nil }
             if tag != env.loadActiveUserImageTag() { env.saveActiveUserImageTag(tag) }
             return tag
         }()
-        let restored = JellyfinUser(
+        let restored = UserProfile(
             id: userID,
             name: userName,
             serverID: server.id,
             hasPassword: nil,
-            primaryImageTag: imageTag,
-            policy: nil
+            // An account profile's avatar is an address, not a Jellyfin tag.
+            avatar: imageTag.flatMap { rememberedForActive?.renamed(userName, imageTag: $0).avatar }
+                ?? imageTag.map { .user(id: userID, tag: $0) },
+            permissions: nil
         )
 
         // Migrate pre-0.3.0 sessions into remembered-profiles (legacy installs only persisted the active session, so "Add another profile" would show the current user with no entry to filter by).
@@ -136,15 +144,17 @@ struct SessionRestorer {
            let defaultID = pinnedDefaultID,
            let target = remembered.first(where: { $0.id == defaultID }) {
             if target.id != userID {
+                // A Silo PIN profile asks its PIN when it is entered, which only the picker does.
+                guard !target.asksServerPIN else { return .picker(server: server, syncSeerr: true) }
                 try? env.switchToUser(target, server: server)
             }
-            let user = JellyfinUser(
+            let user = UserProfile(
                 id: target.id,
                 name: target.name,
                 serverID: server.id,
                 hasPassword: nil,
-                primaryImageTag: target.imageTag,
-                policy: nil
+                avatar: target.avatar,
+                permissions: nil
             )
             return .authenticated(server: server, user: user)
         } else if remembered.count > 1 {

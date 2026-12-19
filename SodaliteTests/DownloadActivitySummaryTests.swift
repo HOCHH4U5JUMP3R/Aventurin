@@ -5,8 +5,8 @@ import Testing
 @MainActor
 struct DownloadActivitySummaryTests {
     private func d(_ id: String, _ state: DownloadState, expected: Int64?, received: Int64 = 0) -> DownloadedItem {
-        let item = try! JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(id)","Name":"x","Type":"Movie"}"#.utf8))
-        let src = try! JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"s"}"#.utf8))
+        let item = try! JSONDecoder().decode(JellyfinItemDTO.self, from: Data(#"{"Id":"\#(id)","Name":"x","Type":"Movie"}"#.utf8)).toMediaItem()
+        let src = try! JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(#"{"Id":"s"}"#.utf8)).toMediaVersion()
         var m = DownloadManifest(itemID: id, seriesID: nil, seasonID: nil, quality: .original, route: .original,
                                  mediaSourceID: "s", audioStreamIndex: nil, playSessionID: nil, state: .queued, createdAt: Date())
         m.expectedBytes = expected
@@ -18,6 +18,7 @@ struct DownloadActivitySummaryTests {
         case .failed: m.transition(to: .failed)
         case .paused: m.transition(to: .paused)
         case .missingOnServer: m.complete(); m.transition(to: .missingOnServer)
+        case .preparing: m.transition(to: .preparing)
         }
         return DownloadedItem(manifest: m, snapshot: DownloadSnapshot(item: item, series: nil, season: nil, source: src),
                               directory: URL(fileURLWithPath: "/x"))

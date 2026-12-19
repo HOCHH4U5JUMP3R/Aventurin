@@ -5,10 +5,10 @@ struct LibraryRow: View {
     let titleKey: LocalizedStringKey
     /// A heading the user typed, shown as is instead of `titleKey`.
     var verbatimTitle: String? = nil
-    let libraries: [JellyfinLibrary]
+    let libraries: [MediaLibrary]
     /// A suffix for the tile name, the server's when two servers share a library name (Sodalite#85).
-    var label: (JellyfinLibrary) -> String? = { _ in nil }
-    let onSelect: (JellyfinLibrary) -> Void
+    var label: (MediaLibrary) -> String? = { _ in nil }
+    let onSelect: (MediaLibrary) -> Void
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.shellPaysLeadingInset) private var shellPaysLeading
@@ -17,7 +17,7 @@ struct LibraryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             (verbatimTitle.map { Text(verbatim: $0) } ?? Text(titleKey))
-                .font(.title3)
+                .font(.rowHeading)
                 .fontWeight(.semibold)
                 .padding(.leading, metrics.rowLeading(shellPaysLeading: shellPaysLeading))
                 .padding(.trailing, metrics.rowInset)
@@ -40,9 +40,11 @@ struct LibraryRow: View {
     }
 }
 
-private struct LibraryTile: View {
-    let library: JellyfinLibrary
+struct LibraryTile: View {
+    let library: MediaLibrary
     let label: String?
+    /// A grid's own tile size (the My Media tab, Sodalite#270); nil is the row's.
+    var fixedSize: CGSize? = nil
     let action: () -> Void
 
     /// The server is in the corner badge, so the name stays the library's own.
@@ -52,7 +54,7 @@ private struct LibraryTile: View {
     @Environment(\.horizontalSizeClass) private var hSizeClass
     // The shared 16:9 tile size (see LayoutMetrics.landscapeSize).
     private var size: CGSize {
-        LayoutMetrics.current(hSizeClass)
+        fixedSize ?? LayoutMetrics.current(hSizeClass)
             .tileSize(cardScale: dependencies.appearancePreferences.cardScale)
     }
 
@@ -67,7 +69,7 @@ private struct LibraryTile: View {
     var body: some View {
         ArtworkTile(
             title: drawsNameOverArtwork ? name : nil,
-            artworkURL: dependencies.jellyfinImageService.libraryArtworkURL(for: library),
+            artworkURL: dependencies.artworkService.libraryArtworkURL(for: library),
             size: size,
             serverBadge: label,
             action: action
@@ -93,13 +95,13 @@ private struct LibraryTile: View {
         .accessibilityLabel([library.name, label].compactMap { $0 }.joined(separator: ", "))
     }
 
-    private func symbol(for library: JellyfinLibrary) -> String {
+    private func symbol(for library: MediaLibrary) -> String {
         switch MyMediaLibraries.aggregateType(library) {
         case .movie: return HomeRowType.allMovies.systemImage
         case .series: return HomeRowType.allSeries.systemImage
         default: break
         }
-        return switch library.libraryType {
+        return switch library.type {
         case .movies: "film"
         case .tvshows: "tv"
         case .homevideos: "video"

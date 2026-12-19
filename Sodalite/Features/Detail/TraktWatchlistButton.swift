@@ -2,21 +2,30 @@ import SwiftUI
 
 /// Adds the title to the Trakt watchlist or takes it off. Only shown while Trakt is connected.
 struct TraktWatchlistButton: View {
-    let item: JellyfinItem
+    let target: TraktWatchlistTarget?
 
     @Environment(\.dependencies) private var dependencies
     @State private var errorText: String?
 
+    init(item: MediaItem) {
+        target = TraktWatchlistTarget(item: item)
+    }
+
+    init(target: TraktWatchlistTarget) {
+        self.target = target
+    }
+
     var body: some View {
         let trakt = dependencies.trakt
-        let onList = trakt.isOnWatchlist(item)
+        let onList = target.map(trakt.isOnWatchlist) ?? false
         GlassActionButton(
             title: onList ? "trakt.watchlist.remove" : "trakt.watchlist.add",
             systemImage: onList ? "bookmark.fill" : "bookmark",
             action: {
                 Task {
                     do {
-                        try await trakt.setOnWatchlist(item, !onList)
+                        guard let target else { throw TraktError.notConnected }
+                        try await trakt.setOnWatchlist(target, !onList)
                     } catch {
                         errorText = ErrorText.user(for: error)
                     }
@@ -31,5 +40,25 @@ struct TraktWatchlistButton: View {
         } message: {
             Text(verbatim: errorText ?? "")
         }
+    }
+}
+
+extension DetailMoreAction {
+    /// The watchlist toggle as a row of the detail page's More panel.
+    @MainActor
+    static func traktWatchlist(item: MediaItem, trakt: TraktService) -> DetailMoreAction {
+        let target = TraktWatchlistTarget(item: item)
+        let onList = target.map(trakt.isOnWatchlist) ?? false
+        return DetailMoreAction(
+            id: .traktWatchlist,
+            title: onList ? "trakt.watchlist.remove" : "trakt.watchlist.add",
+            systemImage: onList ? "bookmark.fill" : "bookmark",
+            trailing: onList ? String(localized: "common.on") : nil,
+            failureTitle: "settings.trakt.title",
+            perform: {
+                guard let target else { throw TraktError.notConnected }
+                try await trakt.setOnWatchlist(target, !onList)
+            }
+        )
     }
 }

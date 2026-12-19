@@ -35,7 +35,9 @@ final class ServerAddressEntryViewModel {
                 id: info.id,
                 name: info.serverName,
                 url: url,
-                version: info.version
+                version: info.version,
+                kind: info.kind,
+                backend: info.backend
             )
             showLogin = true
         case .failure(.certificateUntrusted(let host, let fingerprint)):

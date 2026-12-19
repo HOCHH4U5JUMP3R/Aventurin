@@ -36,6 +36,11 @@ extension PlayerViewModel {
         return animated ? .lineArt : .automatic
     }
 
+    /// Sodalite#282: EWA Lanczos on every load, VOD and live. The engine runs it only where the ratio
+    /// repeats (720p and 1080p to 4K) and keeps the separable Lanczos-3 elsewhere and after an overrun,
+    /// so the host decides nothing. The same value on every load keeps the chip's reload allowed.
+    static let ewaLanczos = EWALanczosSettings()
+
     /// The live paths have no series to ask: a programme's own genres decide.
     var liveUpscaleScaler: UpscaleScaler {
         effectiveEnhancedUpscaling && preferences.lineArtUpscaling && Self.isAnimation(genres: item.genres ?? [])
@@ -79,18 +84,6 @@ extension PlayerViewModel {
         if stageDisabled { return nil }
         if isUpscaling || override == true { return .on }
         return nil
-    }
-
-    /// Filled while the stage runs, outline once the viewer turned it off, as the setting's own glyph.
-    var upscaleChipIcon: String {
-        upscaleToggleState == .off ? "wand.and.sparkles" : "wand.and.sparkles.inverse"
-    }
-
-    var upscaleChipLabel: String {
-        switch upscaleToggleState {
-        case .off: String(localized: "player.upscaling.off", defaultValue: "Upscaling Off")
-        case .on, nil: String(localized: "player.upscaling.on", defaultValue: "Upscaling On")
-        }
     }
 
     func toggleUpscaling() {

@@ -9,17 +9,27 @@ struct UserPickerView: View {
     var addMode: Bool = false
     var onCompletion: (() -> Void)? = nil
 
-    @State private var users: [JellyfinUser] = []
+    @State private var users: [UserProfile] = []
     @State private var isLoading = true
     @State private var errorMessage: String?
-    @State private var selectedUser: JellyfinUser?
+    @State private var selectedUser: UserProfile?
     @State private var manualLogin = false
     /// True when /Users/Public returned profiles but all are already remembered: empty state says so instead of "no users visible".
     @State private var allProfilesAlreadyAdded = false
-    /// This picker's own client (see `DependencyContainer.makeSignInClient`); never the live one.
-    @State private var signInClient: JellyfinClient?
+    /// This picker's own backend (see `DependencyContainer.makeSignInBackend`); never the live one.
+    @State private var signInBackend: (any MediaBackend)?
 
     var body: some View {
+        // A Silo account signs in first and brings its profiles with it; there is no public list
+        // of users to pick from, so the sign-in is the whole screen.
+        if server.backend == .silo {
+            LoginView(server: server, addMode: addMode, onCompletion: onCompletion)
+        } else {
+            userList
+        }
+    }
+
+    private var userList: some View {
         screen
             .task {
                 await loadUsers()
@@ -90,7 +100,7 @@ struct UserPickerView: View {
                     spacing: 24
                 ) {
                     ForEach(users) { user in
-                        UserPickerCard(user: user, baseURL: signInClient?.baseURL) {
+                        UserPickerCard(user: user, baseURL: signInBackend?.baseURL) {
                             selectedUser = user
                         }
                     }
@@ -173,7 +183,7 @@ struct UserPickerView: View {
                         spacing: 32
                     ) {
                         ForEach(users) { user in
-                            UserPickerCard(user: user, baseURL: signInClient?.baseURL) {
+                            UserPickerCard(user: user, baseURL: signInBackend?.baseURL) {
                                 selectedUser = user
                             }
                         }
@@ -288,11 +298,11 @@ struct UserPickerView: View {
         // Probed rather than guessed, because the last route that worked is not the one that works
         // from here: away from home the LAN slot has to lose to the external one, and nothing else
         // in the sign-in flow asks.
-        let client = signInClient ?? dependencies.makeSignInClient(for: server)
-        signInClient = client
-        await dependencies.resolveSignInRoute(for: server, client: client)
+        let backend = signInBackend ?? dependencies.makeSignInBackend(for: server)
+        signInBackend = backend
+        await dependencies.resolveSignInRoute(for: server, backend: backend)
         do {
-            let fetched = try await JellyfinAuthService(client: client).getPublicUsers()
+            let fetched = try await backend.auth.getPublicUsers()
             // Hide already-remembered profiles (re-adding overwrites the same entry). No-op on first login; re-auth a stale token by forgetting first (long-press).
             let remembered = Set(
                 dependencies.listRememberedUsers(serverID: server.id).map(\.id)
@@ -309,7 +319,7 @@ struct UserPickerView: View {
 // MARK: - Card
 
 private struct UserPickerCard: View {
-    let user: JellyfinUser
+    let user: UserProfile
     let baseURL: URL?
     let action: () -> Void
 
@@ -354,6 +364,6 @@ private struct UserPickerCard: View {
     /// another server, and an avatar needs none.
     private var profileImageURL: URL? {
         guard let baseURL else { return nil }
-        return dependencies.profileAvatarURL(userID: user.id, tag: user.primaryImageTag, baseURL: baseURL)
+        return dependencies.profileAvatarURL(user.avatar, baseURL: baseURL)
     }
 }

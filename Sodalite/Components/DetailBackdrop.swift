@@ -932,3 +932,15 @@ private struct ScrollHintLayer: View {
             hasSettled: hasSettled))
     }
 }
+
+/// Width of the title, metadata and synopsis column over a detail page's backdrop, the left half of
+/// the screen as in Infuse.
+enum DetailTextColumn {
+    static var maxWidth: CGFloat {
+        #if os(tvOS)
+        1000
+        #else
+        640
+        #endif
+    }
+}

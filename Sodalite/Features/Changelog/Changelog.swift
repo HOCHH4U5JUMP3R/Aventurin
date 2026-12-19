@@ -4,6 +4,114 @@ import Foundation
 /// WhatsNewView fires once on first launch after update; group highlights by kind (.new / .improve / .fix).
 enum Changelog {
     static let entries: [ChangelogEntry] = [
+        // MARK: 1.2.0
+        ChangelogEntry(
+            version: "1.2.0",
+            highlights: [
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.emby.title",
+                    "changelog.1_2_0.emby.body",
+                    icon: "server.rack"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.silo.title",
+                    "changelog.1_2_0.silo.body",
+                    icon: "externaldrive.connected.to.line.below"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.plex.title",
+                    "changelog.1_2_0.plex.body",
+                    icon: "play.rectangle.on.rectangle"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.sound.title",
+                    "changelog.1_2_0.sound.body",
+                    icon: "headphones"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.bitstream.title",
+                    "changelog.1_2_0.bitstream.body",
+                    icon: "cable.connector"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.picture.title",
+                    "changelog.1_2_0.picture.body",
+                    icon: "rectangle.expand.vertical"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.downloads.title",
+                    "changelog.1_2_0.downloads.body",
+                    icon: "arrow.down.circle"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.metadataEditor.title",
+                    "changelog.1_2_0.metadataEditor.body",
+                    icon: "pencil"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.home.title",
+                    "changelog.1_2_0.home.body",
+                    icon: "house"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.detailPages.title",
+                    "changelog.1_2_0.detailPages.body",
+                    icon: "info.circle"
+                ),
+                ChangelogHighlight(
+                    .improve,
+                    "changelog.1_2_0.playback.title",
+                    "changelog.1_2_0.playback.body",
+                    icon: "capsule"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.subtitles.title",
+                    "changelog.1_2_0.subtitles.body",
+                    icon: "captions.bubble"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.search.title",
+                    "changelog.1_2_0.search.body",
+                    icon: "magnifyingglass"
+                ),
+                ChangelogHighlight(
+                    .new,
+                    "changelog.1_2_0.requests.title",
+                    "changelog.1_2_0.requests.body",
+                    icon: "tray.and.arrow.down"
+                ),
+                ChangelogHighlight(
+                    .improve,
+                    "changelog.1_2_0.largePlaylists.title",
+                    "changelog.1_2_0.largePlaylists.body",
+                    icon: "antenna.radiowaves.left.and.right"
+                ),
+                ChangelogHighlight(
+                    .improve,
+                    "changelog.1_2_0.look.title",
+                    "changelog.1_2_0.look.body",
+                    icon: "paintbrush"
+                ),
+                ChangelogHighlight(
+                    .improve,
+                    "changelog.1_2_0.devices.title",
+                    "changelog.1_2_0.devices.body",
+                    icon: "ipad.and.iphone"
+                ),
+            ]
+        ),
         // MARK: 1.1.1
         ChangelogEntry(
             version: "1.1.1",

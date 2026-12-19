@@ -97,8 +97,19 @@ final class PlayerViewModel {
 
     var controlsFocus: ControlsFocus = .progressBar
     var trackDropdown: TrackDropdown = .none {
-        didSet { if case .audio = oldValue { applyAudioShapingAfterMenu() } }
+        didSet {
+            if case .audio = oldValue { applyAudioShapingAfterMenu() }
+            switch trackDropdown {
+            case .subtitle, .secondarySubtitle: break
+            default: subtitleMenuSecondaryLatch = nil
+            }
+        }
     }
+    /// Whether the open tvOS subtitle menu carries its Secondary row, decided when it opened. The row
+    /// depends on the active track, which a launch pick or a search download can change under an
+    /// open menu, and the remote's highlight is a row index: a row appearing or vanishing above it
+    /// would make Select act on its neighbour. Cleared with the menu by `trackDropdown`.
+    private(set) var subtitleMenuSecondaryLatch: Bool?
     /// The iOS audio panel, which is the touch layout's own state; see `isAudioMenuOpen`.
     var audioPanelOpen = false {
         didSet { if oldValue { applyAudioShapingAfterMenu() } }
@@ -114,14 +125,14 @@ final class PlayerViewModel {
     enum SubtitleSearchState: Equatable {
         case idle
         case loading
-        case results([RemoteSubtitleInfo])
+        case results([RemoteSubtitleCandidate])
         case empty
         case downloading(id: String)
         case error(String)
         /// Download POST accepted but track not attached by the time polling stopped (slow CDN).
         /// Carries the requested subtitle + the external streams that existed before the download so
         /// "Try again" re-checks without re-downloading. `message` is the localized pending copy.
-        case downloadTimedOut(info: RemoteSubtitleInfo, before: [ExternalSubtitleSignature], message: String)
+        case downloadTimedOut(info: RemoteSubtitleCandidate, before: [ExternalSubtitleSignature], message: String)
     }
 
     var subtitleSearchVisible = false
@@ -197,7 +208,7 @@ final class PlayerViewModel {
     /// the launch item behind it. Computed in one place so the panel and the section cursor cannot disagree.
     var statsSourceFacts: PlaybackSourceFacts {
         PlaybackSourceFacts.resolve(
-            session: activePlaybackSource, item: item, selectedMediaSourceID: mediaSourceID)
+            session: activeVersion, item: item, selectedMediaSourceID: mediaSourceID)
     }
 
     /// Which stats sections have content, for both the panel and the Up/Down cursor. Engine first on the
@@ -206,7 +217,7 @@ final class PlayerViewModel {
     var statsSectionAvailability: Set<Int> {
         let facts = statsSourceFacts
         let hasEngineAudio = player.audioTracks.contains { $0.id == player.activeAudioTrackIndex }
-        let hasChannelDetail = liveChannel != nil || liveRoute != nil || activeLiveStreamID != nil
+        let hasChannelDetail = liveChannel != nil || liveRoute != nil || activeLiveTuner != nil
         return StatsSection.available(
             hasVideo: player.sourceVideoWidth > 0
                 || player.sourceVideoCodecName != nil
@@ -239,7 +250,7 @@ final class PlayerViewModel {
         case secondarySubtitle(highlighted: Int) // 0=Off, 1..=secondarySubtitleCandidates
         case speed(highlighted: Int)    // index into PlayerViewModel.speedOptions
         case quality(highlighted: Int)  // index into PlayerViewModel.pickerQualities
-        case picture(highlighted: Int)  // index into PlaybackPreferences.PictureMode.allCases
+        case picture(highlighted: Int)  // index into PictureChoice.all
     }
 
     var isDropdownOpen: Bool { trackDropdown != .none }
@@ -254,6 +265,12 @@ final class PlayerViewModel {
         let subtitleStreamIndex: Int?
         let secondarySubtitleStreamIndex: Int?
         let speedIndex: Int
+        /// Set by an audio pick under a transcode (Sodalite#253): the new language runs the automatic
+        /// subtitle rule over the carried pick, as an in-place audio switch does.
+        var reappliesSubtitleRule = false
+        /// The Jellyfin audio stream playing when the reload was asked for. A transcode names it in
+        /// PlaybackInfo, a direct play hands it to the engine before the first frame.
+        var audioStreamIndex: Int? = nil
     }
 
     var pendingSessionCarry: SessionCarry?
@@ -302,12 +319,37 @@ final class PlayerViewModel {
 
     /// Audio tracks in picker order (container-default first); picker UI indexes here, not `player.audioTracks`.
     var displayAudioTracks: [TrackInfo] {
-        let tracks = player.audioTracks
+        let tracks = transcodeAudioTracks ?? player.audioTracks
         return tracks.filter { $0.isDefault } + tracks.filter { !$0.isDefault }
     }
 
+    /// Sodalite#253: Jellyfin's HLS master carries only the audio PlaybackInfo named, so the engine
+    /// lists one track and the menu offered no other language. Under a streamed transcode the menu is
+    /// the source's own audio list instead, keyed by Jellyfin index, and a pick reopens the transcode
+    /// with that index. nil everywhere else.
+    var transcodeAudioTracks: [TrackInfo]? {
+        guard servesOneAudioPerTranscode else { return nil }
+        let streams = TrackSelectionMatcher.jellyfinAudioStreams(activeVersion?.tracks)
+        guard !streams.isEmpty else { return nil }
+        return streams.map { TrackSelectionMatcher.audioTrackInfo($0, id: $0.index) }
+    }
+
+    /// A transcoded download keeps one audio track in its file, and live has its own retune path.
+    /// A copy into a server-written playlist (`servesHLSPlaylist`) is a direct stream that carries one
+    /// audio just the same.
+    var servesOneAudioPerTranscode: Bool {
+        (activePlayMethod == .transcode || lastRouteServesHLSPlaylist)
+            && !isLiveSession && !isLocalSession && !isPlayingPreroll
+    }
+
+    /// The Jellyfin index of the audio the transcode carries (`servedAudioStreamIndex`).
+    var transcodedAudioStreamIndex: Int? {
+        Self.servedAudioStreamIndex(requestedAudioTrack: activePlaybackSource?.requestedAudioTrack,
+                                    streams: activeVersion?.tracks)
+    }
+
     /// Subtitle streams in picker order (Jellyfin-default first); picker UI indexes here with "Off" at 0, not `subtitleStreams`.
-    var displaySubtitleStreams: [MediaStream] {
+    var displaySubtitleStreams: [MediaTrack] {
         let streams = subtitleStreams
         return streams.filter { $0.isDefault == true } + streams.filter { $0.isDefault != true }
     }
@@ -315,12 +357,29 @@ final class PlayerViewModel {
     /// Row order of the in-player subtitle menu, the one description every consumer reads: the item
     /// builders in both transport bars, the highlight navigation, the Select commit and hold-to-delete.
     /// Live drops the secondary header (a VOD feature) and the search footer (no library item to
-    /// search against).
+    /// search against). The touch picker reads it too since Sodalite#279; it used to build its own rows.
+    ///
+    /// The Secondary row shows only with a second text track to pick, or one to turn off. tvOS used
+    /// to offer it on every title, and on most it opened onto a lone "Off".
     var subtitleMenuRows: [SubtitleMenuRow] {
         SubtitleMenuLayout.rows(streams: displaySubtitleStreams,
-                                supportsSecondary: !isLiveSession,
+                                supportsSecondary: subtitleMenuSecondaryLatch ?? subtitleMenuOffersSecondary,
                                 supportsSearch: supportsSubtitleSearch,
                                 supportsOffset: supportsSubtitleOffset)
+    }
+
+    private var subtitleMenuOffersSecondary: Bool {
+        !isLiveSession && (!secondarySubtitleCandidates.isEmpty || activeSecondarySubtitleIndex != nil)
+    }
+
+    /// The Secondary row's words, in every subtitle menu.
+    var secondarySubtitleMenuLabel: String {
+        guard let idx = activeSecondarySubtitleIndex,
+              let stream = displaySubtitleStreams.first(where: { $0.index == idx }) else {
+            return String(localized: "player.subtitle.secondary.none", defaultValue: "Secondary: Off")
+        }
+        return String(format: String(localized: "player.subtitle.secondary.value", defaultValue: "Secondary: %@"),
+                      TrackDisplayFormatter.subtitleStreamDisplayName(for: stream))
     }
 
     /// The offset only moves subtitles Sodalite draws itself; AVKit's own rendition ignores it.
@@ -368,7 +427,7 @@ final class PlayerViewModel {
 
     /// Streams eligible as SECONDARY track: text codecs only (bitmap can't stack as a companion line),
     /// never the active primary. Picker order matches `displaySubtitleStreams`.
-    var secondarySubtitleCandidates: [MediaStream] {
+    var secondarySubtitleCandidates: [MediaTrack] {
         displaySubtitleStreams.filter { stream in
             stream.index != activeSubtitleIndex && !Self.isBitmapSubtitle(stream)
         }
@@ -381,24 +440,35 @@ final class PlayerViewModel {
         "dvdsub", "dvd_sub", "dvd_subtitle", "vobsub", "xsub",
     ]
 
-    static func isBitmapSubtitle(_ stream: MediaStream) -> Bool {
+    static func isBitmapSubtitle(_ stream: MediaTrack) -> Bool {
         bitmapSubtitleCodecs.contains(stream.codec?.lowercased() ?? "")
     }
 
     /// Whether a subtitle stream reaches the engine as a file of its own rather than out of the played
-    /// stream. An external one always does. Under a transcode an embedded TEXT track does too
-    /// (Sodalite#87): the transcode renumbers the streams, and Jellyfin serves every text track as its
-    /// own file, so it goes the way an external one goes. A bitmap track Jellyfin can only burn in.
-    static func servedAsSidecar(_ stream: MediaStream, playMethod: PlayMethod?) -> Bool {
-        if stream.isExternal == true { return true }
-        return playMethod == .transcode && !isBitmapSubtitle(stream)
+    /// stream. An external one always does, and under a transcode every embedded one does too
+    /// (Sodalite#87): the transcode renumbers the streams, and Jellyfin serves each subtitle stream as
+    /// its own file. Bitmap tracks included (Sodalite#253): PGS comes back as a raw `.sup`, DVD and DVB
+    /// subtitles as a one-track Matroska file, both measured on Jellyfin 12. Left out, a picked PGS
+    /// track went to the SRT loader, got HTTP 400 and showed nothing.
+    static func servedAsSidecar(_ stream: MediaTrack, playMethod: PlayMethod?) -> Bool {
+        stream.isExternal == true || playMethod == .transcode
+    }
+
+    /// The format the engine is told a sidecar has. Jellyfin names PGS `PGSSUB`, which the engine does
+    /// not read as a bitmap format, so it would label the track SubRip; `sup` is the name it knows
+    /// (AE#921). The rest pass through, and the engine sniffs the file anyway.
+    static func sidecarFormatHint(_ stream: MediaTrack) -> String? {
+        switch stream.codec?.lowercased() {
+        case "pgssub", "pgs", "hdmv_pgs_subtitle": return "sup"
+        default: return stream.codec
+        }
     }
 
     /// The engine names an embedded track by its container index, Jellyfin by its place in a list
     /// that starts with the source's external files, so every external stream numbered below an
     /// embedded one pushes its Jellyfin index one place past the container's. A track Jellyfin does
     /// not list carries its engine id in its index already (Sodalite#247).
-    static func embeddedEngineTrackID(forJellyfinIndex index: Int, in streams: [MediaStream]) -> Int {
+    static func embeddedEngineTrackID(forJellyfinIndex index: Int, in streams: [MediaTrack]) -> Int {
         if let engineID = EngineSubtitleInventory.engineTrackID(forMenuIndex: index) { return engineID }
         return index - streams.filter { $0.isExternal == true && $0.index < index }.count
     }
@@ -407,7 +477,7 @@ final class PlayerViewModel {
     /// opened (VOD outside a transcode), the tracks the engine found and Jellyfin does not list join
     /// it (Sodalite#247). A transcode renumbers the streams and serves text tracks as files, so the
     /// engine's table says nothing about Jellyfin's there.
-    func subtitleMenuStreams(from sourceStreams: [MediaStream]) -> [MediaStream] {
+    func subtitleMenuStreams(from sourceStreams: [MediaTrack]) -> [MediaTrack] {
         guard !isLiveSession, !isPlayingPreroll, subtitlePlayMethod != .transcode else {
             return Self.dedupedSubtitleStreams(from: sourceStreams)
         }
@@ -437,11 +507,11 @@ final class PlayerViewModel {
 
     /// Current season's episodes sorted by indexNumber, populated lazily after startPlayback for
     /// the transport-bar episode picker. Empty for movies/single-episode; TransportBar hides button at count <= 1.
-    var seasonEpisodes: [JellyfinItem] = []
+    var seasonEpisodes: [MediaItem] = []
 
     /// Source-container chapters from `item.chapters`, sorted by start position so the scrub-bar
     /// and dropdown iterate in playback order. TransportBar hides the button at count <= 1.
-    var chapters: [ChapterInfo] = []
+    var chapters: [Chapter] = []
 
     /// Original unsorted `item.chapters` index per sorted `chapters` entry (parallel array). The
     /// server's chapter-image endpoint keys on the unsorted container position, so the sort above
@@ -451,6 +521,31 @@ final class PlayerViewModel {
     /// Session-local picture-fill mode, seeded from `PlaybackPreferences.pictureMode` at startPlayback.
     /// Transient override, not persisted; settings owns the global default.
     var pictureMode: PlaybackPreferences.PictureMode = .original
+    /// Sodalite#118: which ratio Fill zooms to. Reset with `pictureMode` at every start, like the
+    /// in-player picture choice always was; `auto` follows `detectedPictureArea`.
+    var fillRatio: FillRatio = .auto
+    /// The previous episode's area, shown until this episode's own scan answers. Never a scan seed.
+    var provisionalPictureArea: PictureArea?
+    /// Where the picture sits inside the frame, once a scan or the cache said so. Per item.
+    var detectedPictureArea: PictureArea?
+    var pictureAreaScanState: PictureAreaScanState = .idle
+    /// The size the picture is shown in, set by the host on layout; `.zero` until then.
+    var pictureSurfaceSize: CGSize = .zero
+    @ObservationIgnored var pictureAreaCache: PictureAreaCache = .shared
+    /// Set by the host while the picture is shown somewhere this screen's zoom does not belong.
+    var pictureZoomSuppressed = false {
+        didSet { if oldValue != pictureZoomSuppressed { applyPictureMode() } }
+    }
+    /// The stills URL the scan reads (the scrub preview's source), nil when the source has none.
+    @ObservationIgnored var pictureAreaScanURL: URL?
+    @ObservationIgnored var pictureAreaTask: Task<Void, Never>?
+    @ObservationIgnored var pictureAreaExtractor: FrameExtractor?
+    @ObservationIgnored var pictureAreaRetries = 0
+    /// Moves with every scan start and stop. A same-item reload keeps the generation, so this is what
+    /// tells a first pass the stop left behind that its answer belongs to no one.
+    @ObservationIgnored var pictureAreaScanID = 0
+    /// Set by a same-item reload: the next session start keeps the viewer's picture pick.
+    @ObservationIgnored var pictureChoiceCarries = false
 
     /// Sodalite#223: the viewer's Enhanced Upscaling choice for this video, nil while it follows the
     /// setting. Survives the reloads of the same video (quality, outage, audio), not an item switch.
@@ -478,13 +573,13 @@ final class PlayerViewModel {
     /// When non-empty, playback advances through this shuffled list instead of the series
     /// successor; current item is `playQueue[queueIndex]`. Reuses the next-episode reload-in-place
     /// path to keep the engine AVPlayer alive across items (issue #15).
-    var playQueue: [JellyfinItem] = []
+    var playQueue: [MediaItem] = []
     /// Index of the current item in `playQueue` (launch item = 0; `playNextEpisode()` increments).
     var queueIndex: Int = 0
 
     var isQueuePlayback: Bool { !playQueue.isEmpty }
 
-    var nextEpisode: JellyfinItem?
+    var nextEpisode: MediaItem?
     var showNextEpisodeOverlay = false
     var nextEpisodeCountdown = 10
     /// What the countdown started FROM, so the ring can draw a fraction. Not the fixed default: the
@@ -589,10 +684,10 @@ final class PlayerViewModel {
     @ObservationIgnored var lastDisplayedSecond: Int = -1
 
     // Intro + outro + recap markers and commercial breaks, all from Jellyfin Media Segments / intro-skipper plugin in one call.
-    var introSegment: MediaSegment?
-    var outroSegment: MediaSegment?
-    var recapSegment: MediaSegment?
-    var commercialSegments: [MediaSegment] = []
+    var introSegment: Range<Duration>?
+    var outroSegment: Range<Duration>?
+    var recapSegment: Range<Duration>?
+    var commercialSegments: [Range<Duration>] = []
     /// The segment the player currently offers to skip (intro, recap or a break), nil when there is nothing to
     /// skip. Shows the skip pill even when controls are closed, and carries the seek target.
     var activeSkipSegment: ActiveSkipSegment?
@@ -621,7 +716,7 @@ final class PlayerViewModel {
 
     // MARK: - Dependencies
 
-    var item: JellyfinItem {
+    var item: MediaItem {
         didSet { applySubtitleOffsetReach() }
     }
     let player: AetherEngine
@@ -649,10 +744,24 @@ final class PlayerViewModel {
         return ratio.isFinite && ratio > 0 ? CGFloat(ratio) : 1
     }
 
-    let playbackService: JellyfinPlaybackServiceProtocol
+    let playbackService: MediaPlaybackBackend
+    /// The backend `playbackService` belongs to, for the chapter images and the player's artwork, so
+    /// they come from the same address and token as the stream. The launcher hands in its session's
+    /// backend. Only without one is it looked up by the playback service, which finds nothing once
+    /// a Combine secondary was rebuilt. Held for the session, so a server that leaves Combine
+    /// mid-session keeps its pictures. nil for a test double.
+    let mediaBackend: (any MediaBackend)?
+    /// Stats for Nerds names Plex's relay, but only for a session that runs on the live connection,
+    /// the one the route pass measured; a Combine secondary has its own route.
+    /// A reader, like `serverReachability`: the route pass may move to or off the relay mid-session.
+    let plexRelayReader: () -> Bool
+    var playsOverPlexRelay: Bool { plexRelayReader() }
+    /// The server's "Preload Video" switch for the next-episode warm (Sodalite#277). A reader, so a
+    /// change in Settings during a binge counts at the next episode.
+    let preloadsStreams: () -> Bool
     /// Only the replaced-item lookup needs it, and only for movies (an episode resolves through the
     /// playback service's own season query). Nil where no caller passes one: live, previews.
-    let itemService: JellyfinItemServiceProtocol?
+    let itemService: ItemsBackend?
     let userID: String
     /// Name of the server this session runs against, for the error sentences that identify it.
     let serverName: String
@@ -663,7 +772,7 @@ final class PlayerViewModel {
     let serverReachability: () -> ServerReachability
     var startFromBeginning: Bool
     /// Detail-screen prefetch, saving the first round trip. Bound to the id it was fetched for and
-    /// consumed only through `matching(item.id)`: the response supplies `MediaSourceId` while the
+    /// consumed only through `matching(item.id)`. The offer supplies `MediaSourceId` while the
     /// path carries `item.id`, and Jellyfin answers a crossed pair HTTP 400 (Sodalite#71).
     var cachedPlaybackInfo: PrefetchedPlaybackInfo?
     let preferences: PlaybackPreferences
@@ -742,7 +851,7 @@ final class PlayerViewModel {
     /// Position the outage interrupted, so "Try again" resumes there instead of at the item's last
     /// server-side progress report (which is up to 10s stale, and a dead server never received the last one).
     @ObservationIgnored var outageResumeSeconds: Double?
-    /// Set by a retry; overrides the resume position `startPlayback()` would take from `item.userData`.
+    /// Set by a retry; overrides the resume position `startPlayback()` would take from `item.userState`.
     @ObservationIgnored var resumeOverrideSeconds: Double?
     /// Stall time before the connection chip appears. Long enough that an ordinary segment-boundary
     /// hiccup never shows it.
@@ -763,18 +872,16 @@ final class PlayerViewModel {
     func chapterThumbnail(forIndex index: Int) async -> CGImage? {
         guard chapters.indices.contains(index) else { return nil }
         let chapter = chapters[index]
-        if let tag = chapter.imageTag, !tag.isEmpty,
-           let url = playbackService.buildChapterImageURL(
-               itemID: item.id,
-               chapterIndex: chapterImageIndices[index],
-               imageTag: tag,
-               maxWidth: 320
+        if let tag = chapter.image?.tag, !tag.isEmpty,
+           let url = mediaBackend?.artworkURL(
+               .chapter(itemID: item.id, index: chapterImageIndices[index], tag: tag),
+               maxWidth: 320, maxHeight: nil
            ),
            let image = await Self.loadServerChapterImage(from: url) {
             return image
         }
         guard let frameExtractor else { return nil }
-        let seconds = chapter.startSeconds
+        let seconds = chapter.start.inSeconds
         return await chapterStillQueue.run {
             await frameExtractor.thumbnail(at: seconds, maxWidth: 320)
         }
@@ -813,7 +920,7 @@ final class PlayerViewModel {
     /// picker is built from Jellyfin `MediaStreams`, and bitmap tracks select through the engine's own
     /// full-budget side-demuxer by absolute container index, so a routing probe that skips a PGS track loses
     /// nothing. Transcode sessions get a clean HLS stream with no sparse-track tail, so they keep the default.
-    nonisolated static func remoteDirectPlayProbeBudget(method: PlayMethod, source: PlaybackMediaSource) -> (probesize: Int64?, maxAnalyzeDuration: Int64?) {
+    nonisolated static func remoteDirectPlayProbeBudget(method: PlayMethod, source: MediaVersion) -> (probesize: Int64?, maxAnalyzeDuration: Int64?) {
         switch method {
         case .transcode:
             return (nil, nil)
@@ -830,6 +937,8 @@ final class PlayerViewModel {
     // MARK: - Internal State
 
     var cancellables = Set<AnyCancellable>()
+    /// `timelineGapSeek`, for the life of the player rather than one load (see `init`).
+    @ObservationIgnored private var gapSeekSubscription: AnyCancellable?
     var progressTimer: Task<Void, Never>?
     var progressReportOnDemandTask: Task<Void, Never>?
     var controlsTimer: Task<Void, Never>?
@@ -853,7 +962,7 @@ final class PlayerViewModel {
     /// can cancel it before `player.load()`; untracked it would resume after stopPlayback's
     /// player.stop() and restart playback behind a dismissed player (audio runs until app restart).
     var loadTask: Task<Void, Never>?
-    /// Late fetch of the `detailFields` a slim launch item arrived without (Sodalite#94).
+    /// Late fetch of the detail field level a slim launch item arrived without (Sodalite#94).
     @ObservationIgnored private var detailEnrichmentTask: Task<Void, Never>?
     /// Latched by `stopPlayback()`; startPlayback resets it at entry and re-checks after every await
     /// so a teardown racing an in-flight load (incl. next-episode / season-picker tasks, not loadTask
@@ -905,25 +1014,72 @@ final class PlayerViewModel {
         playedWhileReportsHeld = true
     }
     var hasReportedStart = false
+    /// What the server said when it ended this session (Silo: paused too long, or an administrator).
+    /// Set once, right before the player stops; the host closes on it and shows it as a notice.
+    var serverEndedNotice: String?
+    /// The host's close for a session the server ended, with the notice to show where the player was
+    /// opened from. The Mac player watches `serverEndedNotice` instead.
+    @ObservationIgnored var onServerEndedPlayback: ((String) -> Void)?
+    /// A reopen after the server lost the session is under way; if it fails, the player leaves.
+    @ObservationIgnored var recoversLostSession = false
+    /// The viewer was paused when the server lost the session: the reopened one pauses on its first frame.
+    @ObservationIgnored var pausesAfterReopen = false
+    /// Recoveries of a lost session for the item playing now, and for this player as a whole.
+    @ObservationIgnored var lostRecoveriesThisItem = 0
+    @ObservationIgnored var lostRecoveriesThisLaunch = 0
+    /// The route's stream when its zero is not the item's (a copy remux started at a resume point).
+    /// The clock, the reports and every seek go through it, so the rest of the player stays in item time.
+    @ObservationIgnored var streamTimeline: StreamTimeline?
+    /// `.transcode` while the route serves every subtitle as a sidecar without being a transcode
+    /// (Silo's remux): the subtitle side then behaves as it does under a transcode.
+    @ObservationIgnored var routeSubtitleMethod: PlayMethod?
+    /// The subtitle the server burns into this item's stream (ruling R21): a pick with no sidecar URL
+    /// under a transcode or a server-written playlist. Every same-item reload asks for it again; a
+    /// route that is neither, an item switch, or the viewer turning it off drops it.
+    @ObservationIgnored var burnedSubtitleIndex: Int?
+    /// An automatic pick during the load asked for a burn; the load reopens with it once its tracks
+    /// resolved (`reopenForAutomaticBurnIfPending`).
+    @ObservationIgnored var burnReopenAfterLoad = false
+    /// The newest session a route open started (Silo opens one per load), until a close takes it
+    /// over. A reload that opens the next one releases this one, and so does a teardown that came
+    /// while it was opening. nil on Jellyfin, whose routes open no session.
+    @ObservationIgnored var openedRouteSession: PlaybackSession?
+    /// The route the current load opened, so a refusal of its stream can be read for what it means
+    /// on this backend (`MediaPlaybackBackend.notice(forRefusal:of:)`).
+    @ObservationIgnored var openedRoute: PlaybackRoute? {
+        didSet { if let openedRoute { lastRouteServesHLSPlaylist = openedRoute.servesHLSPlaylist } }
+    }
+    /// Kept like `activePlayMethod` while a reload has cleared `openedRoute`. Read off `openedRoute`,
+    /// an audio pick that landed between the reopen and the new route went to the engine, which has
+    /// one audio to offer, and the server was never asked for the pick. Kept across a same-item
+    /// reload for that reason; an item switch clears it (`resetSessionState`).
+    @ObservationIgnored var lastRouteServesHLSPlaylist = false
     /// The last play/pause state sent to Trakt, keyed by item so an auto-advance starts clean.
     var traktScrobbleState: (itemID: String, playing: Bool)?
     var hasStartedPlaying = false
     /// Resume position, used as minimum for progress reports so Jellyfin doesn't reset progress on early stop.
-    var resumePositionTicks: Int64 = 0
+    var resumePosition: Duration = .zero
     var mediaSourceID: String = ""
-    /// The `MediaSource` this session is actually playing, exactly as PlaybackInfo returned it. The launch
+    /// The media source this session is actually playing, exactly as PlaybackInfo returned it. The launch
     /// item is not a reliable description of it: episode rows arrive from a slim list query that carries no
     /// `MediaSources` and no `MediaStreams` at all (movies come from a detail fetch that does), so anything
     /// reading container metadata off `item` shows a full readout for a film and a half-empty one for an
     /// episode of the same library. Nil only on the remembered-URL live shortcut, which reaches the tuner
     /// without asking Jellyfin anything, and where the engine's own published source identity answers instead.
-    var activePlaybackSource: PlaybackMediaSource?
+    var activePlaybackSource: OfferedSource? {
+        didSet { activeVersion = activePlaybackSource?.version }
+    }
+    /// The file this session plays. That is the version of `activePlaybackSource`, or for a download,
+    /// which asks the server nothing, the version its snapshot stored.
+    private(set) var activeVersion: MediaVersion?
     var playSessionID: String?
+    /// Backs `playbackSession`, which rebuilds it when the item, version or server session changes.
+    @ObservationIgnored var currentPlaybackSession: PlaybackSession?
     var activePlayMethod: PlayMethod = .directPlay
     /// Sodalite#81: the route that decides which subtitle tracks are sidecars. The play method for a
     /// stream; for a download, the route the FILE came from (a transcoded file keeps its text tracks
     /// only as sidecars, while it is reported and loaded as direct play).
-    var subtitlePlayMethod: PlayMethod { localSubtitleMethod ?? activePlayMethod }
+    var subtitlePlayMethod: PlayMethod { localSubtitleMethod ?? routeSubtitleMethod ?? activePlayMethod }
     /// Set only by a local session; every other session maps subtitles by its play method, as before.
     var localSubtitleMethod: PlayMethod?
     /// The rung this player session streams at (Sodalite#87). Resolved once, on the first
@@ -936,13 +1092,18 @@ final class PlayerViewModel {
     @ObservationIgnored var pendingAudioStreamIndex: Int?
     /// The source a rung switch reopens, so the stream indexes above apply to it (Sodalite#87).
     @ObservationIgnored var pendingMediaSourceID: String?
-    var subtitleStreams: [MediaStream] = []
+    var subtitleStreams: [MediaTrack] = []
     /// Every stream of the played source, external ones included: what an embedded subtitle's
     /// Jellyfin index is converted against (`embeddedEngineTrackID`).
-    @ObservationIgnored var sourceMediaStreams: [MediaStream] = []
+    @ObservationIgnored var sourceMediaStreams: [MediaTrack] = []
     /// Lowercased Jellyfin codec of the active subtitle ("ass"/"ssa"/"subrip"/...), nil when off.
     /// The overlay reads it to gate the raw-ASS-event-line stripper.
     var activeSubtitleCodec: String?
+    /// The picked subtitle has been loading for longer than `SubtitleLoadingHint.delay`. Read through
+    /// `overlayCues`, which then shows one line saying so.
+    var subtitleLoadingHintVisible = false
+    @ObservationIgnored var subtitleLoadingHintTask: Task<Void, Never>?
+    @ObservationIgnored var subtitleLoadingHintDelay = SubtitleLoadingHint.delay
     /// Disc parity: forced captions render even while the user's subtitles are OFF. The engine
     /// silently decodes a forced source (`activeSubtitleIndex` stays nil, picker shows "Off"); the
     /// cue mirror filters to `isForced` when the source is a full bitmap track (AE#146). Resolved
@@ -962,15 +1123,6 @@ final class PlayerViewModel {
     /// (AetherEngine#48): sidecar headers publish asynchronously (unlike embedded TrackInfo), so
     /// activation waits for the first non-nil value. Cancelled on track change / deactivate.
     @ObservationIgnored private var sidecarASSHeaderCancellable: AnyCancellable?
-    /// In-flight transcode-path SRT load (server extraction can take up to 120s). Cancelled when the
-    /// user switches or disables the subtitle track so a stale load can't clobber the new selection.
-    @ObservationIgnored private var subtitleLoadTask: Task<Void, Never>?
-
-    func cancelSubtitleLoad() {
-        subtitleLoadTask?.cancel()
-        subtitleLoadTask = nil
-    }
-
     /// Live only: the automatic subtitle pick runs once per session, when the engine's track list
     /// first arrives. A latch rather than a time guard, so a republished list cannot override a pick
     /// the user has made since.
@@ -1028,8 +1180,8 @@ final class PlayerViewModel {
 
     /// True for a live channel (not VOD); gates DVR transport, disables resume / chapters / next-episode.
     private(set) var isLiveSession = false
-    /// Jellyfin tuner handle for the current live stream; captured on load, released on teardown. Nil for VOD.
-    var activeLiveStreamID: String?
+    /// Tuner handle for the current live stream; captured on load, released on teardown. Nil for VOD.
+    var activeLiveTuner: LiveTunerHandle?
     /// Sodalite#147: set when a backgrounding closed this session server-side. A session whose tuner
     /// is gone has nothing left to resume onto, so the foreground return has to be a tune whatever
     /// the engine's own bookkeeping says. Cleared by the host when it arms the next release.
@@ -1039,7 +1191,7 @@ final class PlayerViewModel {
     var isAtLiveEdge: Bool = true
     var behindLiveSeconds: Double = 0
     /// Channel for live sessions. Nil for VOD. `resetLiveSessionState` is its only writer.
-    var liveChannel: JellyfinChannel?
+    var liveChannel: Channel?
     /// Sodalite#173: the channels Up/Down steps through, fetched in the background per live session.
     var zapLineup: LiveChannelLineup?
     /// Net presses since the last tune; 0 when idle.
@@ -1065,15 +1217,17 @@ final class PlayerViewModel {
     /// What is on air right now, as far as this session knows. Seeded with the programme that was on
     /// at tune time and kept current by `startFollowingLiveProgram` (#96), because `item` is built
     /// from it and the title above the picture reads `item`.
-    var liveProgram: JellyfinProgram?
+    var liveProgram: Program?
     /// Sodalite#104: the guide around the playhead, sorted by start, so the rail can frame the block
     /// the viewer is inside and name what follows it. A live session can sit an hour behind the edge,
     /// which is a different programme from the one on air.
-    var liveProgramWindow: [JellyfinProgram] = []
+    var liveProgramWindow: [Program] = []
     /// Wakes at the programme's end and asks what took its place. Nil for VOD.
     var liveProgramFollow: Task<Void, Never>?
     /// Live-TV service for tuner lifecycle (PlayerViewModel+Live). Nil for VOD.
-    let liveTvService: JellyfinLiveTvServiceProtocol?
+    let liveTvService: LiveTVBackend?
+    /// Opens and closes the live streams. It is the Live TV service unless a test hands in its own. Nil for VOD.
+    let livePlayback: LivePlaybackServing?
     /// Latched by `observeLiveEdge()` so a retune (re-runs `loadLiveStream`) can't stack duplicate sinks.
     var hasLiveEdgeObservers = false
     /// Retune guard for `handleLiveSourceReset`: in-flight retune swallows further resets; per-session
@@ -1113,12 +1267,13 @@ final class PlayerViewModel {
     var pendingLiveAudioStreamIndex: Int?
 
     init(
-        item: JellyfinItem,
+        item: MediaItem,
         startFromBeginning: Bool,
-        playbackService: JellyfinPlaybackServiceProtocol,
+        playbackService: MediaPlaybackBackend,
+        mediaBackend: (any MediaBackend)? = nil,
         userID: String,
         preferences: PlaybackPreferences,
-        itemService: JellyfinItemServiceProtocol? = nil,
+        itemService: ItemsBackend? = nil,
         trackMemory: TrackSelectionMemory? = nil,
         spoilerPolicy: SpoilerPolicy = .disabled,
         canTranscodeVideo: Bool = true,
@@ -1126,25 +1281,36 @@ final class PlayerViewModel {
         cachedPlaybackInfo: PrefetchedPlaybackInfo? = nil,
         preferredMediaSourceID: String? = nil,
         launchTrackPick: LaunchTrackPick? = nil,
-        playQueue: [JellyfinItem] = [],
+        playQueue: [MediaItem] = [],
         isLiveSession: Bool = false,
-        liveChannel: JellyfinChannel? = nil,
-        liveProgram: JellyfinProgram? = nil,
-        liveTvService: JellyfinLiveTvServiceProtocol? = nil,
+        liveChannel: Channel? = nil,
+        liveProgram: Program? = nil,
+        liveTvService: LiveTVBackend? = nil,
+        livePlayback: LivePlaybackServing? = nil,
         directStreamMemory: LiveDirectStreamMemory? = nil,
         zapFilter: GuideFilter = .default,
         serverName: String = "",
         serverReachability: @escaping () -> ServerReachability = { .unknown },
+        playsOverPlexRelay: (() -> Bool)? = nil,
+        preloadsStreams: @escaping () -> Bool = { true },
         localDownload: DownloadedItem? = nil,
         downloadStore: DownloadStore? = nil,
         engine: AetherEngine? = nil,
-        sharedOutputRole: SharedOutputRole = .primary
+        sharedOutputRole: SharedOutputRole = .primary,
+        container: DependencyContainer = .shared
     ) {
         self.item = item
         self.player = engine ?? DependencyContainer.playerEngine
         self.sharedOutputRole = sharedOutputRole
         self.startFromBeginning = startFromBeginning
         self.playbackService = playbackService
+        let resolvedBackend = mediaBackend ?? container.backend(serving: playbackService)
+        self.mediaBackend = resolvedBackend
+        self.plexRelayReader = playsOverPlexRelay ?? { [weak container] in
+            guard let container, container.isOnPlexRelay, let resolvedBackend else { return false }
+            return resolvedBackend.connection === container.liveConnection
+        }
+        self.preloadsStreams = preloadsStreams
         self.userID = userID
         self.preferences = preferences
         self.itemService = itemService
@@ -1163,12 +1329,20 @@ final class PlayerViewModel {
         self.liveChannel = liveChannel
         self.liveProgram = liveProgram
         self.liveTvService = liveTvService
+        self.livePlayback = livePlayback ?? liveTvService
         self.directStreamMemory = directStreamMemory
         self.zapFilter = zapFilter
         self.serverName = serverName
         self.serverReachability = serverReachability
         self.localDownload = localDownload
         self.downloadStore = downloadStore
+        // A seek before a Silo remux's start, from the app or from AVKit, Control Center and the lock
+        // screen: that part is not in the stream, so a new server session opens at the target. Armed
+        // here, not with the per-load subscriptions, because the engine can report one while a load or
+        // a reopen is still in flight, and AVPlayer then waits in the gap until someone acts.
+        gapSeekSubscription = player.timelineGapSeek
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] target in self?.handleTimelineGapSeek(target) }
     }
 
     nonisolated static func clearsSharedFontCacheOnStop(isMultiviewTile: Bool) -> Bool { !isMultiviewTile }
@@ -1191,11 +1365,12 @@ final class PlayerViewModel {
     /// Chapters sorted by start position, each entry paired with its index in the server's original
     /// array (chapter image URLs address that array, not the sorted one). The API documents
     /// start-position order but some legacy taggers emit out of sequence.
-    static func orderedChapters(from chapters: [ChapterInfo]?) -> (chapters: [ChapterInfo], imageIndices: [Int]) {
+    static func orderedChapters(from chapters: [Chapter]?) -> (chapters: [Chapter], imageIndices: [Int]) {
         let ordered = (chapters ?? [])
             .enumerated()
-            .sorted { $0.element.startPositionTicks < $1.element.startPositionTicks }
-        return (ordered.map(\.element), ordered.map(\.offset))
+            .filter { !$0.element.isMarker }
+            .sorted { $0.element.start < $1.element.start }
+        return (ordered.map(\.element), ordered.map { $0.element.index ?? $0.offset })
     }
 
     /// Single owner for the chapter arrays: the load reads them off the launch item, a late detail
@@ -1206,16 +1381,16 @@ final class PlayerViewModel {
         chapterImageIndices = ordered.imageIndices
     }
 
-    /// Whether the item still owes us the fields only `detailFields` requests.
+    /// Whether the item still owes us the fields only the detail field level requests.
     ///
     /// Chapters and the trickplay manifest ride on the item, and every route that starts an episode
     /// (the series Play button, an episode row, an auto-advance, the in-player season picker) hands
-    /// over a list item fetched with `episodeListFields` or `homeRowFields`, neither of which names
+    /// over a list item fetched with `episodeListFields` or the row field level, neither of which names
     /// them. Movies looked immune only because their detail screen plays the item it fetched itself.
     ///
     /// `nil` is "never requested" and `[]` is the server answering "this file has none", so keeping
     /// them apart spares a chapterless file a round-trip on every launch (Sodalite#94).
-    static func needsDetailEnrichment(item: JellyfinItem, isLive: Bool) -> Bool {
+    static func needsDetailEnrichment(item: MediaItem, isLive: Bool) -> Bool {
         // A live item is synthesised from the channel plus its EPG program; there is no library item
         // behind it, and the live load path shows no chapter UI at all.
         guard !isLive else { return false }
@@ -1243,20 +1418,20 @@ final class PlayerViewModel {
         }
     }
 
-    private func applyEnrichedDetail(_ detail: JellyfinItem) {
+    private func applyEnrichedDetail(_ detail: MediaItem) {
         let hadTrickplay = item.trickplay != nil
         item.applyDetailFields(from: detail)
         applyChapterOrdering()
         // The preview was wired to the local extractor because the launch item carried no manifest;
         // rewire it now the tiles are known instead of leaving the session on the expensive path.
-        if !hadTrickplay, item.trickplay != nil, let source = activePlaybackSource {
+        if !hadTrickplay, item.trickplay != nil, let source = activeVersion {
             configureScrubPreview(source: source)
         }
     }
 
     /// Server trickplay tiles when the item carries a manifest, the local extractor / cache stills
     /// otherwise. One owner, because a late detail fetch has to be able to re-run the same decision.
-    private func configureScrubPreview(source: PlaybackMediaSource) {
+    private func configureScrubPreview(source: MediaVersion) {
         let trickplayTileSet = TrickplayTileSet(
             trickplay: item.trickplay, mediaSourceID: source.id, targetWidth: 320)
         if !isLocalSession, Self.shouldUseServerTrickplay(
@@ -1266,7 +1441,7 @@ final class PlayerViewModel {
             let itemID = item.id
             let service = playbackService
             let tiles = TrickplayTileStore(tileSet: tileSet) { index in
-                service.buildTrickplayTileURL(itemID: itemID, width: tileSet.width, tileIndex: index)
+                service.trickplayTileURL(itemID: itemID, width: tileSet.width, tileIndex: index)
             }
             scrubPreview.configure(serverTiles: tiles, enabled: preferences.showScrubPreview)
             if preferences.showScrubPreview {
@@ -1322,6 +1497,7 @@ final class PlayerViewModel {
         // A launch cancelled before it ran (stop, remove or zap in the same turn) must not undo that stop.
         guard !Task.isCancelled else { return }
         sessionGeneration += 1
+        let loadGeneration = sessionGeneration
         isTearingDown = false
         didStopPlayback = false
         // Music holds the same engine; it is told before the load, not left to infer it from a backend
@@ -1358,18 +1534,17 @@ final class PlayerViewModel {
         liveRoute = nil
         applyChapterOrdering()
         startDetailEnrichment()
-        // Reset to the global default each session so in-player overrides don't bleed across episodes/movies.
-        pictureMode = preferences.pictureMode
+        applySessionPictureChoice()
         applyPictureMode()
         #if DEBUG
-        print("[PlayerVM] startPlayback: item=\(item.name), seriesId=\(item.seriesId ?? "nil"), type=\(item.type), chapters=\(chapters.count)")
+        print("[PlayerVM] startPlayback: item=\(item.name), seriesId=\(item.seriesId ?? "nil"), type=\(item.kind), chapters=\(chapters.count)")
         #endif
 
         // Now Playing is driven by AVKit's internal session (auto-activates with showsPlaybackControls
         // + an assigned AVPlayer, reads AVPlayerItem.externalMetadata).
 
         do {
-            // Live channels take a dedicated load path (open tuner, infinite live MediaSource, isLive
+            // Live channels take a dedicated load path (open tuner, infinite live media source, isLive
             // + DVR window). VOD wiring below (resume, chapters, intro markers, episode picker) doesn't
             // apply; the shared post-load steps are duplicated here on purpose to keep the VOD path untouched.
             if isLiveSession {
@@ -1417,51 +1592,52 @@ final class PlayerViewModel {
                 return
             }
 
-            let source: PlaybackMediaSource
+            let source: MediaVersion
             let url: URL
             // Sodalite#81: a downloaded file needs no PlaybackInfo. Its subtitles map by the route the
             // FILE came from: a transcode's text tracks exist only as sidecars, as when it streamed.
-            var localStartTicks: Int64?
+            var localStart: Duration?
             if let local = localDownload {
                 guard let plan = LocalPlaybackPlan.make(local, startFromBeginning: startFromBeginning) else {
                     throw LocalPlaybackError.fileMissing
                 }
                 source = plan.source
                 url = plan.url
-                localStartTicks = plan.startTicks
+                localStart = plan.startPosition
                 localSubtitleMethod = plan.subtitleMethod
                 playSessionID = nil
                 mediaSourceID = source.id
-                activePlaybackSource = source
-                subtitleStreams = Self.dedupedSubtitleStreams(from: source.mediaStreams)
-                sourceMediaStreams = source.mediaStreams ?? []
+                activePlaybackSource = nil
+                activeVersion = source
+                subtitleStreams = Self.dedupedSubtitleStreams(from: source.tracks)
+                sourceMediaStreams = source.tracks ?? []
                 activePlayMethod = .directPlay
                 LogTap.shared.note("[Downloads] playing \(item.id) from the device (\(local.manifest.route.rawValue))")
             } else {
                 let resolved = try await resolveServerSource()
-                source = resolved.source
+                source = resolved.source.version
                 url = resolved.url
                 localSubtitleMethod = nil
             }
 
             // Scrub preview + chapter thumbnails decode stills from the original file (isStatic:true)
             // regardless of playback method, so transcode sessions still get a preview.
+            let stillsURL: URL?
             if isLocalSession {
                 // The engine's still extractor reads a file:// source like any other (Sodalite#81).
-                frameExtractor = player.makeFrameExtractor(url: url)
+                stillsURL = url
             } else if source.isDiscFolder {
                 // Sodalite#185: the server answers Static=true on a disc folder with an ffmpeg session.
-                frameExtractor = nil
-            } else if let previewURL = playbackService.buildStreamURL(
-                itemID: item.id, mediaSourceID: source.id,
-                container: source.container, isStatic: true
-            ) {
-                // Session-coupled: elective thumbnail decodes yield while the engine's playback
-                // pipeline is starved (startup, restarts), instead of competing for the link.
-                frameExtractor = player.makeFrameExtractor(url: previewURL)
+                stillsURL = nil
             } else {
-                frameExtractor = nil
+                stillsURL = playbackService.streamURL(
+                    itemID: item.id, versionID: source.id,
+                    container: source.container, isStatic: true)
             }
+            // Session-coupled: elective thumbnail decodes yield while the engine's playback
+            // pipeline is starved (startup, restarts), instead of competing for the link.
+            frameExtractor = stillsURL.map { player.makeFrameExtractor(url: $0) }
+            preparePictureArea(scanURL: stillsURL)
             configureScrubPreview(source: source)
 
             let startPos: Double?
@@ -1470,18 +1646,18 @@ final class PlayerViewModel {
             // one the dead server never received.
             if let override = resumeOverrideSeconds, override > 0 {
                 startPos = override
-                resumePositionTicks = Int64(override * 10_000_000)
+                resumePosition = .playhead(seconds: override)
                 resumeOverrideSeconds = nil
             } else if isLocalSession {
-                startPos = localStartTicks?.ticksToSeconds
-                resumePositionTicks = localStartTicks ?? 0
+                startPos = localStart?.inSeconds
+                resumePosition = localStart ?? .zero
             } else if !startFromBeginning,
-               let ticks = item.userData?.playbackPositionTicks, ticks > 0 {
-                startPos = ticks.ticksToSeconds
-                resumePositionTicks = ticks
+               let position = item.userState?.position, position > .zero {
+                startPos = position.inSeconds
+                resumePosition = position
             } else {
                 startPos = nil
-                resumePositionTicks = 0
+                resumePosition = .zero
             }
 
             // Stage title/description as externalMetadata BEFORE engine.load (applied pre-replaceCurrentItem);
@@ -1533,6 +1709,7 @@ final class PlayerViewModel {
             let isDirectPlay = subtitlePlayMethod == .directPlay
             let rememberedAudioIndex = pendingLaunchTrackPick?.preloadAudioIndex(
                     playedSourceID: launchPickSourceID, isDirectPlay: isDirectPlay, mediaStreams: sourceMediaStreams)
+                ?? (isDirectPlay ? carriedAudioEngineID() : nil)
                 ?? (isDirectPlay
                     ? TrackSelectionMatcher.preloadAudioStreamIndex(entry: rememberedEntry, mediaStreams: sourceMediaStreams)
                     : nil)
@@ -1542,9 +1719,9 @@ final class PlayerViewModel {
             let externalSubs = Self.externalSubtitleDescriptors(
                 streams: subtitleStreams, playMethod: subtitlePlayMethod) { stream in
                 if let local { return local.subtitleURL(forStream: stream.index) }
-                return playbackService.buildSubtitleURL(
-                    itemID: item.id, mediaSourceID: mediaSourceID,
-                    streamIndex: stream.index, format: stream.codec ?? "srt")
+                return playbackService.subtitleURL(
+                    itemID: item.id, versionID: mediaSourceID,
+                    track: stream, format: stream.codec ?? "srt")
             }
             externalEngineTrackIDs = externalSubs.mapping
             let upscaleScaler = await upscaleScalerForLoad()
@@ -1552,6 +1729,7 @@ final class PlayerViewModel {
                 hostLoadActive = false
                 return
             }
+            let loadOrigin = Self.loadTimelineOrigin(streamTimeline)
             try await player.load(
                 url: url,
                 startPosition: startPos,
@@ -1562,13 +1740,19 @@ final class PlayerViewModel {
                     upscalesLowResolutionVideo: effectiveEnhancedUpscaling,
                     upscaleScaler: upscaleScaler,
                     upscalesFullHDVideo: effectiveFullHDUpscaling,
+                    ewaLanczos: Self.ewaLanczos,
                     matchContentEnabled: Self.matchContentEnabled,
                     panelIsInHDRMode: Self.panelIsInHDRMode,
                     audioBridgeMode: preferences.audioBridgeMode,
                     objectAudioRendering: preferences.objectAudioRendering,
                     // A transcode is a Jellyfin HLS master (Sodalite#87): AVPlayer plays it directly,
-                    // no probe of a playlist the demuxer would only hand back.
-                    nativeRemoteHLS: activePlayMethod == .transcode,
+                    // no probe of a playlist the demuxer would only hand back. So is any route the
+                    // backend says is a server-written playlist (Plex copies into HLS as well).
+                    nativeRemoteHLS: activePlayMethod == .transcode || loadOrigin != nil
+                        || openedRoute?.servesHLSPlaylist == true,
+                    // A Silo remux started mid-file: the engine presents it on the item's timeline, so
+                    // AVPlayer, Now Playing and the engine-drawn sidecar cues read item time.
+                    timelineOrigin: loadOrigin,
                     // Raw ASS event lines for the styled path; only affects ASS/SSA cue content.
                     preserveASSMarkup: true,
                     // Sodalite#32 / #34: serve a WebVTT rendition with eager readers so a real legible track
@@ -1578,7 +1762,7 @@ final class PlayerViewModel {
                     // track to render) and exposes it as nativeSubtitleDefaultOrdinal.
                     prepareNativeSubtitles: true,
                     eagerNativeSubtitleReaders: true,
-                    nativeSubtitlePreferredLanguages: preferences.preferredSubtitleLanguage.map { [$0] } ?? [],
+                    nativeSubtitlePreferredLanguages: preferences.subtitleLanguageOrder,
                     probesize: probeBudget.probesize,
                     maxAnalyzeDuration: probeBudget.maxAnalyzeDuration,
                     preferredAudioLanguages: preferredAudio.map { [$0] } ?? [],
@@ -1589,8 +1773,9 @@ final class PlayerViewModel {
                     // transcode (nativeRemoteHLS) and drops it on any other load.
                     retainsSessionCacheAfterStop: true,
                     audioDelaySeconds: preferences.audioDelaySeconds,
-                    audioShaping: preferences.audioShaping()
-                ),
+                    audioShaping: effectiveAudioShaping(),
+                    deinterlaceDecomb: preferences.deinterlaceDecomb
+                ).withBitstreamPassthrough(preferences.bitstreamPassthrough),
                 audioSourceStreamIndex: rememberedAudioIndex.map { Int32($0) }
             )
 
@@ -1623,9 +1808,15 @@ final class PlayerViewModel {
                 resolveInitialTracks(audioLanguage: heardAudioLanguage)
             }
             applyForcedSubtitleFallback()
+            if reopenForAutomaticBurnIfPending() { return }
 
             hostLoadActive = false
             isPlaying = true
+            if pausesAfterReopen {
+                pausesAfterReopen = false
+                player.pause()
+                isPlaying = false
+            }
 
             startObserving()
             // Cover fetch is async post-load; engine writes externalMetadata to the live item and the session republishes.
@@ -1651,7 +1842,29 @@ final class PlayerViewModel {
             // rapid channel zap / dismiss during spin-up). The successor owns the engine + UI; an error
             // here would clobber it. Still release any tuner THIS load opened.
             releaseLiveTunerIfNeeded()
+        } catch RouteOpenError.refused(let message) {
+            // A refusal for a load the viewer already left, or one a newer load or an item switch
+            // replaced, belongs to nobody: closing now would end the session that replaced it.
+            guard !Task.isCancelled, !isTearingDown, loadGeneration == sessionGeneration else { return }
+            // The server will not deliver this source (Plex's decision answered an error code). No
+            // retry or replaced-item lookup changes that, so the player closes with its words.
+            recoversLostSession = false
+            pausesAfterReopen = false
+            hostLoadActive = false
+            let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            leavePlayback(notice: trimmed.isEmpty
+                ? String(localized: "player.error.generic.title", defaultValue: "Couldn't start playback")
+                : trimmed,
+                log: "[Session] the server refused to deliver the stream, leaving")
         } catch {
+            // The one new attempt after the server lost the session could not open: leave, as for an end.
+            if recoversLostSession, !isLiveSession {
+                recoversLostSession = false
+                pausesAfterReopen = false
+                hostLoadActive = false
+                leavePlayback(notice: Self.serverEndedDefaultNotice)
+                return
+            }
             // Release the tuner if a live load opened one before failing. No-op for VOD.
             releaseLiveTunerIfNeeded()
             // The engine classifies its own failures and assigns `errorInfo` before the state that carries
@@ -1662,6 +1875,10 @@ final class PlayerViewModel {
             LogTap.shared.note(
                 PlayerEngineErrorPresentation.logLine(for: engineInfo, engineMessage: error.localizedDescription)
             )
+            if !isLiveSession, leavesForRefusedStream(status: Self.refusedStatus(engineInfo: engineInfo)) {
+                hostLoadActive = false
+                return
+            }
             if isLiveSession, (error as? PlayerEngineError)?.isLiveAudioRefusal == true {
                 // Refused before the engine was asked, so there is no classification to read and
                 // "the channel's source may be offline" would be a lie: it is on the air and we
@@ -1694,8 +1911,10 @@ final class PlayerViewModel {
         if isTearingDown { throw CancellationError() }
     }
 
-    private func resolveServerSource() async throws -> (source: PlaybackMediaSource, url: URL) {
-        var info: PlaybackInfoResponse
+    private func resolveServerSource(allowingPrefetch: Bool = true) async throws -> (source: OfferedSource, url: URL) {
+        var offer: PlaybackOffer
+        // A refusal is read against the route this load opens, never one an earlier load left.
+        openedRoute = nil
         // Only a source id the server gave out is pinned: a guessed one that matches no source makes
         // Jellyfin answer with none.
         let switchSourceID = pendingMediaSourceID
@@ -1707,69 +1926,161 @@ final class PlayerViewModel {
         let audioStreamIndex = pendingAudioStreamIndex ?? pickedAudioIndex
         pendingMediaSourceID = nil
         pendingAudioStreamIndex = nil
-        let profile = DirectPlayProfile.current(
+        let capabilities = PlaybackCapabilities.aetherEngine(
             maxStreamingBitrate: effectiveStreamingQuality.maxStreamingBitrate)
+        func request(versionID: String?, audioTrack: Int?) -> PlaybackRequest {
+            PlaybackRequest(itemID: item.id, userID: userID, capabilities: capabilities, purpose: .stream,
+                            versionID: versionID, audioTrack: audioTrack)
+        }
         // Only a prefetch that names THIS item: the play target can move between the prefetch and
         // the launch (Next Up rolling forward as the player exits, an auto-advance, a replaced item),
-        // and a response from the previous target would put its source id in MediaSourceId under this
+        // and an offer for the previous target would put its source id in MediaSourceId under this
         // item's path, which Jellyfin refuses with HTTP 400.
-        if let cached = cachedPlaybackInfo?.matching(item.id, quality: effectiveStreamingQuality),
-           !cached.mediaSources.isEmpty, switchSourceID == nil, pickedAudioIndex == nil {
-            info = cached
+        var offerIsKept = false
+        if allowingPrefetch,
+           let cached = cachedPlaybackInfo?.matching(item.id, quality: effectiveStreamingQuality),
+           !cached.sources.isEmpty, switchSourceID == nil, pickedAudioIndex == nil {
+            offer = cached
+            offerIsKept = true
         } else {
-            info = try await playbackService.getPlaybackInfo(
-                itemID: item.id, userID: userID, profile: profile,
-                mediaSourceID: pinnedSourceID, audioStreamIndex: audioStreamIndex)
+            offer = try await playbackService.offer(request(versionID: pinnedSourceID, audioTrack: audioStreamIndex))
             try throwIfSuperseded()
         }
 
-        guard var source = info.mediaSources.first(where: { $0.id == launchPinnedSourceID })
-            ?? info.mediaSources.first else {
+        guard var source = offer.sources.first(where: { $0.id == launchPinnedSourceID })
+            ?? offer.sources.first else {
             throw PlayerEngineError.noSource
         }
+        // Sodalite#253: nobody named an audio, so a transcode carries the server's pick, and no later
+        // switch can reach another track of it. The one the engine would have opened on direct play
+        // goes into the request below.
+        // Read off the offer, not the route. A route is nil while the address waits for its proof,
+        // and that wait must not skip the re-ask.
+        let startAudioIndex: Int? = audioStreamIndex == nil && source.recipe.method == .transcode
+            ? Self.transcodeStartAudioIndex(entry: initialTrackEntry(),
+                                            preferredLanguage: effectivePreferredAudioLanguage(), source: source)
+            : nil
         // A subtitle the server picked itself is burned into a transcode, and Jellyfin prepares that
         // by extracting every subtitle from the whole file first: a minute on a 15 GB remux, past
         // AVPlayer's patience (Sodalite#87). Sodalite draws subtitles itself, so ask once more with
         // the source now known, which lets the request's "no subtitle" count.
-        if Self.serverBurnsInSubtitle(source.transcodingUrl) {
+        if source.burnsInSubtitle {
             LogTap.shared.note("[Quality] server burns in a subtitle; asking again pinned to \(source.id)")
-            info = try await playbackService.getPlaybackInfo(
-                itemID: item.id, userID: userID, profile: profile,
-                mediaSourceID: source.id, audioStreamIndex: audioStreamIndex)
+            offer = try await playbackService.offer(request(versionID: source.id,
+                                                            audioTrack: audioStreamIndex ?? startAudioIndex))
             try throwIfSuperseded()
-            guard let pinned = info.mediaSources.first else { throw PlayerEngineError.noSource }
+            guard let pinned = offer.sources.first else { throw PlayerEngineError.noSource }
             source = pinned
+            offerIsKept = false
+        } else if let startAudioIndex {
+            // Optional: an answer that fails or names no source keeps the first one, which plays.
+            LogTap.shared.note("[Audio] transcode starts with audio \(startAudioIndex), asking again pinned to \(source.id)")
+            do {
+                let reasked = try await playbackService.offer(request(versionID: source.id, audioTrack: startAudioIndex))
+                try throwIfSuperseded()
+                if let pinned = reasked.sources.first {
+                    offer = reasked
+                    source = pinned
+                    offerIsKept = false
+                }
+            } catch {
+                try throwIfSuperseded()
+                LogTap.shared.note("[Audio] start audio request failed, keeping the server's pick: \(error.localizedDescription)")
+            }
         }
-        playSessionID = info.playSessionId
+        playSessionID = offer.session?.rawValue
         mediaSourceID = source.id
         activePlaybackSource = source
 
         #if DEBUG
-        print("[PlayerViewModel] Source: container=\(source.container ?? "nil"), directPlay=\(source.supportsDirectPlay ?? false), directStream=\(source.supportsDirectStream ?? false), transcoding=\(source.supportsTranscoding ?? false)")
-        if let tURL = source.transcodingUrl {
-            print("[PlayerViewModel] TranscodingURL: \(tURL.prefix(120))...")
-        }
+        print("[PlayerViewModel] Source: container=\(source.version.container ?? "nil"), route=\(source.recipe.method?.label ?? "none")")
         #endif
 
         // Keep all subtitle tracks: bitmap codecs (PGS/HDMV/DVB/DVD) now render as CGImage so they
         // belong in the picker, and forced tracks stay (many releases mark every track forced). Dedupe
         // keys on forced/signs/sdh descriptors so distinct same-language tracks don't collapse.
-        subtitleStreams = Self.dedupedSubtitleStreams(from: source.mediaStreams)
-        sourceMediaStreams = source.mediaStreams ?? []
+        subtitleStreams = Self.dedupedSubtitleStreams(from: source.tracks)
+        sourceMediaStreams = source.tracks ?? []
 
-        // The same resolution the successor warm uses, so the URL this opens and the URL that
-        // was warmed for it are the same string (AetherEngine#551 adopts by exact URL).
-        guard let resolved = PlaybackStreamSelection.resolve(
-            itemID: item.id, source: source, using: playbackService
-        ) else {
+        // Built here, from the address and token of this moment, never kept from when the offer
+        // arrived. A prefetched offer can outlive the address it was asked on (audit NET-201). The
+        // warm builds it the same way, so the URL this loads and the URL that was warmed for it are
+        // the same string (AetherEngine#551 adopts by exact URL).
+        let options = RouteOpenOptions(startPosition: plannedServerStart,
+                                       audioTrack: audioStreamIndex ?? startAudioIndex,
+                                       subtitleTrack: burnedSubtitleIndex, quality: effectiveStreamingQuality)
+        guard let route = try await openServerRoute(for: source, options: options) else {
+            // A kept offer that still builds no route after the proof gets one fresh answer, which
+            // is what a launch without a prefetch would have started from.
+            if offerIsKept, source.recipe.method != nil {
+                LogTap.shared.note("[Quality] prefetched offer builds no route, asking the server again")
+                pendingAudioStreamIndex = audioStreamIndex
+                return try await resolveServerSource(allowingPrefetch: false)
+            }
             throw PlayerEngineError.noURL
         }
-        let url = resolved.url
-        activePlayMethod = resolved.method
+        if let session = route.session { playSessionID = session.rawValue }
+        openedRoute = route
+        activePlayMethod = route.method
+        streamTimeline = route.timeline
+        // The recovery's new session is open; a load that fails from here is an ordinary failure.
+        recoversLostSession = false
+        routeSubtitleMethod = route.subtitlesAsSidecars && route.method != .transcode ? .transcode : nil
+        // A direct play reads the subtitle out of the file itself.
+        if route.method != .transcode && !route.servesHLSPlaylist { burnedSubtitleIndex = nil }
         #if DEBUG
-        print("[PlayerViewModel] Using \(resolved.method.rawValue)")
+        print("[PlayerViewModel] Using \(route.method.label)")
         #endif
-        return (source, url)
+        return (source, route.url)
+    }
+
+    /// The route the load plays, opened through the backend. The Jellyfin open waits for the
+    /// address proof when the route is not there yet, see `MediaPlaybackBackend.openRoute`. nil when
+    /// the source opens no route.
+    private func openServerRoute(for source: OfferedSource, options: RouteOpenOptions) async throws -> PlaybackRoute? {
+        do {
+            let route = try await playbackService.openRoute(for: source, options: options)
+            adoptOpenedRouteSession(route.session, versionID: source.id)
+            do {
+                try throwIfSuperseded()
+            } catch {
+                // Torn down while the start was on the wire: nobody will load or close this one.
+                releaseOpenedRouteSession()
+                throw error
+            }
+            return route
+        } catch RouteOpenError.noRoute {
+            try throwIfSuperseded()
+            return nil
+        }
+    }
+
+    /// Keeps the session a route open started, and releases the one it replaces: an outage retry,
+    /// an item recovery and a failed load leave their session unclosed, and Silo would hold its
+    /// stream slot (and a transcode) until its idle expiry. A session a close took over is no longer
+    /// here, so a reload never ends one twice.
+    private func adoptOpenedRouteSession(_ handle: PlaybackSessionHandle?, versionID: String) {
+        guard let handle else { return }
+        if let previous = openedRouteSession, previous.handle != handle {
+            Task { try? await previous.stopTranscode() }
+        }
+        openedRouteSession = PlaybackSession(itemID: item.id, versionID: versionID, handle: handle) { [weak self] in
+            self?.playbackService
+        }.pinned(to: DependencyContainer.shared.sessionBoundReportService(for: playbackService))
+    }
+
+    private func releaseOpenedRouteSession() {
+        guard let session = openedRouteSession else { return }
+        openedRouteSession = nil
+        Task { try? await session.stopTranscode() }
+    }
+
+    /// Where the server session starts, read the way `startPlayback` reads it after the resolve,
+    /// without consuming the outage override. Only a backend that opens a session per load uses it.
+    private var plannedServerStart: Duration? {
+        if let override = resumeOverrideSeconds, override > 0 { return .playhead(seconds: override) }
+        if !startFromBeginning, let position = item.userState?.position, position > .zero { return position }
+        return nil
     }
 
     /// tvOS's single "Match Content" flag. It covers Match Dynamic Range AND Match Frame Rate with no
@@ -1855,6 +2166,7 @@ final class PlayerViewModel {
         let extractorToClose = frameExtractor
         frameExtractor = nil
         Task { await extractorToClose?.shutdown() }
+        stopPictureAreaScan()
         deactivateASSRendering()
         if Self.clearsSharedFontCacheOnStop(isMultiviewTile: isMultiviewTile) {
             ASSFontCache.removeAll()
@@ -1865,8 +2177,8 @@ final class PlayerViewModel {
         // Capture position BEFORE stopping: player.stop() resets currentTime to 0. Completion-aware,
         // so leaving by hand during the credits files the episode as watched instead of parking it on
         // the Continue Watching shelf with a nearly full bar.
-        let finalTicks = completionAwarePositionTicks
-        let closeServerSession = makeServerSessionClose(positionTicks: finalTicks,
+        let finalPosition = completionAwarePosition
+        let closeServerSession = makeServerSessionClose(position: finalPosition,
                                                         reportsPosition: !stopReportVetoed && SuspendedSessionReturn.stopMayReport(
                                                             held: progressReportsHeldForSuspension,
                                                             isPlaying: isPlaying,
@@ -1882,48 +2194,43 @@ final class PlayerViewModel {
     /// The server half of ending a session: the stop report (only if a start went out) and the
     /// explicit encode kill. Captures every value now and dispatches when called, because
     /// `player.stop()` and the tuner release in between clear what the report needs.
-    func makeServerSessionClose(positionTicks finalTicks: Int64, reportsPosition: Bool = true,
-                                refreshesShelf: Bool = true) -> () -> Void {
+    func makeServerSessionClose(position finalPosition: Duration, reportsPosition: Bool = true,
+                                refreshesShelf: Bool = true,
+                                container: DependencyContainer = .shared) -> () -> Void {
         if hasStartedPlaying, reportsPosition {
-            recordLocalProgress(positionTicks: finalTicks, played: hasReachedEndOfContent)
+            recordLocalProgress(position: finalPosition, played: hasReachedEndOfContent)
         }
         // Snapshot the payload + service and detach with a STRONG capture: a [weak self] task could be
         // deallocated by PlayerHostController's dismissal before the @MainActor hop ran, silently dropping
         // the position write.
         // The detached report builds its request later; a snapshot keeps it on this session when the
         // profile changes in between (audit LTM-R201).
-        let svc = DependencyContainer.shared.sessionBoundReportService(for: playbackService)
-        let stopReport = PlaybackStopReport(
-            itemId: item.id,
-            mediaSourceId: mediaSourceID,
-            playSessionId: playSessionID,
-            positionTicks: finalTicks,
-            liveStreamId: activeLiveStreamID
-        )
+        let session = playbackSession.pinned(to: container.sessionBoundReportService(for: playbackService))
+        // This close ends the session a route open started; a later reload must not release it again.
+        if let opened = openedRouteSession, opened.handle == session.handle { openedRouteSession = nil }
+        let liveTuner = activeLiveTuner
+        let method = activePlayMethod
         // Fire-and-forget so the caller can start the dismiss animation without waiting on PlaybackStopped.
         // Tracked by LiveTunerGate when it carries a live stream id, because Jellyfin closes that stream
         // on PlaybackStopped too: an untracked closer is one the next tune of the same channel can
         // overtake, and the id names the channel rather than this stream (#70).
-        let sessionToKill = playSessionID
         // No start went out (Back before PlaybackInfo answered, or a load that failed), so the server
         // has no session to close, and a stop here would write position 0 over the resume point.
         let sendsStopReport = hasReportedStart && reportsPosition
-        if sendsStopReport { traktScrobble(.stop, positionTicks: finalTicks) }
+        if sendsStopReport { traktScrobble(.stop, position: finalPosition) }
         let seriesID = item.seriesId
         let serverID = item.serverID
         let reportWork: @Sendable () async -> Void = {
             if sendsStopReport {
-                await Self.deliverStop(stopReport, seriesID: seriesID, serverID: serverID, service: svc,
-                                       refreshesShelf: refreshesShelf)
+                await Self.deliverStop(session, at: finalPosition, method: method, liveTuner: liveTuner,
+                                       seriesID: seriesID, serverID: serverID, refreshesShelf: refreshesShelf)
             }
             // Explicit transcode kill independent of the stop report: orphaned live transcodes write an
             // endlessly growing stream.ts and fill the server disk (DELETE /Videos/ActiveEncodings, no-op when idle).
-            if let sessionToKill {
-                try? await svc.stopActiveEncodings(playSessionID: sessionToKill)
-            }
+            try? await session.stopTranscode()
         }
         return {
-            if stopReport.liveStreamId != nil {
+            if liveTuner != nil {
                 LiveTunerGate.shared.close(reportWork)
             } else {
                 Task.detached { await reportWork() }
@@ -1994,6 +2301,9 @@ final class PlayerViewModel {
                     let firstPlay = !self.hasStartedPlaying
                     self.hasStartedPlaying = true
                     self.isPlaying = true
+                    // The presented size is known now, which a picked ratio needs.
+                    if firstPlay { self.applyPictureMode() }
+                    self.startPictureAreaScanIfNeeded()
                     if firstPlay {
                         // Resolve the successor once the pipeline delivers frames, NOT lazily at the
                         // end window: a jump straight to the end never passes through that window, so
@@ -2117,6 +2427,8 @@ final class PlayerViewModel {
                         // surfaces a friendly error once attempts are exhausted.
                         LogTap.shared.note("[Live] route=retune reason=engine_error_mid_session(\(msg))")
                         self.handleLiveSourceReset()
+                    } else if self.leavesForRefusedStream(status: Self.refusedStatus(engineInfo: info)) {
+                        // A refusal no retry changes (Plex's remote paywall): left with the backend's notice.
                     } else {
                         // Deliberately no replaced-item lookup here (tried and dropped, 2026-08-20): at the
                         // moment a *arr upgrade swaps the file, the library has removed the old item and not
@@ -2182,107 +2494,16 @@ final class PlayerViewModel {
 
         player.clock.$currentTime
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] time in
-                guard let self else { return }
-                self.playbackTime = time
-                self.closeSkipBackSubtitlesIfReached(time: time)
-                // Backstop for the volume KVO, which needs an active audio session to fire and the
-                // native path deliberately does not activate one. A float read per tick, and only
-                // while the window is open.
-                if self.systemCaptionWindow != nil, let volume = Self.systemOutputVolume {
-                    self.closeSystemCaptionWindowIfAudible(volume: volume)
-                }
-                // Intro/outro/recap markers are absolute source-timeline values; currentTime is the AVPlayer
-                // clock (source - playlistShiftSeconds on native HLS), so compare against sourceTime.
-                self.updateSkipSegmentVisibility(time: self.player.sourceTime)
-                self.updateOutroAutoSkip(time: self.player.sourceTime)
-                let dur = self.effectiveDuration
-                let remaining = dur - time
-
-                // Detect backward movement (scrub-back) and reset the next-episode overlay; > 1s tolerates
-                // AVPlayer jitter. The forward-trigger below re-fires naturally on the next tick.
-                let movedBackward = time + 1.0 < self.lastPlaybackTimeForNextEpisode
-                self.lastPlaybackTimeForNextEpisode = time
-                if movedBackward, self.showNextEpisodeOverlay {
-                    self.resetNextEpisodeOverlayState()
-                }
-
-                // outro.startSeconds is an absolute source-timeline marker, so the window reads
-                // sourceTime; `remaining` is on the AVPlayer clock.
-                let insideEndWindow = NextEpisodePolicy.isInsideTriggerWindow(
-                    outroStartSeconds: self.outroSegment?.startSeconds,
-                    sourceTime: self.player.sourceTime,
-                    remainingSeconds: remaining
-                )
-                // A dismissed overlay is cancelled for THIS pass through the end window, not for the
-                // session: scrubbing back out of the window releases the latch, so playing forward
-                // again re-shows the overlay and re-arms auto-advance. Without this the latch survived
-                // until the next episode switch, i.e. never within the current one.
-                if self.nextEpisodeCancelled, !insideEndWindow {
-                    self.nextEpisodeCancelled = false
-                }
-                // Same scope for the softer latch: the card comes back on the next pass through the
-                // window, it just stays gone for this one.
-                if self.nextEpisodeOverlayDismissed, !insideEndWindow {
-                    self.nextEpisodeOverlayDismissed = false
-                }
-
-                // AetherEngine#551: armed outside the overlay's own conditions on purpose. A viewer
-                // who dismissed the card, or cancelled the countdown, can still press Play next, and
-                // the warm is what makes that cheap.
-                if dur > 0, remaining > 0 {
-                    self.warmSuccessorIfDue(remainingSeconds: remaining)
-                }
-                if self.nextEpisode != nil && !self.nextEpisodeCancelled && self.preferences.showNextEpisodeCard
-                    && !self.nextEpisodeOverlayDismissed && dur > 0 && remaining > 0 {
-                    // The card opens at the outro marker, or 30s from the end without one. WHERE the
-                    // countdown then sits is the user's call (Sodalite#133): anchored to the credits it
-                    // arms with the card and cuts whatever is left of them, anchored to the end it stays
-                    // unarmed, so the card sits ringless until the ring can reach zero on the last frame.
-                    if insideEndWindow, !self.showNextEpisodeOverlay {
-                        self.showNextEpisodeOverlay = true
-                    }
-                    if insideEndWindow, self.nextEpisodeTimer == nil, self.showNextEpisodeOverlay,
-                       let start = NextEpisodePolicy.countdownStart(
-                        anchor: NextEpisodePolicy.effectiveAnchor(
-                            preferred: self.preferences.nextEpisodeCountdownAnchor,
-                            hasOutroMarker: self.outroSegment != nil),
-                        lengthSeconds: self.preferences.nextEpisodeCountdownLength,
-                        remainingSeconds: remaining
-                       ) {
-                        self.startNextEpisodeCountdown(from: start)
-                    }
-                }
-                // Time labels track the live playhead even while scrubbing (playback keeps running); the
-                // scrub target previews separately in the scrub bubble (`scrubTime`). Labels are second-
-                // resolution, so only re-format/re-publish when the whole second changes (clock is 10 Hz).
-                let whole = Int(max(0, time))
-                if whole != self.lastDisplayedSecond {
-                    self.lastDisplayedSecond = whole
-                    self.currentTime = self.formatSeconds(time)
-                    let rem = dur - time
-                    self.remainingTime = rem > 0 ? "-\(self.formatSeconds(rem))" : "-00:00"
-                    self.remainingSampledAt = Date()
-                    self.remainingSeconds = max(0, rem)
-                }
-                // The progress bar must NOT follow the live clock during a scrub (would fight scrubProgress).
-                guard !self.isScrubbing else { return }
-                // Live owns `progress` via the DVR baseline in observeLiveEdge (live duration is 0). Leave VOD untouched.
-                if !self.isLiveSession {
-                    self.progress = dur > 0 ? Float(time / dur) : 0
-                }
-                // No preview frame is warmed at the playhead during playback: without server trickplay
-                // every warm is a second decode beside the player, and on an A10X that decoder failed
-                // the player's own frames (VT -12909, frozen picture, a 4K title ending early). The
-                // first scrub frame comes from scrub-start prewarm() and update(fraction:).
-            }
+            .sink { [weak self] time in self?.applyClockTick(time: time) }
             .store(in: &cancellables)
 
         player.$duration
             .receive(on: DispatchQueue.main)
             .sink { [weak self] dur in
                 guard let self else { return }
-                self.totalTime = dur > 0 ? self.formatSeconds(dur) : "00:00"
+                // A growing remux reports only its produced part; the item's length is the total.
+                let total = self.streamTimeline == nil ? dur : self.effectiveDuration
+                self.totalTime = total > 0 ? self.formatSeconds(total) : "00:00"
                 // remainingTime is gated on the whole-second change in the clock sink; force a refresh
                 // on the next tick so a late-resolving duration updates the label without a ~1s lag.
                 self.lastDisplayedSecond = -1
@@ -2348,12 +2569,23 @@ final class PlayerViewModel {
             }
             .store(in: &cancellables)
 
+        // No removeDuplicates: a track reset clears the hint locally, and the engine's next `true`
+        // for the new track must still get through.
+        player.$isLoadingSubtitles
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] loading in
+                self?.subtitleLoadingDidChange(loading)
+            }
+            .store(in: &cancellables)
+
         // Engine is the source of truth for the active audio track; mirror it so the picker reflects what
         // the pipeline settled on (not the requested track mid-reload, which made early scrubs look broken).
         player.$activeAudioTrackIndex
             .receive(on: DispatchQueue.main)
             .sink { [weak self] index in
-                self?.activeAudioIndex = index
+                guard let self else { return }
+                // Under a transcode the menu speaks Jellyfin indexes, not the engine's one track.
+                self.activeAudioIndex = self.servesOneAudioPerTranscode ? self.transcodedAudioStreamIndex : index
             }
             .store(in: &cancellables)
 
@@ -2728,8 +2960,9 @@ final class PlayerViewModel {
     private func outageWatchdogIfNeeded() -> SourceOutageWatchdog? {
         if let outageWatchdog { return outageWatchdog }
         guard let base = playbackService.baseURL else { return nil }
+        let backend = mediaBackend?.kind ?? .jellyfin
         let watchdog = SourceOutageWatchdog(
-            probe: { await ServerProbe.jellyfin(base) },
+            probe: { await ServerProbe.ready(base, backend: backend) },
             onOutage: { [weak self] in self?.handleSourceOutage() }
         )
         outageWatchdog = watchdog
@@ -2801,7 +3034,14 @@ final class PlayerViewModel {
             // would turn subtitles off (audit final review FR-PLR-2).
             pendingSessionCarry = pendingSessionCarry ?? SessionCarry(subtitleStreamIndex: activeSubtitleIndex,
                                                                       secondarySubtitleStreamIndex: activeSecondarySubtitleIndex,
-                                                                      speedIndex: activeSpeedIndex)
+                                                                      speedIndex: activeSpeedIndex,
+                                                                      audioStreamIndex: playingJellyfinAudioStreamIndex)
+            // A transcode carries only the audio PlaybackInfo names, and the index counts only with
+            // the source pinned (Sodalite#253).
+            if servesOneAudioPerTranscode, let audio = pendingSessionCarry?.audioStreamIndex {
+                pendingMediaSourceID = mediaSourceID
+                pendingAudioStreamIndex = audio
+            }
         }
         resetSessionState(.sameItemReload)
         player.stop()
@@ -2842,6 +3082,7 @@ final class PlayerViewModel {
         pendingSessionCarry = nil
         clearError()
         resetSessionState(.sameItemReload)
+        forgetPictureArea()
         player.stop()
         beginPlayback()
     }
@@ -2854,7 +3095,7 @@ final class PlayerViewModel {
     /// actually transcode it. A rung the file fits under plays the original, so choosing it changes
     /// nothing (Sodalite#87).
     var pickerQualities: [StreamingQuality] {
-        Self.pickerQualities(sourceBitrate: activePlaybackSource?.bitrate, canTranscodeVideo: canTranscodeVideo)
+        Self.pickerQualities(sourceBitrate: activeVersion?.bitrate, canTranscodeVideo: canTranscodeVideo)
     }
 
     static func pickerQualities(sourceBitrate: Int?, canTranscodeVideo: Bool = true) -> [StreamingQuality] {
@@ -2865,7 +3106,7 @@ final class PlayerViewModel {
 
     /// The row the picker marks: a rung that does not bite plays the original, so Original is what runs.
     var displayedStreamingQuality: StreamingQuality {
-        Self.displayedQuality(effective: effectiveStreamingQuality, sourceBitrate: activePlaybackSource?.bitrate)
+        Self.displayedQuality(effective: effectiveStreamingQuality, sourceBitrate: activeVersion?.bitrate)
     }
 
     static func displayedQuality(effective: StreamingQuality, sourceBitrate: Int?) -> StreamingQuality {
@@ -2878,17 +3119,37 @@ final class PlayerViewModel {
     func selectStreamingQuality(_ quality: StreamingQuality) {
         guard supportsQualityChoice, quality != effectiveStreamingQuality else { return }
         // Neither rung transcodes this file: both play the original, so there is nothing to reopen.
-        if activePlayMethod != .transcode, let bitrate = activePlaybackSource?.bitrate,
+        if activePlayMethod != .transcode, let bitrate = activeVersion?.bitrate,
            !effectiveStreamingQuality.bites(sourceBitrate: bitrate), !quality.bites(sourceBitrate: bitrate) {
             streamingQuality = quality
             return
         }
+        reopenServerSession(
+            log: "[Quality] \(effectiveStreamingQuality.rawValue) -> \(quality.rawValue)",
+            quality: quality, audioStreamIndex: playingJellyfinAudioStreamIndex)
+    }
+
+    /// The Jellyfin audio stream playing now, for a reopen to name again. Under a transcode that is
+    /// the menu's own index; elsewhere the engine's track is matched back by what it is.
+    var playingJellyfinAudioStreamIndex: Int? {
+        if servesOneAudioPerTranscode { return activeAudioIndex }
+        let activeAudio = player.audioTracks.first { $0.id == activeAudioIndex }
+        return Self.jellyfinAudioStreamIndex(
+            language: activeAudio?.language, channels: activeAudio?.channels, codec: activeAudio?.codec,
+            in: activeVersion?.tracks)
+    }
+
+    /// A new stream of the same item from the same second: a rung pick (Sodalite#87) or an audio pick
+    /// under a transcode (Sodalite#253). The server session closes so no ffmpeg outlives it, and the
+    /// prefetch is dropped because it describes the old stream. Same shape as `retryAfterOutage`.
+    func reopenServerSession(log: String, quality: StreamingQuality?, audioStreamIndex: Int?,
+                             reappliesSubtitleRule: Bool = false) {
         // A reload that has not started yet still holds the second the viewer was at; the clock
         // reads zero until the new session plays.
         // From the outage error the clock may already read zero; the outage kept where it hit.
         let resumeAt = resumeOverrideSeconds ?? outageResumeSeconds ?? playbackTime
-        LogTap.shared.note("[Quality] \(effectiveStreamingQuality.rawValue) -> \(quality.rawValue) at \(String(format: "%.1f", resumeAt))s")
-        let closeServerSession = makeServerSessionClose(positionTicks: Int64(resumeAt * 10_000_000))
+        LogTap.shared.note("\(log) at \(String(format: "%.1f", resumeAt))s")
+        let closeServerSession = makeServerSessionClose(position: .playhead(seconds: resumeAt))
         // The engine stop below zeroes its clock; sinks left armed would copy that into the transport
         // bar. startPlayback arms them again for the new session.
         cancellables.removeAll()
@@ -2896,21 +3157,20 @@ final class PlayerViewModel {
         // A countdown left running would advance while the reload is in flight.
         resetNextEpisodeOverlayState()
         hasWarmedSuccessor = false
-        let activeAudio = player.audioTracks.first { $0.id == activeAudioIndex }
         pendingMediaSourceID = mediaSourceID
-        pendingAudioStreamIndex = Self.jellyfinAudioStreamIndex(
-            language: activeAudio?.language, channels: activeAudio?.channels, codec: activeAudio?.codec,
-            in: activePlaybackSource?.mediaStreams)
+        pendingAudioStreamIndex = audioStreamIndex
         // The next session reports its own start; the closed one must not be closed again by a
         // later stopPlayback.
         hasReportedStart = false
         playSessionID = nil
-        streamingQuality = quality
+        if let quality { streamingQuality = quality }
         cachedPlaybackInfo = nil
         resumeOverrideSeconds = resumeAt > 0 ? resumeAt : nil
         pendingSessionCarry = pendingSessionCarry ?? SessionCarry(subtitleStreamIndex: activeSubtitleIndex,
                                                                   secondarySubtitleStreamIndex: activeSecondarySubtitleIndex,
                                                                   speedIndex: activeSpeedIndex)
+        if reappliesSubtitleRule { pendingSessionCarry?.reappliesSubtitleRule = true }
+        if let audioStreamIndex { pendingSessionCarry?.audioStreamIndex = audioStreamIndex }
         // A switch picked from the outage error is a new session: nothing of the outage carries.
         serverConfirmedUnreachable = false
         outageResumeSeconds = nil
@@ -2925,8 +3185,8 @@ final class PlayerViewModel {
     /// The library file's facts the quality picker estimates from (Sodalite#87). Under a transcode
     /// Jellyfin's source still describes the file, which is what an estimate needs.
     var transcodeSourceFacts: TranscodeSourceFacts {
-        let video = activePlaybackSource?.mediaStreams?.first { $0.type == .video }
-        return TranscodeSourceFacts(bitrate: activePlaybackSource?.bitrate, width: video?.width,
+        let video = activeVersion?.tracks?.first { $0.kind == .video }
+        return TranscodeSourceFacts(bitrate: activeVersion?.bitrate, width: video?.width,
                                     frameRate: video?.realFrameRate ?? video?.averageFrameRate)
     }
 
@@ -2937,7 +3197,6 @@ final class PlayerViewModel {
         await TranscodeCodecProbe.run(
             itemID: item.id, userID: userID, server: service.baseURL?.host(), mediaSourceID: mediaSourceID,
             service: service, memory: transcodeCodecMemory,
-            resolve: { service.buildTranscodeURL(relativePath: $0) },
             fetch: TranscodeCodecProbe.fetchPlaylist)
     }
 
@@ -2954,40 +3213,56 @@ final class PlayerViewModel {
             return language
         }
         guard activePlayMethod == .transcode else { return nil }
-        return Self.transcodeAudioLanguage(transcodingURL: activePlaybackSource?.transcodingUrl,
-                                           streams: activePlaybackSource?.mediaStreams)
+        return Self.transcodeAudioLanguage(requestedAudioTrack: activePlaybackSource?.requestedAudioTrack,
+                                           streams: activeVersion?.tracks)
     }
 
-    /// The language of the audio stream a Jellyfin transcode URL names in `AudioStreamIndex`.
-    static func transcodeAudioLanguage(transcodingURL: String?, streams: [MediaStream]?) -> String? {
-        guard let transcodingURL,
-              let value = URLComponents(string: transcodingURL)?.queryItems?
-                .first(where: { $0.name.caseInsensitiveCompare("AudioStreamIndex") == .orderedSame })?.value,
-              let index = Int(value) else { return nil }
-        return streams?.first { $0.type == .audio && $0.index == index }?.language
+    /// The language of the audio stream a transcode carries (`servedAudioStreamIndex`).
+    static func transcodeAudioLanguage(requestedAudioTrack: Int?, streams: [MediaTrack]?) -> String? {
+        guard let index = servedAudioStreamIndex(requestedAudioTrack: requestedAudioTrack, streams: streams) else { return nil }
+        return streams?.first { $0.kind == .audio && $0.index == index }?.language
     }
 
-    /// Whether a Jellyfin transcode URL burns a subtitle into the picture. `SubtitleMethod=Encode` alone
-    /// says nothing: Jellyfin writes it into every transcode URL, Encode being its enum's default. Only a
-    /// subtitle stream named next to it is burned in.
-    static func serverBurnsInSubtitle(_ transcodingURL: String?) -> Bool {
-        guard let transcodingURL, let items = URLComponents(string: transcodingURL)?.queryItems else { return false }
-        func value(_ name: String) -> String? {
-            items.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    /// The Jellyfin audio stream a transcode carries. That is the one the server named, else the one
+    /// Jellyfin encodes without an index, its default-flagged stream or the first. The menu, the language being
+    /// heard and the start pick all read this one rule (Sodalite#253).
+    static func servedAudioStreamIndex(requestedAudioTrack: Int?, streams: [MediaTrack]?) -> Int? {
+        if let requestedAudioTrack { return requestedAudioTrack }
+        let audio = TrackSelectionMatcher.jellyfinAudioStreams(streams)
+        return (audio.first { $0.isDefault == true } ?? audio.first)?.index
+    }
+
+    /// The audio a transcode should start with when nobody named one for this load (Sodalite#253). The
+    /// engine picks the remembered track or the preferred language itself on direct play; a transcode
+    /// carries only what PlaybackInfo named, so the same choice has to be made before the load. nil
+    /// keeps the server's pick: nothing to apply, or the server already plays that language.
+    static func transcodeStartAudioIndex(entry: TrackMemoryEntry?, preferredLanguage: String?,
+                                         source: OfferedSource) -> Int? {
+        let streams = source.tracks ?? []
+        let audio = TrackSelectionMatcher.jellyfinAudioStreams(streams)
+        guard audio.count > 1 else { return nil }
+        let served = servedAudioStreamIndex(requestedAudioTrack: source.requestedAudioTrack, streams: streams)
+        let wanted: Int?
+        if let remembered = TrackSelectionMatcher.rememberedJellyfinAudioIndex(entry: entry, mediaStreams: streams) {
+            wanted = remembered
+        } else if let preferredLanguage {
+            let speaks = { (stream: MediaTrack) in languagesMatch(stream.language, preferredLanguage) }
+            if let served, audio.first(where: { $0.index == served }).map(speaks) == true { return nil }
+            wanted = (audio.first { $0.isDefault == true && speaks($0) } ?? audio.first(where: speaks))?.index
+        } else {
+            wanted = nil
         }
-        guard value("SubtitleMethod")?.caseInsensitiveCompare("Encode") == .orderedSame,
-              let index = value("SubtitleStreamIndex").flatMap(Int.init) else { return false }
-        return index >= 0
+        return wanted == served ? nil : wanted
     }
 
     /// The Jellyfin audio stream behind an engine audio track, matched by language, then channels,
     /// then codec. Engine ids are not Jellyfin indexes (on an HLS transcode they are renumbered), so
     /// the match goes by what the stream is. nil when the language is unknown or not in the source.
     static func jellyfinAudioStreamIndex(language: String?, channels: Int?, codec: String?,
-                                         in streams: [MediaStream]?) -> Int? {
+                                         in streams: [MediaTrack]?) -> Int? {
         guard let language = language?.lowercased(), let streams else { return nil }
         let candidates = streams.filter {
-            $0.type == .audio && $0.isExternal != true && $0.language?.lowercased() == language
+            $0.kind == .audio && $0.isExternal != true && $0.language?.lowercased() == language
         }
         guard candidates.count > 1 else { return candidates.first?.index }
         let byChannels = candidates.filter { $0.channels == channels }
@@ -2995,37 +3270,241 @@ final class PlayerViewModel {
         return (pool.first { $0.codec?.lowercased() == codec?.lowercased() } ?? pool.first)?.index
     }
 
-    /// Apply `pictureMode` to whichever layer is on screen: writes to the engine AND fires
-    /// `onPictureModeChanged` so the host mirrors the gravity onto AVKit's own AVPlayerLayer (the layer
-    /// actually on screen for the native path, where without the callback the toggle is a no-op).
-    func applyPictureMode() {
-        switch pictureMode {
-        case .original: player.videoGravity = .resizeAspect
-        case .fill:     player.videoGravity = .resizeAspectFill
-        }
-        onPictureModeChanged?(pictureMode)
+    /// The part of the picture Fill makes cover the screen (Sodalite#118) or Fit fits into it
+    /// (Sodalite#271), nil for Original and while
+    /// the picture is not on this screen (PiP window, external display, AirPlay).
+    var effectivePictureArea: CGRect? {
+        guard !pictureZoomSuppressed else { return nil }
+        let size = videoSize
+        let aspect = size.width > 0 && size.height > 0 ? Double(size.width / size.height) : 16.0 / 9.0
+        return activePictureChoice.area(presentationAspect: aspect,
+                                        detected: detectedPictureArea ?? provisionalPictureArea)
     }
 
-    /// Fired when `applyPictureMode` resolves a new gravity; PlayerHostController hooks it to update
-    /// AVPlayerViewController's own `videoGravity` (the native path's rendering).
-    var onPictureModeChanged: ((PlaybackPreferences.PictureMode) -> Void)?
+    /// Apply the picture choice to whichever layer is on screen: the engine zooms its own layers
+    /// (software path, the Mac's surface) and `onPictureGeometryChanged` lets the host zoom AVKit's
+    /// layer, which renders the native path and which the engine never reaches. Fill is always
+    /// aspect-fit plus a zoom; with the full frame as area that is exactly the old aspect fill.
+    func applyPictureMode(animated: Bool = false) {
+        player.videoGravity = .resizeAspect
+        let area = effectivePictureArea
+        player.setFillPictureArea(area, scaling: activePictureChoice.scaling, animated: animated)
+        onPictureGeometryChanged?(area, animated)
+    }
+
+    /// Fired by `applyPictureMode`; PlayerHostController zooms AVKit's own layer with it.
+    var onPictureGeometryChanged: ((CGRect?, Bool) -> Void)?
 
     /// Fired after every primary-subtitle selection (including "off"). Sodalite#98: the external-display
     /// subtitle window gates on a selection being active, so turning subtitles on mid-playback has to
     /// re-evaluate that decision; without this it only re-ran on route or serving-state changes.
     var onSubtitleSelectionChanged: (() -> Void)?
 
-    /// In-player picker change; mutates session-local `pictureMode` and pushes to the engine. Not persisted.
-    func selectPictureMode(_ mode: PlaybackPreferences.PictureMode) {
-        pictureMode = mode
-        applyPictureMode()
+    /// In-player picker change; mutates session-local `pictureMode` / `fillRatio` and pushes to the
+    /// engine. Not persisted.
+    func selectPictureChoice(_ choice: PictureChoice) {
+        pictureMode = choice.pictureMode
+        if case .fill(let ratio) = choice { fillRatio = ratio }
+        applyPictureMode(animated: true)
+        startPictureAreaScanIfNeeded()
+    }
+
+    var activePictureChoice: PictureChoice {
+        switch pictureMode {
+        case .original: return .original
+        case .fit: return .fit
+        case .fill: return .fill(fillRatio)
+        }
+    }
+
+    func isPictureChoiceEnabled(_ choice: PictureChoice) -> Bool {
+        PictureChoice.isEnabled(choice, presentationSize: videoSize, surface: pictureSurfaceSize,
+                                detected: detectedPictureArea, scanState: pictureAreaScanState)
+    }
+
+    func pictureChoiceTitle(_ choice: PictureChoice) -> String {
+        switch choice {
+        case .original:
+            return String(localized: String.LocalizationValue(PlaybackPreferences.PictureMode.original.titleKey))
+        case .fit:
+            return PictureChoice.fitTitle(
+                fit: String(localized: String.LocalizationValue(PlaybackPreferences.PictureMode.fit.titleKey)),
+                detected: detectedPictureArea)
+        case .fill:
+            return choice.fillTitle(
+                fill: String(localized: String.LocalizationValue(PlaybackPreferences.PictureMode.fill.titleKey)),
+                auto: String(localized: "player.picture.auto"),
+                detected: detectedPictureArea)
+        }
+    }
+
+    /// The next enabled row from `index` in `offset`'s direction, or `index` when there is none.
+    func pictureHighlight(from index: Int, moving offset: Int) -> Int {
+        let rows = PictureChoice.all
+        var i = index
+        while true {
+            let next = i + (offset < 0 ? -1 : 1)
+            guard rows.indices.contains(next) else { return index }
+            if isPictureChoiceEnabled(rows[next]) { return next }
+            i = next
+        }
+    }
+
+    /// One tick of the engine clock, in item seconds. A Silo remux started mid-file is item time too:
+    /// the load hands the engine its origin (`loadTimelineOrigin`), so the bar, the labels, the
+    /// next-episode window and every report read the clock as it comes.
+    func applyClockTick(time: Double) {
+        self.playbackTime = time
+        self.closeSkipBackSubtitlesIfReached(time: time)
+        // Backstop for the volume KVO, which needs an active audio session to fire and the
+        // native path deliberately does not activate one. A float read per tick, and only
+        // while the window is open.
+        if self.systemCaptionWindow != nil, let volume = Self.systemOutputVolume {
+            self.closeSystemCaptionWindowIfAudible(volume: volume)
+        }
+        // Intro/outro/recap markers are absolute source-timeline values; currentTime is the AVPlayer
+        // clock (source - playlistShiftSeconds on native HLS), so compare against sourceTime.
+        self.updateSkipSegmentVisibility(time: self.itemSourceTime)
+        self.updateOutroAutoSkip(time: self.itemSourceTime)
+        let dur = self.effectiveDuration
+        let remaining = dur - time
+
+        // Detect backward movement (scrub-back) and reset the next-episode overlay; > 1s tolerates
+        // AVPlayer jitter. The forward-trigger below re-fires naturally on the next tick.
+        let movedBackward = time + 1.0 < self.lastPlaybackTimeForNextEpisode
+        self.lastPlaybackTimeForNextEpisode = time
+        if movedBackward, self.showNextEpisodeOverlay {
+            self.resetNextEpisodeOverlayState()
+        }
+
+        // outro.startSeconds is an absolute source-timeline marker, so the window reads
+        // sourceTime; `remaining` is on the AVPlayer clock.
+        let insideEndWindow = NextEpisodePolicy.isInsideTriggerWindow(
+            outroStartSeconds: self.outroSegment?.startSeconds,
+            sourceTime: self.itemSourceTime,
+            remainingSeconds: remaining
+        )
+        // A dismissed overlay is cancelled for THIS pass through the end window, not for the
+        // session: scrubbing back out of the window releases the latch, so playing forward
+        // again re-shows the overlay and re-arms auto-advance. Without this the latch survived
+        // until the next episode switch, i.e. never within the current one.
+        if self.nextEpisodeCancelled, !insideEndWindow {
+            self.nextEpisodeCancelled = false
+        }
+        // Same scope for the softer latch: the card comes back on the next pass through the
+        // window, it just stays gone for this one.
+        if self.nextEpisodeOverlayDismissed, !insideEndWindow {
+            self.nextEpisodeOverlayDismissed = false
+        }
+
+        // AetherEngine#551: armed outside the overlay's own conditions on purpose. A viewer
+        // who dismissed the card, or cancelled the countdown, can still press Play next, and
+        // the warm is what makes that cheap.
+        if dur > 0, remaining > 0 {
+            self.warmSuccessorIfDue(remainingSeconds: remaining)
+        }
+        if self.nextEpisode != nil && !self.nextEpisodeCancelled && self.preferences.showNextEpisodeCard
+            && !self.nextEpisodeOverlayDismissed && dur > 0 && remaining > 0 {
+            // The card opens at the outro marker, or 30s from the end without one. WHERE the
+            // countdown then sits is the user's call (Sodalite#133): anchored to the credits it
+            // arms with the card and cuts whatever is left of them, anchored to the end it stays
+            // unarmed, so the card sits ringless until the ring can reach zero on the last frame.
+            if insideEndWindow, !self.showNextEpisodeOverlay {
+                self.showNextEpisodeOverlay = true
+            }
+            if insideEndWindow, self.nextEpisodeTimer == nil, self.showNextEpisodeOverlay,
+               let start = NextEpisodePolicy.countdownStart(
+                anchor: NextEpisodePolicy.effectiveAnchor(
+                    preferred: self.preferences.nextEpisodeCountdownAnchor,
+                    hasOutroMarker: self.outroSegment != nil),
+                lengthSeconds: self.preferences.nextEpisodeCountdownLength,
+                remainingSeconds: remaining
+               ) {
+                self.startNextEpisodeCountdown(from: start)
+            }
+        }
+        // Time labels track the live playhead even while scrubbing (playback keeps running); the
+        // scrub target previews separately in the scrub bubble (`scrubTime`). Labels are second-
+        // resolution, so only re-format/re-publish when the whole second changes (clock is 10 Hz).
+        let whole = Int(max(0, time))
+        if whole != self.lastDisplayedSecond {
+            self.lastDisplayedSecond = whole
+            self.currentTime = self.formatSeconds(time)
+            let rem = dur - time
+            self.remainingTime = rem > 0 ? "-\(self.formatSeconds(rem))" : "-00:00"
+            self.remainingSampledAt = Date()
+            self.remainingSeconds = max(0, rem)
+        }
+        // The progress bar must NOT follow the live clock during a scrub (would fight scrubProgress).
+        guard !self.isScrubbing else { return }
+        // Live owns `progress` via the DVR baseline in observeLiveEdge (live duration is 0). Leave VOD untouched.
+        if !self.isLiveSession {
+            self.progress = dur > 0 ? Float(time / dur) : 0
+        }
+        // No preview frame is warmed at the playhead during playback: without server trickplay
+        // every warm is a second decode beside the player, and on an A10X that decoder failed
+        // the player's own frames (VT -12909, frozen picture, a 4K title ending early). The
+        // first scrub frame comes from scrub-start prewarm() and update(fraction:).
+    }
+
+    /// The engine's source clock. It reads item time on every route, so this is `player.sourceTime`; the
+    /// name stays because the marker, chapter and credits readers ask for item time by it.
+    var itemSourceTime: Double { player.sourceTime }
+
+    /// The origin a load hands the engine: the item second a stream that starts mid-file shows first.
+    /// nil for a stream that is the whole file, and for one that grows from zero.
+    nonisolated static func loadTimelineOrigin(_ timeline: StreamTimeline?) -> Double? {
+        guard let seconds = timeline?.origin.inSeconds, seconds > 0 else { return nil }
+        return seconds
+    }
+
+    /// Every VOD seek, in item seconds. A target before a remux's start, or past what a growing one has
+    /// produced, opens a new stream at the target, which is what Silo's protocol has a player do
+    /// without a reanchor replan.
+    func seekItem(to target: Double, exact: Bool = false) async {
+        guard let timeline = streamTimeline else {
+            await player.seek(to: target, exact: exact)
+            return
+        }
+        switch timeline.plan(seekTo: target, producedSeconds: player.duration) {
+        case .seek(let item):
+            await player.seek(to: item, exact: exact)
+        case .reopen(let item):
+            reopenStream(atItemSeconds: item)
+        }
+    }
+
+    /// The engine is shared by every player, so only the one playing a stream with an origin answers.
+    func handleTimelineGapSeek(_ target: Double) {
+        guard streamTimeline != nil, !isTearingDown else { return }
+        reopenStream(atItemSeconds: target)
+    }
+
+    /// A new server session at `item` seconds: the target is outside the stream that plays, asked for
+    /// by a seek here or reported by the engine (`timelineGapSeek`, a scrub in Control Center).
+    func reopenStream(atItemSeconds item: Double) {
+        // A target of zero is a restart; the reopen would otherwise fall back to the resume point.
+        if item <= 0 { startFromBeginning = true }
+        resumeOverrideSeconds = item
+        reopenServerSession(log: "[Seek] \(String(format: "%.1f", item))s is outside the stream", quality: nil,
+                            audioStreamIndex: playingJellyfinAudioStreamIndex)
+    }
+
+    /// AVKit's and the remote's skip by a fixed interval, through the item-time seek, so a skip past a
+    /// remux's start or past what it has produced reopens like any other seek.
+    func seekRelative(by seconds: Double) async {
+        guard !isLiveSession else {
+            await player.seek(to: max(0, player.currentTime + seconds))
+            return
+        }
+        await seekItem(to: max(0, playbackTime + seconds))
     }
 
     /// Seek to a chapter start. Index is into the sorted `chapters`; out-of-range no-ops.
     func selectChapter(at index: Int) {
         guard chapters.indices.contains(index) else { return }
-        let target = chapters[index].startSeconds
-        Task { [weak self] in await self?.player.seek(to: target, exact: true) }
+        let target = chapters[index].start.inSeconds
+        Task { [weak self] in await self?.seekItem(to: target, exact: true) }
     }
 
     /// Jump to the start of the current item and play. Live is excluded: tvOS renders LiveTransportBar
@@ -3033,12 +3512,12 @@ final class PlayerViewModel {
     func restartFromBeginning() {
         // A pre-roll is not the movie: its restart would reset the movie's resume point (Sodalite#244).
         guard !isLiveSession, !isPlayingPreroll else { return }
-        // The session's resume point is 0 from here on: `currentPositionTicks` falls back to it while the
+        // The session's resume point is 0 from here on. `currentPosition` falls back to it while the
         // clock reads 0, and a Back during the restart's rebuffer must not store the old one (audit PCORE-205).
-        resumePositionTicks = 0
+        resumePosition = .zero
         playbackTime = 0
         Task { [weak self] in
-            await self?.player.seek(to: 0)
+            await self?.seekItem(to: 0)
             guard let self else { return }
             if !isPlaying { player.play() }
             // Move Jellyfin's resume point to 0 now: closing the player right after the restart
@@ -3052,6 +3531,10 @@ final class PlayerViewModel {
     }
 
     func selectAudioTrack(id: Int, userInitiated: Bool = false) {
+        if servesOneAudioPerTranscode {
+            selectTranscodeAudio(streamIndex: id, userInitiated: userInitiated)
+            return
+        }
         let action = LiveAudioSwitch.action(requestedIndex: id,
                                             activeIndex: activeAudioIndex,
                                             isLive: isLiveSession,
@@ -3079,11 +3562,28 @@ final class PlayerViewModel {
         applyForcedSubtitleFallback(audioLanguageOverride: language)
     }
 
+    /// Sodalite#253: the engine cannot switch a transcode's audio, the stream has only one. The pick
+    /// reopens the transcode at the same rung and second with that Jellyfin index.
+    private func selectTranscodeAudio(streamIndex: Int, userInitiated: Bool) {
+        guard streamIndex != activeAudioIndex,
+              let stream = TrackSelectionMatcher.jellyfinAudioStreams(activeVersion?.tracks)
+                .first(where: { $0.index == streamIndex }) else { return }
+        if userInitiated, let key = memoryScopeKey {
+            trackMemory?.recordAudio(TrackSelectionMatcher.audioSignature(stream, in: sourceMediaStreams), for: key)
+        }
+        reopenServerSession(
+            log: "[Audio] transcode audio \(activeAudioIndex.map(String.init) ?? "?") -> \(streamIndex)",
+            quality: nil, audioStreamIndex: streamIndex, reappliesSubtitleRule: true)
+        // The reopen disarmed the sink that would say so, and a second press of the same track while
+        // it loads must not reopen again.
+        activeAudioIndex = streamIndex
+    }
+
     /// Dedupes subtitle streams: one EMBEDDED track per (language, codec), but descriptor variants
     /// (SDH/Forced/commentary) keep their own slot. EXTERNAL subs (sidecars, downloads) are never
     /// collapsed (each is a distinct user-curated file). Shared by initial load + post-download refetch.
-    static func dedupedSubtitleStreams(from mediaStreams: [MediaStream]?) -> [MediaStream] {
-        let allSubStreams = mediaStreams?.filter { $0.type == .subtitle } ?? []
+    static func dedupedSubtitleStreams(from mediaStreams: [MediaTrack]?) -> [MediaTrack] {
+        let allSubStreams = mediaStreams?.filter { $0.kind == .subtitle } ?? []
         var seen = Set<String>()
         return allSubStreams.filter { stream in
             if stream.isExternal == true { return true }
@@ -3104,7 +3604,7 @@ final class PlayerViewModel {
     /// the stream's own title: the engine falls back to the language, and Jellyfin's DisplayTitle
     /// ("English - SRT - External") would land in that menu verbatim. Without a language the
     /// DisplayTitle still says more than the engine's "Subtitle 2".
-    static func sidecarName(_ stream: MediaStream) -> String? {
+    static func sidecarName(_ stream: MediaTrack) -> String? {
         stream.title ?? (stream.language == nil ? stream.displayTitle : nil)
     }
 
@@ -3112,9 +3612,9 @@ final class PlayerViewModel {
     /// streamIndex -> engine-track-id map. Engine guarantee: LoadOptions.externalSubtitles[i]
     /// gets id externalSubtitleTrackIDBase + i.
     static func externalSubtitleDescriptors(
-        streams: [MediaStream],
+        streams: [MediaTrack],
         playMethod: PlayMethod?,
-        urlBuilder: (MediaStream) -> URL?
+        urlBuilder: (MediaTrack) -> URL?
     ) -> (descriptors: [ExternalSubtitleTrack], mapping: [Int: Int]) {
         var descriptors: [ExternalSubtitleTrack] = []
         var mapping: [Int: Int] = [:]
@@ -3127,13 +3627,15 @@ final class PlayerViewModel {
                 language: stream.language,
                 isForced: stream.isForced == true,
                 isHearingImpaired: stream.isHearingImpaired == true,
-                formatHint: stream.codec))
+                formatHint: sidecarFormatHint(stream)))
         }
         return (descriptors, mapping)
     }
 
     /// Resolves which subtitle to surface for the active audio language:
-    /// 1. Explicit `preferredSubtitleLanguage` always wins.
+    /// 1. Explicit `preferredSubtitleLanguage` always wins. Its fallback language takes over when the
+    ///    preferred language has no full track (only forced or signs, or none at all), see
+    ///    `SkipBackSubtitleWindow.bestTrack`. Neither found means nothing changes, rule 2 included.
     /// 2. Else if `autoSubtitleForForeignAudio` and audio isn't the preferred language, surface subs
     ///    in the preferred audio language (the "Netflix convention").
     /// 3. No match → leave the current selection alone (may be a manual user pick).
@@ -3145,23 +3647,45 @@ final class PlayerViewModel {
     /// in the first place: rule 2 fires on foreign audio, which an untagged track cannot establish,
     /// and switching subtitles on for a viewer who configured nothing would be an answer to a
     /// question nobody asked.
-    private func applyPreferredSubtitle(forAudioLanguage audioLanguage: String?) {
+    func applyPreferredSubtitle(forAudioLanguage audioLanguage: String?) {
         if let explicit = preferences.preferredSubtitleLanguage {
-            if let match = bestSubtitleMatch(forLanguage: explicit) {
-                selectSubtitleTrack(id: match.index)
-            } else if isLiveSession,
-                      let unlabelled = SkipBackSubtitleWindow.bestUnlabelledSubtitle(streams: subtitleStreams) {
+            let preferredMatch = bestSubtitleMatch(forLanguage: explicit)
+            LogTap.shared.note(SubtitleAutoPickLog.ruleLine(.preferredLanguage(explicit, picked: preferredMatch)))
+            // On live an untagged track is read as the broadcast's own, which the viewer asked for
+            // first, so it goes ahead of the fallback there.
+            if isLiveSession, preferredMatch == nil,
+               let unlabelled = SkipBackSubtitleWindow.bestUnlabelledSubtitle(streams: subtitleStreams) {
                 LogTap.shared.note(
                     "[LiveSubs] no track in \(explicit), taking unlabelled stream \(unlabelled)")
                 selectSubtitleTrack(id: unlabelled)
+                return
             }
+            let pick = SkipBackSubtitleWindow.bestTrack(
+                streams: subtitleStreams, languages: preferences.subtitleLanguageOrder)
+            if let fallback = preferences.activeFallbackSubtitleLanguage, pick?.language != explicit {
+                LogTap.shared.note(SubtitleAutoPickLog.ruleLine(.fallbackLanguage(fallback, picked: pick?.track)))
+            }
+            if let pick { selectSubtitleTrack(id: pick.track.index) }
             return
         }
-        guard preferences.autoSubtitleForForeignAudio,
-              let preferredAudio = effectivePreferredAudioLanguage(),
-              Self.audioCountsAsForeign(audioLanguage: audioLanguage, preferredAudio: preferredAudio)
-        else { return }
-        if let match = bestSubtitleMatch(forLanguage: preferredAudio) {
+        guard preferences.autoSubtitleForForeignAudio else {
+            LogTap.shared.note(SubtitleAutoPickLog.ruleLine(.foreignRuleOff))
+            return
+        }
+        guard let preferredAudio = effectivePreferredAudioLanguage() else {
+            LogTap.shared.note(SubtitleAutoPickLog.ruleLine(.noPreferredAudio))
+            return
+        }
+        guard let audioLanguage,
+              Self.audioCountsAsForeign(audioLanguage: audioLanguage, preferredAudio: preferredAudio) else {
+            let heard = Self.isLanguageUnknown(audioLanguage) ? nil : audioLanguage
+            LogTap.shared.note(SubtitleAutoPickLog.ruleLine(.audioNotForeign(audio: heard, preferred: preferredAudio)))
+            return
+        }
+        let match = bestSubtitleMatch(forLanguage: preferredAudio)
+        LogTap.shared.note(SubtitleAutoPickLog.ruleLine(
+            .foreignAudio(audio: audioLanguage, preferred: preferredAudio, picked: match)))
+        if let match {
             selectSubtitleTrack(id: match.index)
         }
     }
@@ -3179,11 +3703,12 @@ final class PlayerViewModel {
     /// live path keeps calling `applyPreferredSubtitle` directly.
     /// The viewer's picks from before a same-item reload. The audio track already came back through
     /// the reload's AudioStreamIndex.
-    private func applySessionCarry(_ carry: SessionCarry) {
+    func applySessionCarry(_ carry: SessionCarry) {
         selectSubtitleTrack(id: carriedSubtitleIndex(carry.subtitleStreamIndex))
         if let secondary = carriedSubtitleIndex(carry.secondarySubtitleStreamIndex) {
             selectSecondarySubtitleTrack(id: secondary)
         }
+        if carry.reappliesSubtitleRule { applyPreferredSubtitle(forAudioLanguage: heardAudioLanguage) }
         activeSpeedIndex = carry.speedIndex
         if let rate = Self.rateToRestore(speedIndex: carry.speedIndex) { player.setRate(rate) }
     }
@@ -3193,6 +3718,16 @@ final class PlayerViewModel {
     private func carriedSubtitleIndex(_ index: Int?) -> Int? {
         guard let index, EngineSubtitleInventory.engineTrackID(forMenuIndex: index) != nil else { return index }
         return subtitleStreams.contains { $0.index == index } ? index : nil
+    }
+
+    /// The audio a same-item reload carries, as the engine id of this file's track: a pick made in the
+    /// player (or under a transcode, Sodalite#253) comes back on the first frame of a direct play, track
+    /// memory on or off. nil when the played source has no such audio stream.
+    private func carriedAudioEngineID() -> Int? {
+        guard let index = pendingSessionCarry?.audioStreamIndex,
+              TrackSelectionMatcher.jellyfinAudioStreams(sourceMediaStreams).contains(where: { $0.index == index })
+        else { return nil }
+        return Self.embeddedEngineTrackID(forJellyfinIndex: index, in: sourceMediaStreams)
     }
 
     /// The remembered entry, with the detail page's pick laid over it while that pick is pending.
@@ -3205,7 +3740,7 @@ final class PlayerViewModel {
     /// when it was transcoded, so a local session reads none of them and matches by signature.
     private var launchPickSourceID: String? { isLocalSession ? nil : mediaSourceID }
 
-    private func resolveInitialTracks(audioLanguage: String?) {
+    func resolveInitialTracks(audioLanguage: String?) {
         let pick = pendingLaunchTrackPick
         var plan = TrackSelectionMatcher.plan(
             entry: initialTrackEntry(),
@@ -3235,10 +3770,16 @@ final class PlayerViewModel {
             player.selectAudioTrack(index: audioTrackID)
         }
 
+        let rememberedSource: SubtitleAutoPickLog.RememberedSource =
+            pick?.subtitle != nil ? .detailPage : .trackMemory
         switch plan.subtitle {
         case .off:
+            LogTap.shared.note(SubtitleAutoPickLog.rememberedLine(
+                streamIndex: nil, streams: subtitleStreams, source: rememberedSource))
             selectSubtitleTrack(id: nil)
         case .select(let streamIndex):
+            LogTap.shared.note(SubtitleAutoPickLog.rememberedLine(
+                streamIndex: streamIndex, streams: subtitleStreams, source: rememberedSource))
             selectSubtitleTrack(id: streamIndex)
         case .fallThrough:
             applyPreferredSubtitle(forAudioLanguage: audioLanguage)
@@ -3312,9 +3853,8 @@ final class PlayerViewModel {
         }
         forcedSubtitleFallback = mode
         if mode != previous {
-            let line = "[PlayerVM] forced-subtitle fallback: \(mode) (audio=\(audioLanguage ?? "nil"))"
-            print(line)
-            LogTap.shared.note(line)
+            LogTap.shared.note(SubtitleAutoPickLog.forcedFallbackLine(
+                mode, streams: subtitleStreams, audioLanguage: audioLanguage))
         }
     }
 
@@ -3397,7 +3937,7 @@ final class PlayerViewModel {
 
     /// Picks the most useful subtitle in a language for following dialog: full > SDH/CC > forced;
     /// signs/songs/commentary excluded. `min(by:)` is stable so ties keep source order.
-    private func bestSubtitleMatch(forLanguage language: String) -> MediaStream? {
+    private func bestSubtitleMatch(forLanguage language: String) -> MediaTrack? {
         let candidates = subtitleStreams.filter {
             Self.languagesMatch($0.language, language)
         }
@@ -3411,7 +3951,7 @@ final class PlayerViewModel {
     /// descriptor axis (full > SDH > forced > signs/songs) dominant, codec (text < bitmap) a tiebreaker:
     /// full bitmap beats forced text (coverage > styling), full text beats full bitmap (user styling
     /// only applies to text cues).
-    static func subtitleAutoPickRank(_ stream: MediaStream) -> Int {
+    static func subtitleAutoPickRank(_ stream: MediaTrack) -> Int {
         let title = stream.title?.lowercased() ?? ""
         let descriptorRank: Int = {
             let isSpecialPurpose = TrackDisplayFormatter.title(
@@ -3556,7 +4096,7 @@ final class PlayerViewModel {
         Task { [weak self] in
             // endSeconds is absolute source time; seek(to:) is source-PTS based and applies the clock shift itself. Exact,
             // because a keyframe landing on the AV1 software route would replay the intro tail or cut the first line.
-            await self?.player.seek(to: segment.endSeconds, exact: true)
+            await self?.seekItem(to: segment.endSeconds, exact: true)
             // Clear the lockout after a 500ms settle (absorbs post-seek jitter) so a deliberate
             // backward scrub re-offers the pill; without it the lockout persists the whole episode.
             try? await Task.sleep(for: .milliseconds(500))
@@ -3579,7 +4119,7 @@ final class PlayerViewModel {
                 await self?.playNextEpisode()
             }
         } else {
-            Task { [weak self] in await self?.player.seek(to: seg.endSeconds, exact: true) }
+            Task { [weak self] in await self?.seekItem(to: seg.endSeconds, exact: true) }
         }
     }
 
@@ -3597,7 +4137,7 @@ final class PlayerViewModel {
             // A late answer for the episode the player just left (audit PCORE-206).
             guard generation == sessionGeneration else { return }
             introSegment = segments.intro
-            outroSegment = segments.outro
+            outroSegment = segments.credits
             recapSegment = segments.recap
             commercialSegments = segments.commercials
         } catch {
@@ -3619,10 +4159,13 @@ final class PlayerViewModel {
         player.setRate(Self.speedOptions[clamped])
     }
 
-    func selectSubtitleTrack(id: Int?, userInitiated: Bool = false) {
+    /// `transient` marks the short-lived automatic windows (skip back, system captions), which
+    /// never start or end a server burn.
+    func selectSubtitleTrack(id: Int?, userInitiated: Bool = false, transient: Bool = false) {
         // The rebuild rides the same defer as the change hook so it runs on every exit of this
         // function, including the early ones, and always AFTER the engine select it depends on.
         defer { onSubtitleSelectionChanged?(); rebuildForReceiverSubtitleIfNeeded() }
+        if handleBurnedSubtitlePick(id: id, userInitiated: userInitiated, transient: transient) { return }
         // Sodalite#156: while the picture is on a receiver, a pick is applied by REBUILDING the
         // session rather than by moving the selection under a running one.
         //
@@ -3667,10 +4210,6 @@ final class PlayerViewModel {
                 trackMemory?.recordSubtitle(.off, for: key)
             }
         }
-        // Cancel any in-flight transcode-path load so a slow earlier extraction can't overwrite the
-        // cues for the track the user just selected (or disabled).
-        subtitleLoadTask?.cancel()
-        subtitleLoadTask = nil
         guard let id else {
             activeSubtitleIndex = nil
             activeSubtitleCodec = nil
@@ -3697,7 +4236,7 @@ final class PlayerViewModel {
             // AE#88: external streams are engine-registered tracks; the unified select lists them,
             // publishes activeSubtitleTrackIndex, and (load-declared) maps them into the native
             // rendition. Cues land on engine.subtitleCues and the mirror sink picks them up.
-            if let engineID = engineTrackID(forExternalStream: stream, jellyfinIndex: id) {
+            if let stream, let engineID = engineTrackID(forExternalStream: stream, jellyfinIndex: id) {
                 player.selectSubtitleTrack(index: engineID)
                 subtitleCues = []
                 // Styled ASS for external .ass/.ssa: wait for the async engine.sidecarASSHeader, then
@@ -3732,12 +4271,11 @@ final class PlayerViewModel {
                 deactivateASSRendering()
             }
         } else {
-            // Transcoded session: HLS rewrites stream indices, so fall back to the legacy server-extracted
-            // SRT loader (text codecs only).
+            // Under a transcode every listed track is a sidecar, so only an index the menu does not
+            // list lands here, and there is nothing to show for it.
             deactivateASSRendering()
             player.clearSubtitle()
             subtitleCues = []
-            subtitleLoadTask = Task { await loadSubtitles(streamIndex: id) }
         }
 
         // Subtitle picked while the video lives in the PiP window (next-episode auto-advance runs the
@@ -3790,17 +4328,19 @@ final class PlayerViewModel {
         guard let streamIndex = SkipBackSubtitleWindow.resolveTrack(
             streams: subtitleStreams,
             preferredSubtitleLanguage: preferences.preferredSubtitleLanguage,
+            fallbackSubtitleLanguage: preferences.activeFallbackSubtitleLanguage,
             audioLanguage: audioLanguage,
             unlabelledCountsAsHeard: isLiveSession
         ) else {
-            LogTap.shared.note("[SkipBackSubs] no track for audio=\(audioLanguage ?? "nil") preferred=\(preferences.preferredSubtitleLanguage ?? "nil")")
+            LogTap.shared.note("[SkipBackSubs] no track for audio=\(audioLanguage ?? "nil") preferred=\(preferences.preferredSubtitleLanguage ?? "nil") fallback=\(preferences.activeFallbackSubtitleLanguage ?? "nil")")
             return
         }
         LogTap.shared.note("[SkipBackSubs] open stream=\(streamIndex) from \(String(format: "%.1f", pendingOrigin))s to \(String(format: "%.1f", targetTime))s audio=\(audioLanguage ?? "nil")")
 
         // userInitiated stays false: this is an automatic pick, and recording it would bake a
         // temporary track into the remembered selection (Sodalite#46).
-        selectSubtitleTrack(id: streamIndex)
+        selectSubtitleTrack(id: streamIndex, transient: true)
+        guard activeSubtitleIndex == streamIndex else { return }
         skipBackSubtitleWindow = SkipBackSubtitleWindow.State(
             origin: pendingOrigin, landing: targetTime, streamIndex: streamIndex)
     }
@@ -3850,6 +4390,10 @@ final class PlayerViewModel {
         if let jump = lastBackwardJumpAt,
            Date().timeIntervalSince(jump) < Self.systemCaptionSkipBackGrace { return }
         guard let volume = Self.systemOutputVolume else { return }
+        openSystemCaptionWindow(for: request, volume: volume)
+    }
+
+    func openSystemCaptionWindow(for request: SystemCaptionRequest, volume: Float) {
         guard SystemCaptionWindow.shouldOpen(
             subtitlesActive: activeSubtitleIndex != nil,
             volume: volume
@@ -3860,6 +4404,7 @@ final class PlayerViewModel {
             streams: subtitleStreams,
             requestedLanguage: request.language,
             preferredSubtitleLanguage: preferences.preferredSubtitleLanguage,
+            fallbackSubtitleLanguage: preferences.activeFallbackSubtitleLanguage,
             preferredLanguage: effectivePreferredAudioLanguage(),
             audioLanguage: audioLanguage,
             unlabelledCountsAsHeard: isLiveSession
@@ -3867,7 +4412,8 @@ final class PlayerViewModel {
 
         // userInitiated stays false: an automatic pick, and recording it would bake a temporary
         // track into the remembered selection (Sodalite#46).
-        selectSubtitleTrack(id: streamIndex)
+        selectSubtitleTrack(id: streamIndex, transient: true)
+        guard activeSubtitleIndex == streamIndex else { return }
         systemCaptionWindow = SystemCaptionWindow.State(streamIndex: streamIndex)
         LogTap.shared.note(
             "[PlayerVM] system caption request (lang=\(request.language ?? "none"), volume="
@@ -3893,7 +4439,7 @@ final class PlayerViewModel {
             // Only ever switch off the track this window switched on; anything else belongs to
             // someone else, and selecting nil would drop their pick with it.
             guard self.activeSubtitleIndex == window.streamIndex else { return }
-            self.selectSubtitleTrack(id: nil)
+            self.selectSubtitleTrack(id: nil, transient: true)
         }
     }
 
@@ -3924,7 +4470,7 @@ final class PlayerViewModel {
             // Only ever switch off the track this window switched on; anything else belongs to
             // someone else, and selecting nil would drop their pick with it.
             guard self.activeSubtitleIndex == window.streamIndex else { return }
-            self.selectSubtitleTrack(id: nil)
+            self.selectSubtitleTrack(id: nil, transient: true)
         }
     }
 
@@ -3942,7 +4488,7 @@ final class PlayerViewModel {
         let isExternal = stream.map { Self.servedAsSidecar($0, playMethod: subtitlePlayMethod) } ?? false
 
         if isExternal {
-            if let engineID = engineTrackID(forExternalStream: stream, jellyfinIndex: id) {
+            if let stream, let engineID = engineTrackID(forExternalStream: stream, jellyfinIndex: id) {
                 player.selectSecondarySubtitleTrack(index: engineID)
                 secondarySubtitleCues = []
             } else {
@@ -3964,16 +4510,16 @@ final class PlayerViewModel {
     /// AE#88: engine track id for an external Jellyfin stream: the load-time map, else register now
     /// (post-download tracks from the subtitle search; overlay-only until the next load, matching
     /// the engine's hybrid rule).
-    private func engineTrackID(forExternalStream stream: MediaStream?, jellyfinIndex id: Int) -> Int? {
+    private func engineTrackID(forExternalStream track: MediaTrack, jellyfinIndex id: Int) -> Int? {
         if let mapped = externalEngineTrackIDs[id] { return mapped }
-        guard let url = playbackService.buildSubtitleURL(
-            itemID: item.id, mediaSourceID: mediaSourceID,
-            streamIndex: id, format: stream?.codec ?? "srt") else { return nil }
+        guard let url = playbackService.subtitleURL(
+            itemID: item.id, versionID: mediaSourceID,
+            track: track, format: track.codec ?? "srt") else { return nil }
         let info = player.addExternalSubtitleTrack(ExternalSubtitleTrack(
-            url: url, name: stream.flatMap(Self.sidecarName),
-            language: stream?.language, isForced: stream?.isForced == true,
-            isHearingImpaired: stream?.isHearingImpaired == true,
-            formatHint: stream?.codec))
+            url: url, name: Self.sidecarName(track),
+            language: track.language, isForced: track.isForced == true,
+            isHearingImpaired: track.isHearingImpaired == true,
+            formatHint: Self.sidecarFormatHint(track)))
         externalEngineTrackIDs[id] = info.id
         return info.id
     }
@@ -4004,79 +4550,6 @@ final class PlayerViewModel {
         sidecarASSHeaderCancellable = nil
         assCoordinator.deactivate()
         assRenderer = nil
-    }
-
-    private static let subtitleLog = Logger(
-        subsystem: "de.superuser404.Sodalite",
-        category: "Subtitles"
-    )
-
-
-    /// The sidecar SRT fetch owns a session, because `URLSession.shared` cannot carry a delegate and
-    /// this request goes to the same server whose certificate the user may have had to accept.
-    nonisolated static let sidecarSubtitleSession: URLSession = {
-        let config = URLSessionConfiguration.default
-        return URLSession(
-            configuration: config, delegate: ServerTrustDelegate.shared, delegateQueue: nil)
-    }()
-
-    private func loadSubtitles(streamIndex: Int) async {
-        let stream = subtitleStreams.first(where: { $0.index == streamIndex })
-        Self.subtitleLog.notice(
-            "loadSubtitles streamIndex=\(streamIndex, privacy: .public) codec=\(stream?.codec ?? "nil", privacy: .public) lang=\(stream?.language ?? "nil", privacy: .public)"
-        )
-
-        guard let url = playbackService.buildSubtitleURL(
-            itemID: item.id,
-            mediaSourceID: mediaSourceID,
-            streamIndex: streamIndex,
-            format: "srt"
-        ) else {
-            Self.subtitleLog.notice("→ failed to build URL")
-            return
-        }
-
-        // First hit can take seconds (Jellyfin lazy-extracts the sub via FFmpeg, nothing cached yet).
-        // Two attempts with a 120s budget cover both the slow extraction and a transient.
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 120
-
-        for attempt in 1...2 {
-            do {
-                let (data, response) = try await Self.sidecarSubtitleSession.data(for: request)
-                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                    Self.subtitleLog.notice("→ attempt \(attempt, privacy: .public) HTTP \(http.statusCode, privacy: .public)")
-                    if attempt == 2 { return }
-                    continue
-                }
-                guard let content = String(data: data, encoding: .utf8), !content.isEmpty else {
-                    Self.subtitleLog.notice("→ attempt \(attempt, privacy: .public) empty payload")
-                    if attempt == 2 { return }
-                    try? await Task.sleep(for: .seconds(1))
-                    continue
-                }
-                let cues = await SRTParser.parse(content)
-                if cues.isEmpty {
-                    Self.subtitleLog.notice("→ attempt \(attempt, privacy: .public) parsed 0 cues from \(content.count, privacy: .public) bytes")
-                    if attempt == 2 { return }
-                    try? await Task.sleep(for: .seconds(1))
-                    continue
-                }
-                // A slow extraction may finish after the user switched/disabled the track; only the
-                // still-selected stream may write, so a stale load is a no-op.
-                guard !Task.isCancelled, activeSubtitleIndex == streamIndex else {
-                    Self.subtitleLog.notice("→ stale load for \(streamIndex, privacy: .public) dropped (active=\(self.activeSubtitleIndex ?? -1, privacy: .public))")
-                    return
-                }
-                subtitleCues = cues
-                Self.subtitleLog.notice("→ loaded \(cues.count, privacy: .public) cues on attempt \(attempt, privacy: .public)")
-                return
-            } catch {
-                Self.subtitleLog.notice("→ attempt \(attempt, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                if attempt == 2 { return }
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
     }
 
     // MARK: - Helpers
@@ -4343,6 +4816,8 @@ final class PlayerViewModel {
 
     func openSubtitleDropdown() {
         controlsTimer?.cancel()
+        // Latched first, so the highlight below is computed against the rows the menu will keep.
+        subtitleMenuSecondaryLatch = subtitleMenuOffersSecondary
         trackDropdown = .subtitle(
             highlighted: SubtitleMenuLayout.highlightIndex(forActive: activeSubtitleIndex,
                                                            in: subtitleMenuRows)
@@ -4363,8 +4838,7 @@ final class PlayerViewModel {
 
     func openPictureDropdown() {
         controlsTimer?.cancel()
-        let modes = PlaybackPreferences.PictureMode.allCases
-        let currentIdx = modes.firstIndex(of: pictureMode) ?? 0
+        let currentIdx = PictureChoice.all.firstIndex(of: activePictureChoice) ?? 0
         trackDropdown = .picture(highlighted: currentIdx)
     }
 
@@ -4382,10 +4856,10 @@ final class PlayerViewModel {
     /// seek `sourceTime` still names the frame the viewer is looking at.
     var activeChapterIndex: Int? {
         guard !chapters.isEmpty else { return nil }
-        let nowSeconds = player.sourceTime
+        let nowSeconds = itemSourceTime
         var idx = 0
         for (i, chapter) in chapters.enumerated() {
-            if chapter.startSeconds <= nowSeconds + 0.001 { idx = i } else { break }
+            if chapter.start.inSeconds <= nowSeconds + 0.001 { idx = i } else { break }
         }
         return idx
     }
@@ -4464,8 +4938,10 @@ final class PlayerViewModel {
             }
             scheduleControlsHide()
         case .picture(let idx):
-            let modes = PlaybackPreferences.PictureMode.allCases
-            if modes.indices.contains(idx) { selectPictureMode(modes[idx]) }
+            let choices = PictureChoice.all
+            if choices.indices.contains(idx), isPictureChoiceEnabled(choices[idx]) {
+                selectPictureChoice(choices[idx])
+            }
             trackDropdown = .none
             scheduleControlsHide()
         case .none:

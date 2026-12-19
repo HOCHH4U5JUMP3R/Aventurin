@@ -1,9 +1,9 @@
 import SwiftUI
 
 @Observable @MainActor final class MusicHomeViewModel {
-    private(set) var albums: [JellyfinItem] = []
+    private(set) var albums: [MediaItem] = []
     /// The album grid's fallback list, filled only when the server holds no albums at all.
-    private(set) var songs: [JellyfinItem] = []
+    private(set) var songs: [MediaItem] = []
     private(set) var isLoading = false
     /// Set only when the fetch threw. `try? ... ?? []` used to collapse every failure into an empty
     /// array, so a 400, a decode mismatch and a genuinely empty music library all rendered the same
@@ -23,7 +23,7 @@ import SwiftUI
 
     /// `serverID` stamps items a server returned without one, so their artwork and playback route
     /// to the server they came from (Sodalite#85).
-    func load(service: JellyfinMusicServiceProtocol, userID: String?, serverID: String? = nil) async {
+    func load(service: MusicBackend, userID: String?, serverID: String? = nil) async {
         guard let userID else {
             LogTap.shared.note("[music] albums: no active user, nothing requested")
             return
@@ -55,7 +55,7 @@ import SwiftUI
     ///
     /// A failure here does not become the tab's verdict: the server already answered the first
     /// question, and "no albums" stays what it said.
-    private func loadSongs(service: JellyfinMusicServiceProtocol, userID: String, serverID: String?) async {
+    private func loadSongs(service: MusicBackend, userID: String, serverID: String?) async {
         do {
             songs = Self.stamped(try await service.getAllSongs(userID: userID, limit: Self.songLimit), serverID: serverID)
         } catch is CancellationError {
@@ -65,7 +65,7 @@ import SwiftUI
         }
     }
 
-    static func stamped(_ items: [JellyfinItem], serverID: String?) -> [JellyfinItem] {
+    static func stamped(_ items: [MediaItem], serverID: String?) -> [MediaItem] {
         guard let serverID, !serverID.isEmpty else { return items }
         return items.map { item in
             var item = item
@@ -83,7 +83,7 @@ struct MusicHomeView: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @State private var viewModel = MusicHomeViewModel()
-    @State private var selectedAlbum: JellyfinItem?
+    @State private var selectedAlbum: MediaItem?
     @FocusState private var focusedAlbumID: String?
     @State private var rememberedServerID: String?
     /// The profile `rememberedServerID` was read for; nothing loads before it matches, so a stored
@@ -225,7 +225,7 @@ struct MusicHomeView: View {
                     } label: {
                         MediaCard(
                             item: album,
-                            imageURL: dependencies.jellyfinImageService.posterURL(for: album),
+                            imageURL: dependencies.artworkService.posterURL(for: album),
                             style: .square,
                             isFocused: focusedAlbumID == album.id
                         )

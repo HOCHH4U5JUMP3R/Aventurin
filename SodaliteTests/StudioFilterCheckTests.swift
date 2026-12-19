@@ -4,20 +4,22 @@ import Testing
 
 @Suite("StudioFilterCheck")
 struct StudioFilterCheckTests {
-    private func item(_ id: String, studios: [String]?) throws -> JellyfinItem {
+    private func item(_ id: String, studios: [String]?) throws -> JellyfinItemDTO {
         var json: [String: Any] = ["Id": id, "Name": id, "Type": "Movie"]
         if let studios { json["Studios"] = studios.map { ["Name": $0, "Id": UUID().uuidString] } }
-        return try JSONDecoder().decode(JellyfinItem.self, from: JSONSerialization.data(withJSONObject: json))
+        return try JSONDecoder().decode(JellyfinItemDTO.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
     @Test func fieldsAddStudiosOnce() {
-        #expect(StudioFilterCheck.fields("") == "Studios")
-        #expect(StudioFilterCheck.fields("ImageTags") == "ImageTags,Studios")
-        #expect(StudioFilterCheck.fields("ImageTags,Studios") == "ImageTags,Studios")
+        func wire(_ fields: ItemFields) -> String { JellyfinFieldEncoding.fieldsParameter(StudioFilterCheck.fields(fields)) }
+        #expect(wire(.minimal) == "Studios")
+        #expect(wire(.row) == "ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,Width,Height,DateCreated,SortName,ProviderIds,PrimaryImageAspectRatio,Studios")
+        #expect(wire(.row.adding(.studios)) == "ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,Width,Height,DateCreated,SortName,ProviderIds,PrimaryImageAspectRatio,Studios")
+        #expect(wire(.detail) == "Overview,Genres,People,Studios,MediaStreams,MediaSources,CommunityRating,CriticRating,OfficialRating,ImageTags,BackdropImageTags,ParentBackdropImageTags,SeriesPrimaryImageTag,ProviderIds,Chapters,LocalTrailerCount,SpecialFeatureCount,RemoteTrailers,Trickplay,PrimaryImageAspectRatio")
     }
 
     @Test func matchingAnswerIsLeftAlone() throws {
-        let response = JellyfinItemsResponse(
+        let response = JellyfinItemsResponseDTO(
             items: [try item("a", studios: ["Netflix"]), try item("b", studios: ["HBO", "netflix"])],
             totalRecordCount: 412
         )
@@ -29,7 +31,7 @@ struct StudioFilterCheckTests {
 
     /// AIOMetadata: the filter is ignored and every item carries an empty studio list.
     @Test func ignoredFilterIsDropped() throws {
-        let response = JellyfinItemsResponse(
+        let response = JellyfinItemsResponseDTO(
             items: [try item("a", studios: []), try item("b", studios: nil), try item("c", studios: ["Netflix"])],
             totalRecordCount: 9000
         )

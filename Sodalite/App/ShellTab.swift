@@ -6,9 +6,14 @@ import SwiftUI
 enum ShellTab: Hashable, Sendable {
     case app(AppTab)
     case library(PinnedLibraryTab)
+    /// The iPhone bar's own More slot, holding the tabs that do not fit (`PhoneTabBar`). Never stored,
+    /// never ordered, and never on tvOS, the iPad or the Mac.
+    case more
 
     // So the shells and their policies keep writing `.home` and `.settings`.
     static let home = ShellTab.app(.home)
+    static let favorites = ShellTab.app(.favorites)
+    static let myMedia = ShellTab.app(.myMedia)
     static let liveTV = ShellTab.app(.liveTV)
     static let music = ShellTab.app(.music)
     static let catalog = ShellTab.app(.catalog)
@@ -18,15 +23,32 @@ enum ShellTab: Hashable, Sendable {
     static let profiles = ShellTab.app(.profiles)
 
     /// The iPhone bar has no room for pins, and the Mac's sidebar is not the bar they were asked for.
+    /// On iOS pins come with the iPad bar, see `usesIPadBar`.
     @MainActor
-    static var supportsLibraryTabs: Bool {
+    static func supportsLibraryTabs(horizontal: UserInterfaceSizeClass?, vertical: UserInterfaceSizeClass?) -> Bool {
         #if os(tvOS)
         true
         #elseif os(iOS)
-        UIDevice.current.userInterfaceIdiom == .pad
+        usesIPadBar(horizontal: horizontal, vertical: vertical)
         #else
         false
         #endif
+    }
+
+    #if os(iOS)
+    /// The iPad bar (pins, Settings as a gear at the trailing end) goes to every screen with iPad
+    /// room in both directions, not only to the iPad. The iPhone Duo's inner display is a phone
+    /// idiom with regular size classes and got the iPhone bar (Sodalite#263). A large iPhone held
+    /// sideways is regular wide but compact tall, so it keeps the iPhone bar.
+    @MainActor
+    static func usesIPadBar(horizontal: UserInterfaceSizeClass?, vertical: UserInterfaceSizeClass?) -> Bool {
+        usesIPadBar(isPad: UIDevice.current.userInterfaceIdiom == .pad, horizontal: horizontal, vertical: vertical)
+    }
+    #endif
+
+    nonisolated static func usesIPadBar(isPad: Bool, horizontal: UserInterfaceSizeClass?,
+                                        vertical: UserInterfaceSizeClass?) -> Bool {
+        isPad || (horizontal == .regular && vertical == .regular)
     }
 
     var appTab: AppTab? {
@@ -37,6 +59,7 @@ enum ShellTab: Hashable, Sendable {
         switch self {
         case .app(let tab): tab.systemImage
         case .library(let library): library.systemImage
+        case .more: "ellipsis"
         }
     }
 
@@ -44,6 +67,7 @@ enum ShellTab: Hashable, Sendable {
         switch self {
         case .app(let tab): Text(tab.labelKey)
         case .library(let library): Text(verbatim: library.name)
+        case .more: Text("tab.more")
         }
     }
 }
@@ -56,22 +80,22 @@ struct PinnedLibraryTab: Codable, Hashable, Sendable {
     var name: String
     var collectionType: String?
 
-    init(library: JellyfinLibrary) {
+    init(library: MediaLibrary) {
         serverID = library.serverID
         libraryID = library.id
         name = library.name
         collectionType = library.collectionType
     }
 
-    /// The same identity `JellyfinLibrary.originKey` gives the library.
+    /// The same identity `MediaLibrary.originKey` gives the library.
     var originKey: String { "\(serverID ?? "")|\(libraryID)" }
 
-    var library: JellyfinLibrary {
-        JellyfinLibrary(id: libraryID, name: name, collectionType: collectionType, imageTags: nil, serverID: serverID)
+    var library: MediaLibrary {
+        MediaLibrary(id: libraryID, name: name, collectionType: collectionType, serverID: serverID)
     }
 
     var systemImage: String {
-        switch library.libraryType {
+        switch library.type {
         case .movies: "film"
         case .tvshows: "play.tv"
         case .homevideos: "video"

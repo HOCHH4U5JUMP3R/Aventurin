@@ -3,7 +3,7 @@ import Security
 
 nonisolated private let log = ShelfLog(category: "SharedSession")
 
-/// Reads the active Jellyfin session from the shared keychain access group the main app mirrors into via SharedSessionMirror. Read-only; missing/undecodable slot is treated as no session (shelf renders empty).
+/// Reads the active session from the shared keychain access group the main app mirrors into via SharedSessionMirror. Read-only; missing/undecodable slot is treated as no session (shelf renders empty).
 nonisolated struct SharedSession: Sendable {
     let baseURL: URL
     let userID: String
@@ -11,12 +11,27 @@ nonisolated struct SharedSession: Sendable {
     /// The server a secondary session belongs to (Sodalite#218). nil on the active one, whose items
     /// stay unstamped so their cell identifiers and artwork file names are the ones they always were.
     var serverID: String? = nil
+    /// An Emby server (Sodalite#51): its Next Up and Resume answer differently, see `JellyfinShelfAPI`.
+    var isEmby = false
+    /// Which backend implementation the server needs. Absent or unknown in the mirror reads as Jellyfin.
+    var backend: BackendKind = .jellyfin
+    /// A Silo PIN profile's proof (`X-Profile-Token`), nil everywhere else. The refresh token never
+    /// comes here: the extension shows its cache when the access token has run out, and the app
+    /// rewrites the slot after every refresh.
+    var profileToken: String? = nil
+    /// The app's install id, which Silo keys its login session and device list on, and which a Plex
+    /// server lists the shelf's requests under. Silo and Plex only.
+    var deviceID: String? = nil
 
     /// JSON the main app writes into each tvOSSession_<id> slot; kept in sync with SharedSessionMirror.Payload.
     private struct Payload: Codable {
         let serverURL: String
         let userID: String
         let accessToken: String
+        let isEmby: Bool?
+        let backend: String?
+        let profileToken: String?
+        let deviceID: String?
     }
 
     /// Reads the blob SharedSessionMirror.write deposits. The keychain is already per tvOS user
@@ -27,14 +42,22 @@ nonisolated struct SharedSession: Sendable {
             log.info("SharedSession.read slot=\(slot) data=nil")
             return nil
         }
-        guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
-              let url = URL(string: payload.serverURL)
-        else {
+        guard let session = decode(data) else {
             log.error("SharedSession.read decode failed slot=\(slot)")
             return nil
         }
         log.info("SharedSession.read slot=\(slot) ok=true")
-        return SharedSession(baseURL: url, userID: payload.userID, accessToken: payload.accessToken)
+        return session
+    }
+
+    static func decode(_ data: Data) -> SharedSession? {
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
+              let url = URL(string: payload.serverURL)
+        else { return nil }
+        return SharedSession(baseURL: url, userID: payload.userID, accessToken: payload.accessToken,
+                             isEmby: payload.isEmby ?? false,
+                             backend: payload.backend.flatMap(BackendKind.init(rawValue:)) ?? .jellyfin,
+                             profileToken: payload.profileToken, deviceID: payload.deviceID)
     }
 }
 
@@ -48,6 +71,12 @@ nonisolated struct ShelfParticipants: Codable, Equatable, Sendable {
         let serverURL: String
         let userID: String
         let accessToken: String
+        var isEmby: Bool? = nil
+        /// `BackendKind.rawValue`, absent for Jellyfin, see `SharedSessionMirror.Payload.backend`.
+        var backend: String? = nil
+        /// Silo and Plex only, see `SharedSession.deviceID`. No profile token: a Silo PIN profile never
+        /// takes part in Combine.
+        var deviceID: String? = nil
     }
 
     let activeUserID: String
@@ -88,7 +117,10 @@ nonisolated struct ShelfSessions: Sendable {
         self.secondaries = participants.secondaries.compactMap { member in
             guard let url = URL(string: member.serverURL) else { return nil }
             return SharedSession(baseURL: url, userID: member.userID,
-                                 accessToken: member.accessToken, serverID: member.serverID)
+                                 accessToken: member.accessToken, serverID: member.serverID,
+                                 isEmby: member.isEmby ?? false,
+                                 backend: member.backend.flatMap(BackendKind.init(rawValue:)) ?? .jellyfin,
+                                 deviceID: member.deviceID)
         }
     }
 

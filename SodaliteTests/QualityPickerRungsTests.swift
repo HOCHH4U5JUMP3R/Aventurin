@@ -33,8 +33,7 @@ struct QualityPickerRungsTests {
     }
 
     private func makeViewModel(_ service: RecordingPlaybackService) throws -> PlayerViewModel {
-        let item = try JSONDecoder().decode(
-            JellyfinItem.self,
+        let item = try JSONDecoder().decodeJellyfinItem(
             from: Data(#"{"Id":"ep-1","Name":"Episode","Type":"Episode","RunTimeTicks":36000000000}"#.utf8))
         return PlayerViewModel(
             item: item, startFromBeginning: false, playbackService: service, userID: "user",
@@ -47,8 +46,7 @@ struct QualityPickerRungsTests {
         let vm = try makeViewModel(service)
         vm.streamingQuality = .mbps20
         vm.activePlayMethod = .directPlay
-        vm.activePlaybackSource = try JSONDecoder().decode(
-            PlaybackMediaSource.self, from: Data(#"{"Id":"src-1","Bitrate":3000000}"#.utf8))
+        vm.activePlaybackSource = OfferedSource(version: MediaVersion(id: "src-1", bitrate: 3_000_000))
         vm.hasReportedStart = true
         vm.playSessionID = "ps-1"
 

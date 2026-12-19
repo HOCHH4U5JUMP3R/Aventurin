@@ -68,8 +68,7 @@ struct LaunchProfilePickerView: View {
             .scrollsWhenTooTall()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationDestination(isPresented: $navigateToAddProfile) {
-                UserPickerView(server: server)
-                    .themedNavigationDestination()
+                AddProfileDestination(server: server)
             }
             .alert(
                 String(localized: "profile.switch.failed.title",
@@ -139,6 +138,10 @@ struct LaunchProfilePickerView: View {
             // stranding the user on the picker until they tap the now-active card.
             .onReceive(NotificationCenter.default.publisher(for: .loginDidComplete)) { _ in
                 if context != .launch { onFinished?() }
+                // A Silo sign-in from "Add another profile" ends on this server's picker: back to
+                // it, with the account's profiles on it.
+                navigateToAddProfile = false
+                reloadProfiles()
             }
             .menuPresentation(isPresented: $showServerSwitchSheet, panel: .plain) {
                 ServerSwitchSheet(
@@ -347,16 +350,42 @@ struct LaunchProfilePickerView: View {
     }
 
     private func performSelect(_ user: RememberedUser) {
+        // A Silo profile asks the server for its PIN first, when it has one.
+        if user.isAccountProfile {
+            Task {
+                guard let ready = await dependencies.prepareAccountProfile(user, server: server) else {
+                    showNoAccessNoticeIfAny()
+                    return
+                }
+                commitSelect(ready)
+            }
+            return
+        }
+        commitSelect(user)
+    }
+
+    /// A Plex Home user whose PIN was right but who cannot see this server left its card here.
+    private func showNoAccessNoticeIfAny() {
+        guard let name = appState.plexNoAccessProfileName else { return }
+        appState.plexNoAccessProfileName = nil
+        reloadProfiles()
+        rejectionNotice = String(
+            format: String(localized: "plex.profile.noAccess %@", defaultValue: "%@ has no access to this server."),
+            name
+        )
+    }
+
+    private func commitSelect(_ user: RememberedUser) {
         do {
             // switchToUser drops the image cache itself; filter pages need no wipe, they carry the identity that fetched them.
             try dependencies.switchToUser(user, server: server)
-            let jf = JellyfinUser(
+            let jf = UserProfile(
                 id: user.id,
                 name: user.name,
                 serverID: server.id,
                 hasPassword: nil,
-                primaryImageTag: user.imageTag,
-                policy: nil
+                avatar: user.avatar,
+                permissions: nil
             )
             // Read the server back rather than reusing the captured copy: an iCloud record applied
             // since this view was built may have changed its URL slots (Sodalite#45).
@@ -620,10 +649,10 @@ struct RememberedProfileCard: View {
     }
 
     private var profileImageURL: URL? {
-        // Against the card's own server: switchServer returns before it writes jellyfinClient.baseURL
+        // Against the card's own server: switchServer returns before it writes the active address
         // when the target has no token slot on this device, which is exactly when this picker opens,
-        // so the active client can still be pointing at the previous server (Sodalite#119).
-        dependencies.profileAvatarURL(userID: user.id, tag: user.imageTag, baseURL: dependencies.preferredURL(for: server))
+        // so the active backend can still be pointing at the previous server (Sodalite#119).
+        dependencies.profileAvatarURL(user.avatar, baseURL: dependencies.preferredURL(for: server))
     }
 }
 

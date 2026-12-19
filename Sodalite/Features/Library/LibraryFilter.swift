@@ -52,10 +52,10 @@ enum LibraryStateFilter: String, CaseIterable, Hashable, Sendable {
     case favorites
     case continueWatching
 
-    var jellyfinFilter: String {
+    var itemState: ItemStateFilter {
         switch self {
-        case .favorites: "IsFavorite"
-        case .continueWatching: "IsResumable"
+        case .favorites: .favorite
+        case .continueWatching: .resumable
         }
     }
 
@@ -85,88 +85,6 @@ enum LibraryFeatureFilter: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-enum LibraryVideoTypeFilter: String, CaseIterable, Hashable, Sendable {
-    case sd
-    case hd
-    case uhd
-    case threeD
-    case dvd
-    case bluRay
-    case iso
-
-    /// Not translated: these are the labels on the discs and the boxes in every language.
-    var label: String {
-        switch self {
-        case .sd: "SD"
-        case .hd: "HD"
-        case .uhd: "4K"
-        case .threeD: "3D"
-        case .dvd: "DVD"
-        case .bluRay: "Blu-ray"
-        case .iso: "ISO"
-        }
-    }
-
-    /// SD and HD are the two values of one parameter, `IsHd=false/true`, so only one of them goes
-    /// out. 4K is its own `Is4K`, which Jellyfin 12.2 ORs with `IsHd` (measured: HD 9 movies, 4K 50,
-    /// both 59), and HD alone leaves 4K out. So 4K combines with either, SD and HD replace each other.
-    var isSDOrHD: Bool { self == .sd || self == .hd }
-
-    /// The `VideoTypes` value of a disc kind; the three share one parameter and match any.
-    var jellyfinVideoType: String? {
-        switch self {
-        case .dvd: "Dvd"
-        case .bluRay: "BluRay"
-        case .iso: "Iso"
-        default: nil
-        }
-    }
-}
-
-enum LibrarySeriesStatusFilter: String, CaseIterable, Hashable, Sendable {
-    case continuing
-    case ended
-    case unreleased
-
-    var jellyfinValue: String {
-        switch self {
-        case .continuing: "Continuing"
-        case .ended: "Ended"
-        case .unreleased: "Unreleased"
-        }
-    }
-
-    var titleKey: String {
-        switch self {
-        case .continuing: "library.filter.seriesStatus.continuing"
-        case .ended: "library.filter.seriesStatus.ended"
-        case .unreleased: "library.filter.seriesStatus.unreleased"
-        }
-    }
-}
-
-/// A language the server lists: `name` is shown, `value` is sent.
-struct LanguageFacet: Hashable, Sendable {
-    let name: String
-    let value: String
-}
-
-/// One server's answer for one grid. Genres and studios are picked by name and sent by id, and the
-/// ids belong to this server only, which is why a combined grid keeps one of these per server.
-struct ServerFacets: Sendable, Equatable {
-    var genres: [String] = []
-    /// Lowercased name to id, from `/Items/Filters2`. Empty on a server that does not have it.
-    var genreIDs: [String: String] = [:]
-    var officialRatings: [String] = []
-    var tags: [String] = []
-    var years: [Int] = []
-    var studios: [String] = []
-    /// Lowercased name to id, from `/Studios`.
-    var studioIDs: [String: String] = [:]
-    var audioLanguages: [LanguageFacet] = []
-    var subtitleLanguages: [LanguageFacet] = []
-}
-
 /// What a grid's menu lists: every server's facets joined, plus each server's ids.
 struct LibraryFacets: Sendable, Equatable {
     var genres: [String] = []
@@ -180,13 +98,14 @@ struct LibraryFacets: Sendable, Equatable {
     var byServer: [String: ServerFacets] = [:]
 
     /// Names compare case-insensitively, the way Jellyfin matches them; the first spelling wins.
-    /// Years run newest first, like the web client's list.
+    /// Tags and studios are sorted even from one server, which sends them in no useful order; the
+    /// other lists keep a single server's own order. Years run newest first, like the web client.
     static func merge(_ servers: [(serverID: String, facets: ServerFacets)]) -> LibraryFacets {
         var merged = LibraryFacets()
         merged.genres = joinNames(servers.map(\.facets.genres))
         merged.officialRatings = joinNames(servers.map(\.facets.officialRatings))
-        merged.tags = joinNames(servers.map(\.facets.tags))
-        merged.studios = joinNames(servers.map(\.facets.studios))
+        merged.tags = joinNames(servers.map(\.facets.tags), alwaysSorted: true)
+        merged.studios = joinNames(servers.map(\.facets.studios), alwaysSorted: true)
         merged.years = Array(Set(servers.flatMap(\.facets.years))).sorted(by: >)
         merged.audioLanguages = joinLanguages(servers.map(\.facets.audioLanguages))
         merged.subtitleLanguages = joinLanguages(servers.map(\.facets.subtitleLanguages))
@@ -194,13 +113,13 @@ struct LibraryFacets: Sendable, Equatable {
         return merged
     }
 
-    private static func joinNames(_ lists: [[String]]) -> [String] {
+    private static func joinNames(_ lists: [[String]], alwaysSorted: Bool = false) -> [String] {
         var seen = Set<String>()
         var names: [String] = []
         for name in lists.joined() where !name.isEmpty && seen.insert(name.lowercased()).inserted {
             names.append(name)
         }
-        guard lists.count > 1 else { return names }
+        guard alwaysSorted || lists.count > 1 else { return names }
         return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
@@ -278,9 +197,9 @@ struct LibraryFilterSelection: Hashable, Sendable {
         videoTypes.insert(videoType)
     }
 
-    /// The menu's `Filters` values, which join whatever the grid already sends there.
-    var jellyfinFilters: [String] {
-        LibraryStateFilter.allCases.filter(states.contains).map(\.jellyfinFilter)
+    /// The menu's state filters, which join whatever the grid already narrows by.
+    var itemStates: Set<ItemStateFilter> {
+        Set(states.map(\.itemState))
     }
 
     /// `query` narrowed for one server, or nil when that server cannot hold a single match: every
@@ -290,10 +209,9 @@ struct LibraryFilterSelection: Hashable, Sendable {
     /// `facets` nil (the server did not answer the facet calls) falls back to names, which only
     /// works where the grid does not constrain that axis itself: `Genres` names OR with a genre
     /// tile's own genre, and `Studios` names replace a studio tile's.
-    func applied(to query: ItemQuery, facets: ServerFacets?) -> ItemQuery? {
+    func applied(to query: MediaQuery, facets: ServerFacets?) -> MediaQuery? {
         var narrowed = query
-        let filters = (query.filters ?? []) + jellyfinFilters.filter { !(query.filters ?? []).contains($0) }
-        narrowed.filters = filters.isEmpty ? nil : filters
+        narrowed.states = query.states.union(itemStates)
 
         if !features.isEmpty {
             if features.contains(.subtitles) { narrowed.hasSubtitles = true }
@@ -306,7 +224,7 @@ struct LibraryFilterSelection: Hashable, Sendable {
         if videoTypes.contains(.hd) { narrowed.isHD = true }
         if videoTypes.contains(.uhd) { narrowed.is4K = true }
         if videoTypes.contains(.threeD) { narrowed.is3D = true }
-        let discs = LibraryVideoTypeFilter.allCases.filter(videoTypes.contains).compactMap(\.jellyfinVideoType)
+        let discs = videoTypes.filter(\.isDiscKind)
         if !discs.isEmpty { narrowed.videoTypes = discs }
 
         if !genres.isEmpty {
@@ -336,7 +254,7 @@ struct LibraryFilterSelection: Hashable, Sendable {
         if !audioLanguages.isEmpty { narrowed.audioLanguages = Self.sorted(audioLanguages) }
         if !subtitleLanguages.isEmpty { narrowed.subtitleLanguages = Self.sorted(subtitleLanguages) }
         if !seriesStatus.isEmpty {
-            narrowed.seriesStatus = LibrarySeriesStatusFilter.allCases.filter(seriesStatus.contains).map(\.jellyfinValue)
+            narrowed.seriesStatus = seriesStatus
         }
         return narrowed
     }
@@ -347,7 +265,7 @@ struct LibraryFilterSelection: Hashable, Sendable {
 
 /// Which groups a grid's menu shows. A group the server answered empty stays hidden.
 enum LibraryFilterGroups {
-    static func visible(for query: ItemQuery, facets: LibraryFacets?) -> [LibraryFilterGroup] {
+    static func visible(for query: MediaQuery, facets: LibraryFacets?) -> [LibraryFilterGroup] {
         LibraryFilterGroup.allCases.filter { group in
             switch group {
             case .filters, .features:
@@ -355,10 +273,10 @@ enum LibraryFilterGroups {
             case .videoType:
                 // Resolution and disc type describe a file, which a series row does not have.
                 // Jellyfin web hides this group on shows as well.
-                guard let types = query.includeItemTypes, !types.isEmpty else { return true }
+                guard let types = query.kinds, !types.isEmpty else { return true }
                 return !types.allSatisfy { $0 == .series }
             case .seriesStatus:
-                return query.includeItemTypes?.contains(.series) ?? false
+                return query.kinds?.contains(.series) ?? false
             case .genres:
                 guard let facets, !facets.genres.isEmpty else { return false }
                 // A genre tile can only narrow by more genres through ids (see `applied`).

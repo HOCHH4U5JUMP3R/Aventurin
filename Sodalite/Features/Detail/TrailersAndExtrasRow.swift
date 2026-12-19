@@ -1,20 +1,20 @@
 import SwiftUI
 
 /// The detail page's 16:9 row of trailers and extras (Sodalite#179, trailers since #195). Trailers
-/// lead, local ones on every platform and YouTube ones where the page can embed them, then the
-/// extras. The heading names what is actually in it.
+/// lead, local ones first, then YouTube ones (embedded on iOS and macOS, opened in the YouTube app on
+/// tvOS), then the extras. The heading names what is actually in it.
 ///
 /// Its own row rather than `HorizontalMediaRow` because a YouTube trailer is not a server item: it
 /// has no id the server knows, no user data, and its still comes from YouTube.
 struct TrailersAndExtrasRow: View {
-    let localTrailers: [JellyfinItem]
+    let localTrailers: [MediaItem]
     let youTubeTrailers: [YouTubeTrailer]
-    let extras: [JellyfinItem]
+    let extras: [MediaItem]
     /// Overrides the heading; the season's own row names its season (Sodalite#243).
     var title: LocalizedStringKey?
-    let imageURLProvider: (JellyfinItem) -> URL?
-    let fallbackURLProvider: (JellyfinItem) -> URL?
-    let onItemSelected: (JellyfinItem) -> Void
+    let imageURLProvider: (MediaItem) -> URL?
+    let fallbackURLProvider: (MediaItem) -> URL?
+    let onItemSelected: (MediaItem) -> Void
     let onYouTubeSelected: (YouTubeTrailer) -> Void
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -68,7 +68,7 @@ struct TrailersAndExtrasRow: View {
         }
     }
 
-    private func itemCard(_ item: JellyfinItem) -> some View {
+    private func itemCard(_ item: MediaItem) -> some View {
         FocusableCard(opensMenuOnHold: true) {
             onItemSelected(item)
         } content: { isFocused in
@@ -123,6 +123,7 @@ private struct YouTubeTrailerCard: View {
                     isFocused: isFocused
                 )
             )
+            .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(trailer.title ?? String(localized: "detail.trailer"))

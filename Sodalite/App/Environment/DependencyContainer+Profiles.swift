@@ -16,7 +16,7 @@ extension DependencyContainer {
     /// What the server said about the token the active session is holding.
     enum SessionCheck {
         /// The token resolves; the user carries the server's own name, policy and avatar tag.
-        case valid(JellyfinUser)
+        case valid(UserProfile)
         /// Nothing to check: no active server, no user pointer, or no token on this device.
         case noSession
         /// The token was refused and no stored password could mint a new one. The profile, its
@@ -31,7 +31,7 @@ extension DependencyContainer {
     enum ProfileRefresh {
         /// The session stands. Carries the refreshed user when something changed and the caller
         /// should apply it, nil when nothing did (or nobody was there to apply it to).
-        case kept(JellyfinUser?)
+        case kept(UserProfile?)
         /// The server refused the token and no password could replace it: the profile is gone from
         /// this device and the caller routes back to the picker.
         case rejected(profileName: String?)
@@ -56,23 +56,32 @@ extension DependencyContainer {
         let superseded = SessionCheck.unreachable(CancellationError())
 
         do {
-            let user = try await jellyfinAuthService.getCurrentUser()
+            let user = try await jellyfinAuthService.getCurrentUser(userID: userID)
             return isActiveProfile(profile) ? .valid(user) : superseded
         } catch APIError.unauthorized {
             guard isActiveProfile(profile) else { return superseded }
             // Read after the request: it waited in the route gate, and the pass may have moved the
             // address it was finally sent to (audit final review FR-NET-3).
-            let askedURL = jellyfinClient.baseURL
+            let askedURL = liveConnection.baseURL
             // A refusal is only the server's when the address it came from is this server: on
             // another network the home LAN address may be a stranger's Jellyfin, and it would get
             // the stored password next, then the profile would be dropped on every device (audit
             // NET-202).
-            guard await jellyfinRefusalCounts(at: askedURL, server: server) else {
+            guard await refusalCounts(at: askedURL, server: server) else {
                 guard isActiveProfile(profile) else { return superseded }
                 sessionNote("a refusal for \(server.name) came from \(askedURL?.host() ?? "?"), which did not answer as that server; keeping the profile.")
                 return .unreachable(APIError.serverUnreachable)
             }
             guard isActiveProfile(profile) else { return superseded }
+            // On Plex the client already asked plex.tv for a new server token before this 401
+            // came back. A Home user with a PIN keeps its card: the PIN brings a token again.
+            if server.backend == .plex,
+               let entry = listRememberedUsers(serverID: server.id).first(where: { $0.id == userID }),
+               entry.asksServerPIN {
+                sessionNote("\(server.name) refused the saved sign-in for \(entry.name); its Plex PIN is asked again.")
+                endPlexPINSession(entry, serverID: server.id)
+                return .rejected(profileName: nil)
+            }
             if let recovered = await reauthenticateWithStoredPassword(server: server, userID: userID) {
                 sessionNote("token for \(recovered.name) on \(server.name) was refused, the stored password minted a fresh one.")
                 return .valid(recovered)
@@ -95,7 +104,7 @@ extension DependencyContainer {
     private func reauthenticateWithStoredPassword(
         server: JellyfinServer,
         userID: String
-    ) async -> JellyfinUser? {
+    ) async -> UserProfile? {
         guard let password = try? keychainService.loadString(
                   for: KeychainKeys.jellyfinPassword(serverID: server.id, userID: userID)
               ),
@@ -115,10 +124,10 @@ extension DependencyContainer {
     /// its credentials, the session pointers, the mirrored session TopShelf reads, and the caches
     /// that were filled under its token. Deliberately does no routing, so the paths that are already
     /// inside AppRouter's switch probe do not re-key it out from under themselves.
-    func dropActiveProfile(serverID: String, userID: String) {
+    func dropActiveProfile(serverID: String, userID: String, tombstone: Bool = true) {
         // Background music is scoped to the session, and this one is over.
         stopSessionScopedMusic()
-        try? forgetUser(id: userID, serverID: serverID)
+        try? forgetUser(id: userID, serverID: serverID, tombstone: tombstone)
 
         try? keychainService.delete(for: KeychainKeys.accessToken(serverID: serverID))
         try? keychainService.delete(for: KeychainKeys.userID(serverID: serverID))
@@ -126,7 +135,7 @@ extension DependencyContainer {
         try? keychainService.delete(for: KeychainKeys.activeUserName)
         try? keychainService.delete(for: KeychainKeys.activeUserImageTag)
 
-        jellyfinClient.accessToken = nil
+        liveConnection.accessToken = nil
         SharedSessionMirror.clear()
 
         // This profile's rows and thumbnails carry its library permissions and watched flags, and
@@ -161,24 +170,38 @@ extension DependencyContainer {
     ///
     /// The revocation is the point, so only a 2xx or a 401 (the token is already dead) goes on to
     /// remove anything; every other failure throws with this device unchanged and can be retried.
-    /// `revoke` runs on a client of its own carrying this profile's token, never on the live one.
+    /// `revoke` runs on a backend of its own carrying this profile's token, never on the live one.
     func signOutEverywhere(
         _ user: RememberedUser,
         server: JellyfinServer,
-        revoke: (JellyfinClient) async throws -> Void = {
-            try await $0.request(endpoint: JellyfinEndpoint.sessionLogout)
+        revoke: @MainActor (any MediaBackend) async throws -> Void = {
+            try await $0.auth.revokeCurrentSession()
         }
     ) async throws -> SignOutEverywhereOutcome {
-        let client = makeSignInClient(for: server)
-        client.accessToken = user.token
+        // A Silo profile revokes the account's login session. Its access token lives 8 h, so the
+        // backend carries the refresh token too: a stale token renews and the logout goes out,
+        // instead of its 401 reading as "already revoked" (final review F1).
+        let backend = user.isAccountProfile
+            ? makeAccountBackend(for: server, user: user)
+            : makeSignInBackend(for: server, token: user.token)
+        let accountCanRenew = !user.isAccountProfile
+            || accountCredentials(for: server, userID: user.id)?.refreshToken != nil
+        let endsActiveAccount = user.isAccountProfile && activeServer?.id == server.id
+            && listRememberedUsers(serverID: server.id).contains { $0.isAccountProfile && $0.id == activeUserID }
         do {
-            try await revoke(client)
+            try await revoke(backend)
         } catch APIError.unauthorized {
+            // Without a refresh token a Silo 401 only says the access token expired; the login
+            // session may still be alive on the server, so nothing counts as revoked.
+            guard accountCanRenew else {
+                sessionNote("\(server.name) refused the expired token of \(user.name) and there is no refresh token to renew it; nothing removed.")
+                throw APIError.unauthorized(message: nil)
+            }
             // Only this server's 401 means the token is already gone; from anybody else it means
             // nothing was revoked, and removing the profile would leave a live token behind
             // (audit review R-ROUTE-4).
             if verifiesServerIdentity {
-                guard let url = client.baseURL, await jellyfinIdentity(url, server.id) == .matches else {
+                guard let url = backend.baseURL, await serverIdentity(url, server.backend, server.id) == .matches else {
                     sessionNote("a refusal of \(user.name)'s token came from an address that did not answer as \(server.name); nothing removed.")
                     throw APIError.serverUnreachable
                 }
@@ -186,6 +209,13 @@ extension DependencyContainer {
             sessionNote("\(server.name) had already dropped the token of \(user.name).")
         }
         sessionNote("revoked the token of \(user.name) on \(server.name), removing the profile on every device.")
+
+        // A Silo profile's token is the account's: revoking it signed out every profile of it.
+        if user.isAccountProfile {
+            // Read before the revoke: a refused refresh on the way ends the session by itself.
+            endAccountSession(serverID: server.id, refused: false)
+            return endsActiveAccount ? .endedActiveSession : .forgotten
+        }
 
         if isActiveProfile(ProfileRef(serverID: server.id, userID: user.id)) {
             signOutOfActiveProfile()
@@ -242,7 +272,8 @@ extension DependencyContainer {
 
         let serverUserIDs: [String]
         do {
-            serverUserIDs = try await jellyfinAuthService.getAllUsers().map(\.id)
+            serverUserIDs = try await jellyfinAuthService.getAllUserIDs(
+                candidateIDs: listRememberedUsers(serverID: server.id).map(\.id))
             lastProfileReconcile[server.id] = .now
         } catch APIError.unauthorized {
             // Deleting a user takes its tokens with it, so the table can come back refused instead

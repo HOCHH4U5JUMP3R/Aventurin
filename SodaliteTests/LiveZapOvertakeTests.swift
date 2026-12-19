@@ -7,21 +7,22 @@ import Foundation
 @MainActor
 struct LiveZapOvertakeTests {
     private let lineupA = LiveChannelLineup(channels: (0..<5).map {
-        JellyfinChannel(id: "a\($0)", name: "a\($0)", channelNumber: nil,
-                        imageTags: nil, currentProgram: nil, userData: nil)
+        Channel(id: "a\($0)", name: "a\($0)", channelNumber: nil,
+                        currentProgram: nil)
     })
 
     private func makeViewModel(liveChannelID: String, playback: RecordingPlaybackService) -> PlayerViewModel {
-        let channel = JellyfinChannel(id: liveChannelID, name: liveChannelID, channelNumber: nil,
-                                      imageTags: nil, currentProgram: nil, userData: nil)
+        let channel = Channel(id: liveChannelID, name: liveChannelID, channelNumber: nil,
+                                      currentProgram: nil)
         return PlayerViewModel(
-            item: JellyfinItem(liveChannel: channel, program: nil),
+            item: MediaItem(liveChannel: channel, program: nil),
             startFromBeginning: true,
             playbackService: playback,
             userID: "user-overtake",
             preferences: PlaybackPreferences(store: UserDefaults(suiteName: "test.zapovertake.\(UUID())")!),
             isLiveSession: true,
-            liveChannel: channel)
+            liveChannel: channel,
+            livePlayback: playback)
     }
 
     private func waitUntil(seconds: Double = 2, _ condition: () -> Bool) async -> Bool {
@@ -88,7 +89,7 @@ struct LiveZapOvertakeTests {
         #expect(closed)
         #expect(service.closedLiveStreams.filter { $0 == "tuner-a2" }.count == 1)
         #expect(service.livePlaybackInfoRequests.filter { $0 == "a2" }.count == 1)
-        #expect(vm.activeLiveStreamID != "tuner-a2")
+        #expect(vm.activeLiveTuner?.rawValue != "tuner-a2")
         #expect(vm.liveChannel?.id == "a3")
 
         await finish(vm, [holdC], [first, second])

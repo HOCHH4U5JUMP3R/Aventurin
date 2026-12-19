@@ -10,14 +10,14 @@ struct DownloadStoreTests {
         return (DownloadStore(paths: DownloadPaths(root: root)), root)
     }
 
-    private func item(_ id: String, type: String = "Movie") -> JellyfinItem {
+    private func item(_ id: String, type: String = "Movie") -> MediaItem {
         let json = #"{"Id":"\#(id)","Name":"Item \#(id)","Type":"\#(type)","RunTimeTicks":36000000000}"#
-        return try! JSONDecoder().decode(JellyfinItem.self, from: Data(json.utf8))
+        return try! JSONDecoder().decode(JellyfinItemDTO.self, from: Data(json.utf8)).toMediaItem()
     }
 
-    private func source(_ id: String) -> PlaybackMediaSource {
+    private func source(_ id: String) -> MediaVersion {
         let json = #"{"Id":"\#(id)","Container":"mkv","Size":1000,"Bitrate":8000000,"MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc"},{"Index":1,"Type":"Audio","Codec":"eac3","Language":"eng"},{"Index":2,"Type":"Subtitle","Codec":"subrip","Language":"ger","IsExternal":true}]}"#
-        return try! JSONDecoder().decode(PlaybackMediaSource.self, from: Data(json.utf8))
+        return try! JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(json.utf8)).toMediaVersion()
     }
 
     private func manifest(_ id: String, state: DownloadState = .queued) -> DownloadManifest {
@@ -84,7 +84,7 @@ struct DownloadStoreTests {
         let reopened = DownloadStore(paths: DownloadPaths(root: root))
         reopened.activate(profile)
         #expect(reopened.item("a")?.manifest == manifest("a"))
-        #expect(reopened.item("a")?.snapshot.source.mediaStreams?.count == 3)
+        #expect(reopened.item("a")?.snapshot.source.tracks?.count == 3)
     }
 
     @Test func rootIsExcludedFromBackup() throws {

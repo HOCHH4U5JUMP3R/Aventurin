@@ -16,9 +16,8 @@ struct AlbumHeaderCenteringTests {
 
     private struct Boom: Error {}
 
-    private func track(_ id: String) throws -> JellyfinItem {
-        try JSONDecoder().decode(
-            JellyfinItem.self,
+    private func track(_ id: String) throws -> MediaItem {
+        try JSONDecoder().decodeJellyfinItem(
             from: Data(#"{"Id":"\#(id)","Name":"Track \#(id)","Type":"Audio"}"#.utf8)
         )
     }
@@ -243,16 +242,16 @@ private actor Gate {
     }
 }
 
-private final class GatedMusicSpy: JellyfinMusicServiceProtocol, @unchecked Sendable {
+private final class GatedMusicSpy: MusicBackend, @unchecked Sendable {
     let gate = Gate()
-    var songs: [JellyfinItem] = []
+    var songs: [MediaItem] = []
 
-    func getSongs(userID: String, albumID: String) async throws -> [JellyfinItem] {
+    func getSongs(userID: String, albumID: String) async throws -> [MediaItem] {
         await gate.wait()
         return songs
     }
 
-    func getAlbums(userID: String) async throws -> [JellyfinItem] { [] }
-    func getAllSongs(userID: String, limit: Int) async throws -> [JellyfinItem] { [] }
+    func getAlbums(userID: String) async throws -> [MediaItem] { [] }
+    func getAllSongs(userID: String, limit: Int) async throws -> [MediaItem] { [] }
     func hasMusicLibrary(userID: String) async throws -> Bool { true }
 }

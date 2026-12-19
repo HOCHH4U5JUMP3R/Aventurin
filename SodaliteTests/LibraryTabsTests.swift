@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Sodalite
 
@@ -13,13 +14,13 @@ struct LibraryTabsTests {
         return defaults
     }
 
-    private let movies = JellyfinLibrary(id: "lib1", name: "Movies", collectionType: "movies", imageTags: nil, serverID: "srv")
+    private let movies = MediaLibrary(id: "lib1", name: "Movies", collectionType: "movies", serverID: "srv")
 
     @Test("a pin carries the library's identity and type")
     func pinIdentity() {
         let pin = PinnedLibraryTab(library: movies)
         #expect(pin.originKey == movies.originKey)
-        #expect(pin.library.libraryType == .movies)
+        #expect(pin.library.type == .movies)
         #expect(pin.library.id == "lib1")
         #expect(ShellTab.library(pin).systemImage == "film")
     }
@@ -27,7 +28,7 @@ struct LibraryTabsTests {
     @Test("pins survive a relaunch, in order, per profile")
     func persistence() {
         let defaults = scratch("persist")
-        let shows = JellyfinLibrary(id: "lib2", name: "Shows", collectionType: "tvshows", imageTags: nil, serverID: "srv")
+        let shows = MediaLibrary(id: "lib2", name: "Shows", collectionType: "tvshows", serverID: "srv")
         let pins = [PinnedLibraryTab(library: shows), PinnedLibraryTab(library: movies)]
         AppearancePreferences(store: defaults, scope: "srv:a").setPinnedLibraryTabs(pins)
         #expect(AppearancePreferences(store: defaults, scope: "srv:a").pinnedLibraryTabs == pins)
@@ -52,16 +53,28 @@ struct LibraryTabsTests {
         #expect(target.pinnedLibraryTabs.isEmpty)
     }
 
+    @Test("the iPad bar follows the size classes, not only the idiom (Sodalite#263)")
+    func iPadBarBySizeClass() {
+        // iPhone Duo inner display: phone idiom, regular both ways.
+        #expect(ShellTab.usesIPadBar(isPad: false, horizontal: .regular, vertical: .regular))
+        // Any iPhone upright, and a Pro Max or a Duo's outer display held sideways.
+        #expect(!ShellTab.usesIPadBar(isPad: false, horizontal: .compact, vertical: .regular))
+        #expect(!ShellTab.usesIPadBar(isPad: false, horizontal: .regular, vertical: .compact))
+        #expect(!ShellTab.usesIPadBar(isPad: false, horizontal: nil, vertical: nil))
+        // The iPad keeps it in every window, as before.
+        #expect(ShellTab.usesIPadBar(isPad: true, horizontal: .compact, vertical: .regular))
+    }
+
     @Test("a library tab opens the grid its My Media tile opens")
     func gridQuery() {
         let movieQuery = MyMediaLibraries.gridQuery(for: movies, grouping: .system)
-        #expect(movieQuery.parentID == "lib1")
-        #expect(movieQuery.includeItemTypes == [.movie])
+        #expect(movieQuery.parent == "lib1")
+        #expect(movieQuery.kinds == [.movie])
 
-        let boxSets = JellyfinLibrary(id: "bs", name: "Collections", collectionType: "boxsets", imageTags: nil)
-        #expect(MyMediaLibraries.gridQuery(for: boxSets, grouping: .system).parentID == nil)
+        let boxSets = MediaLibrary(id: "bs", name: "Collections", collectionType: "boxsets")
+        #expect(MyMediaLibraries.gridQuery(for: boxSets, grouping: .system).parent == nil)
 
-        let home = JellyfinLibrary(id: "hv", name: "Home Videos", collectionType: "homevideos", imageTags: nil)
+        let home = MediaLibrary(id: "hv", name: "Home Videos", collectionType: "homevideos")
         #expect(MyMediaLibraries.gridQuery(for: home, grouping: .system).recursive == false)
     }
 }

@@ -10,18 +10,19 @@ struct MultiviewSessionTests {
         var entries: [String] = []
     }
 
-    private func channel(_ id: String) -> JellyfinChannel {
-        JellyfinChannel(id: id, name: id, channelNumber: nil, imageTags: nil, currentProgram: nil, userData: nil)
+    private func channel(_ id: String) -> Channel {
+        Channel(id: id, name: id, channelNumber: nil, currentProgram: nil)
     }
 
-    private func makeVM(_ channel: JellyfinChannel, engine: AetherEngine, role: SharedOutputRole) -> PlayerViewModel {
-        PlayerViewModel(
-            item: JellyfinItem(liveChannel: channel, program: nil),
+    private func makeVM(_ channel: Channel, engine: AetherEngine, role: SharedOutputRole) -> PlayerViewModel {
+        let recording = RecordingPlaybackService()
+        return PlayerViewModel(
+            item: MediaItem(liveChannel: channel, program: nil),
             startFromBeginning: true,
-            playbackService: RecordingPlaybackService(),
+            playbackService: recording,
             userID: "user",
             preferences: PlaybackPreferences(store: UserDefaults(suiteName: "test.multiview.\(UUID())")!),
-            isLiveSession: true, liveChannel: channel,
+            isLiveSession: true, liveChannel: channel, livePlayback: recording,
             engine: engine, sharedOutputRole: role)
     }
 
@@ -419,14 +420,15 @@ struct MultiviewEnginePoolTests {
 struct LiveRetuneTileRefusalTests {
     @Test("a retune clears what the previous tune left behind")
     func retuneResetsStaleRefusal() async {
-        let channel = JellyfinChannel(id: "c1", name: "c1", channelNumber: nil, imageTags: nil, currentProgram: nil, userData: nil)
+        let channel = Channel(id: "c1", name: "c1", channelNumber: nil, currentProgram: nil)
+        let recording = RecordingPlaybackService()
         let vm = PlayerViewModel(
-            item: JellyfinItem(liveChannel: channel, program: nil),
+            item: MediaItem(liveChannel: channel, program: nil),
             startFromBeginning: true,
-            playbackService: RecordingPlaybackService(),
+            playbackService: recording,
             userID: "user",
             preferences: PlaybackPreferences(store: UserDefaults(suiteName: "test.multiview.retune.\(UUID())")!),
-            isLiveSession: true, liveChannel: channel,
+            isLiveSession: true, liveChannel: channel, livePlayback: recording,
             engine: try? AetherEngine(), sharedOutputRole: .secondary)
         vm.isMultiviewTile = true
         vm.lastIngestError = .playlistUnreachable(status: 403)

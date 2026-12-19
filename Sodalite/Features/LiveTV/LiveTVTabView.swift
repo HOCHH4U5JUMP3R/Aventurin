@@ -47,7 +47,7 @@ struct LiveTVTabView: View {
     /// secondary is not preceded by a throwaway build against the active server.
     @State private var rememberedLoadedFor: ProfileKey?
     /// The signed-in user on a secondary source, for its rights (nil on the active one).
-    @State private var sessionUser: JellyfinUser?
+    @State private var sessionUser: UserProfile?
     @State private var isServerPickerPresented = false
 
     private enum LiveTVSection { case overview, guide, recordings }
@@ -201,8 +201,8 @@ struct LiveTVTabView: View {
             programsModel = LiveProgramsViewModel(service: source.liveTvService, userID: source.userID)
             sessionUser = nil
             if !source.isActive {
-                let client = dependencies.sessionRegistry.session(forServerID: source.serverID).client
-                sessionUser = try? await JellyfinAuthService(client: client).getCurrentUser()
+                let auth = dependencies.sessionRegistry.session(forServerID: source.serverID).backend.auth
+                sessionUser = try? await auth.getCurrentUser(userID: source.userID)
             }
         }
         // The server is back within a running session (Sodalite#122): a guide whose load failed while it
@@ -252,6 +252,7 @@ struct LiveTVTabView: View {
                     isPresented: $isPlayerPresented,
                     context: isPlayerPresented ? liveContext : nil,
                     playbackService: source.playbackService,
+                    backend: source.backend,
                     liveTvService: source.liveTvService,
                     userID: source.userID,
                     serverName: source.serverName,

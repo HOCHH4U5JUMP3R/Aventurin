@@ -8,7 +8,7 @@ import SwiftUI
 private let imageLoadAttemptLimit = 3
 private let imageLoadRetryDelayMilliseconds = 250
 
-/// Authenticated, memory-cached AsyncImage replacement: attaches the Jellyfin `X-Emby-Token` header (stock AsyncImage can't inject headers, so auth-gated image endpoints 401), re-issues on URL change via `.task(id:)` (profile switch swaps the token), and keeps a memory-only cache (URLSession's disk cache can serve stale 401s across launches).
+/// Authenticated, memory-cached AsyncImage replacement: attaches the server's image credential header (stock AsyncImage can't inject headers, so auth-gated image endpoints 401), re-issues on URL change via `.task(id:)` (profile switch swaps the token), and keeps a memory-only cache (URLSession's disk cache can serve stale 401s across launches).
 struct AsyncCachedImage<Content: View, Placeholder: View>: View {
     let url: URL?
     /// Second URL tried when the primary is nil or fails, e.g. a series Thumb falling back to backdrop/episode still.
@@ -342,11 +342,34 @@ final class ImageCache: @unchecked Sendable {
 
     // nonisolated so the prefetch hot path stores from off-actor tasks without a per-image MainActor hop (the LRU is lock-protected).
     nonisolated func image(for url: URL) -> PlatformImage? {
-        cache.value(for: url)
+        cache.value(for: Self.key(for: url))
     }
 
     nonisolated func store(_ image: PlatformImage, for url: URL) {
-        cache.store(image, for: url, cost: estimatedBytes(for: image))
+        cache.store(image, for: Self.key(for: url), cost: estimatedBytes(for: image))
+    }
+
+    /// The entry an image is kept under. A signed Silo link drops its query, which only authorizes
+    /// and is re-signed every 15 minutes or every day, so a poster stays cached across the change.
+    /// A Plex server's picture drops only its token: the rest of its query names the picture and its
+    /// size. Every other URL is its own key: Jellyfin's query names the size and the image version.
+    nonisolated static func key(for url: URL) -> URL {
+        var url = url
+        // The token first, then the signed-path rule on what is left: Silo and Plex can sit behind
+        // one host.
+        if let name = ImageCacheKey.tokenInQuery(url),
+           var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let items = components.percentEncodedQueryItems {
+            let kept = items.filter { $0.name != name }
+            components.percentEncodedQueryItems = kept.isEmpty ? nil : kept
+            url = components.url ?? url
+        }
+        guard ImageCacheKey.isSignedArtwork(url),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.query != nil
+        else { return url }
+        components.query = nil
+        return components.url ?? url
     }
 
     /// A trimmed image is a different image from the one at its URL, so it is cached under its own
@@ -371,10 +394,75 @@ final class ImageCache: @unchecked Sendable {
     }
 }
 
+/// Where signed artwork lives, so the cache can key it by path. Filled by `SiloArtworkResolver`
+/// as it resolves links, which always happens before a view asks the cache for one.
+///
+/// Registered narrowly, never a whole host: Silo and Jellyfin can share one reverse proxy
+/// (`/silo` and `/jellyfin` on one name), and a Jellyfin image's query names its size and version,
+/// so it must stay in that image's key (final review F6).
+nonisolated enum ImageCacheKey {
+    private struct Place: Hashable {
+        let origin: String
+        let pathPrefix: String
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var places = Set<Place>()
+    /// Signed links outside Silo's API (a presigned bucket, a CDN), one entry per object path.
+    nonisolated(unsafe) private static var objects = Set<String>()
+
+    /// A link under Silo's API (`…/api/v2/artwork/…`, on the server's address or a proxy in front of
+    /// it) registers that API's path, so every signed route of it counts. Jellyfin has no `/api/v2`.
+    /// Any other link counts for its own path only.
+    static func registerSignedArtwork(_ url: URL, serverBase: URL?) {
+        guard let origin = origin(of: url) else { return }
+        let path = url.path
+        if let api = path.range(of: "/api/v2/") {
+            let place = Place(origin: origin, pathPrefix: String(path[..<api.upperBound]))
+            _ = lock.withLock { places.insert(place) }
+        } else if url.query != nil {
+            _ = lock.withLock { objects.insert(origin + path) }
+        }
+    }
+
+    /// Servers whose pictures carry their token in the query (Plex: the image loader sends no
+    /// headers), by origin, with the token's parameter name. Only that one parameter leaves the key.
+    nonisolated(unsafe) private static var tokenOrigins: [String: String] = [:]
+
+    static func registerTokenInQuery(_ url: URL, name: String) {
+        guard let origin = origin(of: url) else { return }
+        _ = lock.withLock { tokenOrigins.updateValue(name, forKey: origin) }
+    }
+
+    /// The token parameter to leave out of `url`'s key, nil for a server that puts none in the query.
+    static func tokenInQuery(_ url: URL) -> String? {
+        guard let origin = origin(of: url) else { return nil }
+        return lock.withLock { tokenOrigins[origin] }
+    }
+
+    /// Kept under `ImageCache.key(for:)` rather than its own URL, in memory and on disk.
+    static func isKeyedApart(_ url: URL) -> Bool {
+        isSignedArtwork(url) || tokenInQuery(url) != nil
+    }
+
+    static func isSignedArtwork(_ url: URL) -> Bool {
+        guard let origin = origin(of: url) else { return false }
+        let path = url.path.isEmpty ? "/" : url.path
+        return lock.withLock {
+            objects.contains(origin + path) || places.contains { $0.origin == origin && path.hasPrefix($0.pathPrefix) }
+        }
+    }
+
+    private static func origin(of url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
+        return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
+    }
+}
+
 // MARK: - Prefetch
 
 extension ImageCache {
-    /// Background batch cache-warm: skips cached URLs, fans out the rest with bounded concurrency, drops failures silently. `auth` mirrors `load`: X-Emby-Token only for a participating Jellyfin server so external CDN URLs don't leak the token.
+    /// Background batch cache-warm: skips cached URLs, fans out the rest with bounded concurrency, drops failures silently. `auth` mirrors `load`: the credential only for a participating server so external CDN URLs don't leak the token.
     /// Returns how many images it decoded into the cache, for the caller's diagnostic line.
     @discardableResult
     static func prefetch(
@@ -414,13 +502,13 @@ extension ImageCache {
     }
 
     /// The one place an artwork request is built: 15 s rather than the 60 s default (one hanging
-    /// poster otherwise holds a row in placeholder for a minute), and `X-Emby-Token` only for a
-    /// participating Jellyfin server, so an external CDN never sees the token (audit CMP-R202).
+    /// poster otherwise holds a row in placeholder for a minute), and the credential header only for a
+    /// participating server, so an external CDN never sees the token (audit CMP-R202).
     nonisolated static func request(for url: URL, auth: ImageAuth?, timeout: TimeInterval = 15) -> URLRequest {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
-        if let token = auth?.token(for: url) {
-            request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+        if let authorization = auth?.authorization(for: url) {
+            request.setValue(authorization.token, forHTTPHeaderField: authorization.headerName)
         }
         return request
     }

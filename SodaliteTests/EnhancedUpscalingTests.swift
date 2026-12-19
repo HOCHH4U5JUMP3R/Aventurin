@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import AetherEngine
 import Testing
 @testable import Sodalite
 
@@ -13,24 +14,48 @@ struct EnhancedUpscalingTests {
         return defaults
     }
 
-    @Test func defaultsToOffAndPersistsAsADeviceValue() {
+    /// On by default since 1.2, animation included; a switch turned off by hand stays off.
+    @Test func defaultsToOnAndPersistsAsADeviceValue() {
         let defaults = scratch("persist")
         let device = DevicePreferences(store: defaults)
-        #expect(device.enhancedUpscaling == false)
+        #expect(device.enhancedUpscaling)
+        #expect(device.lineArtUpscaling)
 
         let alice = PlaybackPreferences(store: defaults, scope: "s:alice", device: device)
-        alice.enhancedUpscaling = true
+        alice.enhancedUpscaling = false
 
-        #expect(defaults.bool(forKey: "playback.enhancedUpscaling"))
-        #expect(PlaybackPreferences(store: defaults, scope: "s:bob", device: device).enhancedUpscaling)
-        #expect(DevicePreferences(store: defaults).enhancedUpscaling)
+        #expect(defaults.object(forKey: "playback.enhancedUpscaling") as? Bool == false)
+        #expect(!PlaybackPreferences(store: defaults, scope: "s:bob", device: device).enhancedUpscaling)
+        #expect(!DevicePreferences(store: defaults).enhancedUpscaling)
+    }
+
+    /// Lossless audio is on by default in 1.2, matching the height channels; both need a multichannel-PCM
+    /// sink, and a stored false (an ARC soundbar) stays off.
+    @Test func losslessAudioAndHeightsDefaultOn() {
+        let defaults = scratch("lossless")
+        let device = DevicePreferences(store: defaults)
+        #expect(device.preferLosslessAudioBridge && device.trueHDAtmosHeights)
+        #expect(PlaybackPreferences(store: defaults, scope: "s:alice", device: device).audioBridgeMode == AudioBridgeMode.lossless)
+        device.preferLosslessAudioBridge = false
+        #expect(!DevicePreferences(store: defaults).preferLosslessAudioBridge)
+    }
+
+    /// Decomb (AetherEngine#1230) is on by default in 1.2; a stored false stays off.
+    @Test func decombDefaultsOnAndAStoredOffStays() {
+        let defaults = scratch("decomb")
+        let device = DevicePreferences(store: defaults)
+        #expect(device.deinterlaceDecomb)
+        #expect(PlaybackPreferences(store: defaults, scope: "s:alice", device: device).deinterlaceDecomb)
+        device.deinterlaceDecomb = false
+        #expect(defaults.object(forKey: "playback.deinterlaceDecomb") as? Bool == false)
+        #expect(!DevicePreferences(store: defaults).deinterlaceDecomb)
     }
 
     @Test func statsLabelNamesTheStagesThatRun() {
         let sd = CGSize(width: 720, height: 480)
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: sd, mlScale: 2, targetSize: CGSize(width: 2880, height: 2160),
-            degraded: false, disabledReason: nil) == "720×480 → ML 2x → MetalFX → 2880×2160")
+            degraded: false, disabledReason: nil) == "720×480 → ML 2x → Lanczos → 2880×2160")
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: sd, mlScale: 2, targetSize: CGSize(width: 1440, height: 960),
             degraded: true, disabledReason: nil) == "720×480 → ML 2x → 1440×960")
@@ -39,7 +64,7 @@ struct EnhancedUpscalingTests {
             degraded: false, disabledReason: nil) == "720×480 → ML 2x → 1440×960")
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: CGSize(width: 1280, height: 720), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
-            degraded: false, disabledReason: nil) == "1280×720 → MetalFX → 3840×2160")
+            degraded: false, disabledReason: nil) == "1280×720 → Lanczos → 3840×2160")
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: CGSize(width: 1280, height: 720), mlScale: nil, targetSize: CGSize(width: 1280, height: 720),
             degraded: true, disabledReason: nil) == "1280×720 → 1280×720")
@@ -52,6 +77,12 @@ struct EnhancedUpscalingTests {
         #expect(StatsOverlayView.upscaleLabel(
             sourceSize: CGSize(width: 1920, height: 1080), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
             degraded: false, disabledReason: nil, lanczos: true) == "1920×1080 → Lanczos → 3840×2160")
+        #expect(StatsOverlayView.upscaleLabel(
+            sourceSize: CGSize(width: 1280, height: 720), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false, disabledReason: nil, lanczos: true, ewa: true) == "1280×720 → EWA Lanczos → 3840×2160")
+        #expect(StatsOverlayView.upscaleLabel(
+            sourceSize: CGSize(width: 1920, height: 1080), mlScale: nil, targetSize: CGSize(width: 3840, height: 2160),
+            degraded: true, disabledReason: nil, lanczos: true) == "1920×1080 → Lanczos (fallback) → 3840×2160")
     }
 
     /// The 1080p switch is a device value, off by default, apart from Enhanced Upscaling.
@@ -61,7 +92,7 @@ struct EnhancedUpscalingTests {
         #expect(!device.fullHDUpscaling)
         let alice = PlaybackPreferences(store: defaults, scope: "s:alice", device: device)
         alice.fullHDUpscaling = true
-        #expect(!device.enhancedUpscaling)
+        #expect(device.enhancedUpscaling, "the 1080p switch leaves Enhanced Upscaling at its default")
         #expect(PlaybackPreferences(store: defaults, scope: "s:bob", device: device).fullHDUpscaling)
         #expect(DevicePreferences(store: defaults).fullHDUpscaling)
     }
@@ -93,7 +124,7 @@ struct EnhancedUpscalingTests {
         let defaults = scratch("mode")
         let device = DevicePreferences(store: defaults)
         let prefs = PlaybackPreferences(store: defaults, scope: "s:alice", device: device)
-        #expect(prefs.upscalingMode == .off)
+        #expect(prefs.upscalingMode == .withAnimation)
         prefs.upscalingMode = .withAnimation
         #expect(device.enhancedUpscaling && device.lineArtUpscaling)
         #expect(DevicePreferences(store: defaults).lineArtUpscaling)

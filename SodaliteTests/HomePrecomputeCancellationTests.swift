@@ -11,7 +11,7 @@ struct HomePrecomputeCancellationTests {
 
     /// Each call sleeps long enough that a real network round trip could never beat a cancellation
     /// requested a moment after it starts; it records whether it was cancelled or ran to completion.
-    final class SlowGenreService: JellyfinLibraryServiceProtocol, @unchecked Sendable {
+    final class SlowGenreService: LibraryBackend, @unchecked Sendable {
         private let lock = NSLock()
         private var _outcomes: [String] = []
         private var _started = 0
@@ -20,7 +20,7 @@ struct HomePrecomputeCancellationTests {
 
         struct Unused: Error {}
 
-        func getItems(userID: String, query: ItemQuery) async throws -> JellyfinItemsResponse {
+        func getItems(userID: String, query: MediaQuery) async throws -> Page<MediaItem> {
             let name = query.genres?.first ?? "?"
             lock.withLock { _started += 1 }
             do {
@@ -30,13 +30,13 @@ struct HomePrecomputeCancellationTests {
                 throw error
             }
             lock.withLock { _outcomes.append("completed:\(name)") }
-            return JellyfinItemsResponse(items: [], totalRecordCount: 0)
+            return Page<MediaItem>(items: [], total: 0)
         }
 
-        func getLibraries(userID: String) async throws -> [JellyfinLibrary] { [] }
-        func getLatestMedia(userID: String, parentID: String?, includeItemTypes: [ItemType]?, limit: Int) async throws -> [JellyfinItem] { [] }
-        func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> JellyfinItemsResponse { throw Unused() }
-        func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> JellyfinItemsResponse { throw Unused() }
+        func getLibraries(userID: String) async throws -> [MediaLibrary] { [] }
+        func getLatestMedia(userID: String, parentID: String?, kinds: [MediaKind]?, limit: Int) async throws -> [MediaItem] { [] }
+        func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> Page<MediaItem> { throw Unused() }
+        func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> Page<MediaItem> { throw Unused() }
         func getGenres(userID: String) async throws -> [NamedItem] { [] }
     }
 
@@ -49,7 +49,7 @@ struct HomePrecomputeCancellationTests {
         let service = SlowGenreService()
         let vm = HomeViewModel(
             libraryService: service,
-            imageService: JellyfinImageService(baseURLProvider: { nil }),
+            imageService: ArtworkService(baseURLProvider: { nil }),
             userID: "u1",
             serverID: "precompute-\(UUID().uuidString)"
         )
@@ -84,7 +84,7 @@ struct HomePrecomputeCancellationTests {
         weak var released: HomeViewModel?
         var vm: HomeViewModel? = HomeViewModel(
             libraryService: service,
-            imageService: JellyfinImageService(baseURLProvider: { nil }),
+            imageService: ArtworkService(baseURLProvider: { nil }),
             userID: "u1",
             serverID: "precompute-\(UUID().uuidString)"
         )

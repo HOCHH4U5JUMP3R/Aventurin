@@ -25,7 +25,7 @@ struct MacPlayerMenus: View {
             ForEach(controls, id: \.self) { control in
                 switch control {
                 case .restartButton:
-                    MacTransportIconButton(control: .restart) { viewModel.restartFromBeginning() }
+                    MacTransportIconButton(viewModel: viewModel, control: .restart) { viewModel.restartFromBeginning() }
                 case .episodeButton: menu(.episodes) { episodeItems }
                 case .chapterButton: menu(.chapters) { chapterItems }
                 case .audioButton: menu(.audio) { audioItems }
@@ -34,15 +34,14 @@ struct MacPlayerMenus: View {
                 case .speedButton: menu(.speed) { speedItems }
                 case .pictureButton: menu(.picture) { pictureItems }
                 case .upscaleButton:
-                    MacTransportIconButton(control: .upscaling, systemImage: viewModel.upscaleChipIcon,
-                                           help: viewModel.upscaleChipLabel) { viewModel.toggleUpscaling() }
+                    MacTransportIconButton(viewModel: viewModel, control: .upscaling) { viewModel.toggleUpscaling() }
                 case .pipButton:
-                    MacTransportIconButton(control: .pip, systemImage: "pip.enter") {
+                    MacTransportIconButton(viewModel: viewModel, control: .pip) {
                         viewModel.requestPictureInPicture()
                     }
                     .disabled(!viewModel.isPiPPossible)
                 case .infoButton:
-                    MacTransportIconButton(control: .stats, isOn: viewModel.showStatsOverlay) {
+                    MacTransportIconButton(viewModel: viewModel, control: .stats) {
                         viewModel.showStatsOverlay.toggle()
                     }
                 default: EmptyView()
@@ -51,10 +50,14 @@ struct MacPlayerMenus: View {
         }
     }
 
+    /// Icon and tooltip come from the control's `PlayerChipFace`: the tooltip reads "Speed: 1.5×",
+    /// the words the tvOS chip shows on focus (Sodalite#279).
     private func menu<Content: View>(_ control: PlayerControl, @ViewBuilder content: () -> Content) -> some View {
-        Menu(content: content) {
-            Image(systemName: PlayerControlsSettingsView.symbol(for: control))
+        let face = viewModel.chipFace(for: control)
+        return Menu(content: content) {
+            Image(systemName: face?.icon ?? control.symbol)
                 .font(.title3)
+                .foregroundStyle(face?.isNoted == true ? AnyShapeStyle(.tint) : AnyShapeStyle(.white))
                 .frame(width: 34, height: 32)
                 .contentShape(Rectangle())
         }
@@ -62,7 +65,7 @@ struct MacPlayerMenus: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help(PlayerControlsSettingsView.label(for: control))
+        .help(face?.label ?? PlayerControlsSettingsView.label(for: control))
     }
 
     // MARK: - Items
@@ -120,7 +123,7 @@ struct MacPlayerMenus: View {
         }
         if viewModel.subtitleMenuRows.contains(.secondaryHeader) {
             Divider()
-            Menu(secondaryTitle) {
+            Menu(viewModel.secondarySubtitleMenuLabel) {
                 choice(String(localized: "player.subtitles.off", defaultValue: "Off"),
                        isOn: viewModel.activeSecondarySubtitleIndex == nil) {
                     viewModel.selectSecondarySubtitleTrack(id: nil)
@@ -162,15 +165,6 @@ struct MacPlayerMenus: View {
         }
     }
 
-    private var secondaryTitle: String {
-        guard let idx = viewModel.activeSecondarySubtitleIndex,
-              let stream = viewModel.subtitleStreams.first(where: { $0.index == idx }) else {
-            return String(localized: "player.subtitle.secondary.none", defaultValue: "Secondary: Off")
-        }
-        return String(format: String(localized: "player.subtitle.secondary.value", defaultValue: "Secondary: %@"),
-                      TrackDisplayFormatter.subtitleStreamDisplayName(for: stream))
-    }
-
     @ViewBuilder private var qualityItems: some View {
         ForEach(viewModel.pickerQualities, id: \.self) { quality in
             let title = String(localized: String.LocalizationValue(quality.titleKey))
@@ -184,17 +178,18 @@ struct MacPlayerMenus: View {
 
     @ViewBuilder private var speedItems: some View {
         ForEach(Array(PlayerViewModel.speedOptions.enumerated()), id: \.offset) { index, rate in
-            choice(Self.speedLabel(rate), isOn: index == viewModel.activeSpeedIndex) {
+            choice(PlayerChipFace.speedValue(rate), isOn: index == viewModel.activeSpeedIndex) {
                 viewModel.selectSpeed(index: index)
             }
         }
     }
 
     @ViewBuilder private var pictureItems: some View {
-        ForEach(PlaybackPreferences.PictureMode.allCases, id: \.self) { mode in
-            choice(String(localized: String.LocalizationValue(mode.titleKey)), isOn: mode == viewModel.pictureMode) {
-                viewModel.selectPictureMode(mode)
+        ForEach(PictureChoice.all, id: \.self) { picture in
+            choice(viewModel.pictureChoiceTitle(picture), isOn: picture == viewModel.activePictureChoice) {
+                viewModel.selectPictureChoice(picture)
             }
+            .disabled(!viewModel.isPictureChoiceEnabled(picture))
         }
     }
 
@@ -217,19 +212,14 @@ struct MacPlayerMenus: View {
 
     // MARK: - Labels
 
-    /// "1×" / "1.5×", unlocalized like the other platforms' chip.
-    static func speedLabel(_ rate: Float) -> String {
-        rate == rate.rounded() ? "\(Int(rate))×" : "\(rate.formatted(.number.precision(.fractionLength(0...2))))×"
-    }
-
-    static func chapterTitle(_ chapter: ChapterInfo, index: Int) -> String {
-        let stamp = chapter.startSeconds.clockDisplay()
+    static func chapterTitle(_ chapter: Chapter, index: Int) -> String {
+        let stamp = chapter.start.inSeconds.clockDisplay()
         let name = chapter.name.flatMap { $0.isEmpty ? nil : $0 }
             ?? String(localized: "player.chapter.fallback", defaultValue: "Chapter \(index + 1)")
         return "\(stamp)  \(name)"
     }
 
-    private func episodeTitle(_ episode: JellyfinItem) -> String {
+    private func episodeTitle(_ episode: MediaItem) -> String {
         let label = EpisodeMetadataFormatter.label(season: nil, episode: episode.indexNumber,
                                                    title: viewModel.spoilerPolicy.visibleTitle(of: episode))
         return label.isEmpty ? viewModel.spoilerPolicy.displayName(of: episode) : label
@@ -238,23 +228,23 @@ struct MacPlayerMenus: View {
 
 /// A transport control that acts on click rather than opening a menu.
 struct MacTransportIconButton: View {
+    let viewModel: PlayerViewModel
     let control: PlayerControl
-    var systemImage: String? = nil
-    var help: String? = nil
-    /// Drawn in the accent while on, for a control that toggles a panel.
-    var isOn = false
     let action: () -> Void
 
+    /// Drawn in the accent while the switch is on (Stats open, Upscaling running), the same rule as
+    /// the tvOS chips and the touch row.
     var body: some View {
+        let face = viewModel.chipFace(for: control)
         Button(action: action) {
-            Image(systemName: systemImage ?? PlayerControlsSettingsView.symbol(for: control))
+            Image(systemName: face?.icon ?? control.symbol)
                 .font(.title3)
-                .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.white))
+                .foregroundStyle(face?.isNoted == true ? AnyShapeStyle(.tint) : AnyShapeStyle(.white))
                 .frame(width: 34, height: 32)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(help ?? PlayerControlsSettingsView.label(for: control))
+        .help(face?.label ?? PlayerControlsSettingsView.label(for: control))
     }
 }
 
@@ -384,7 +374,7 @@ struct MacPlayerPrompts: View {
         return Double(viewModel.nextEpisodeCountdown) / Double(total)
     }
 
-    private func nextEpisodeCaption(_ next: JellyfinItem) -> String {
+    private func nextEpisodeCaption(_ next: MediaItem) -> String {
         EpisodeMetadataFormatter.label(season: next.parentIndexNumber, episode: next.indexNumber,
                                        title: viewModel.spoilerPolicy.visibleTitle(of: next))
     }
@@ -427,16 +417,19 @@ struct MacSubtitleLayer: View {
 
     var body: some View {
         if !viewModel.nativeSubtitleRenderingActive,
-           viewModel.assRenderer != nil || !viewModel.subtitleCues.isEmpty || !viewModel.shownSecondarySubtitleCues.isEmpty {
+           viewModel.assRenderer != nil || !viewModel.overlayCues.isEmpty || !viewModel.shownSecondarySubtitleCues.isEmpty {
             SubtitleOverlayView(
-                cues: viewModel.subtitleCues,
+                cues: viewModel.overlayCues,
                 currentTime: viewModel.subtitleTime,
-                maxCueDuration: viewModel.subtitleMaxCueDuration,
+                maxCueDuration: viewModel.overlayMaxCueDuration,
                 secondaryCues: viewModel.shownSecondarySubtitleCues,
                 secondaryMaxCueDuration: viewModel.secondarySubtitleMaxCueDuration,
                 fontSize: viewModel.preferences.subtitleFontSize,
                 textColor: viewModel.preferences.subtitleColor,
                 background: viewModel.preferences.subtitleBackground,
+                textOpacity: Double(viewModel.preferences.subtitleTextOpacity) / 100,
+                boxOpacity: Double(viewModel.preferences.subtitleBoxOpacity) / 100,
+                boxShadow: viewModel.preferences.subtitleBoxShadow,
                 delaySeconds: viewModel.effectiveSubtitleDelay,
                 verticalPosition: viewModel.preferences.subtitleVerticalPosition,
                 font: viewModel.preferences.subtitleFont,
@@ -444,12 +437,13 @@ struct MacSubtitleLayer: View {
                 controlsVisible: controlsVisible,
                 assRenderer: viewModel.assRenderer,
                 assReloadSignal: viewModel.assReloadSignal,
-                activeSubtitleCodec: viewModel.activeSubtitleCodec,
+                activeSubtitleCodec: viewModel.overlaySubtitleCodec,
                 secondarySubtitleCodec: viewModel.activeSecondarySubtitleCodec,
                 hasSecondaryTrack: viewModel.activeSecondarySubtitleIndex != nil,
                 videoSize: viewModel.videoSize,
                 pixelAspect: viewModel.videoPixelAspect,
-                pictureMode: viewModel.pictureMode
+                fillArea: viewModel.effectivePictureArea,
+                fillScaling: viewModel.activePictureChoice.scaling
             )
             .allowsHitTesting(false)
         }

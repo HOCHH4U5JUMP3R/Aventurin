@@ -14,7 +14,7 @@ struct ServerSessionRegistryTests {
         let live = JellyfinClient(httpClient: http)
         live.baseURL = URL(string: "http://a.lan:8096")
         live.accessToken = "tok-a"
-        return (ServerSessionRegistry(activeClient: live, httpClient: http), live)
+        return (ServerSessionRegistry(activeBackend: JellyfinBackend(client: live), httpClient: http), live)
     }
 
     private func candidate(_ id: String, _ url: String, user: String = "u-b", token: String = "tok-b") -> ParticipantCandidate {
@@ -36,9 +36,9 @@ struct ServerSessionRegistryTests {
             secondaries: [candidate("b", "http://b.lan:8096")],
             baseURL: { $0.url })
         let session = registry.session(forServerID: "b")
-        #expect(session.client !== live)
-        #expect(session.client.accessToken == "tok-b")
-        #expect(session.client.baseURL == URL(string: "http://b.lan:8096"))
+        #expect(session.connection !== live)
+        #expect(session.connection.accessToken == "tok-b")
+        #expect(session.connection.baseURL == URL(string: "http://b.lan:8096"))
         #expect(session.userID == "u-b")
         #expect(!session.isActive)
     }
@@ -48,7 +48,7 @@ struct ServerSessionRegistryTests {
         registry.apply(active: (server("a", "http://a.lan:8096"), "u-a"), secondaries: [], baseURL: { $0.url })
         #expect(registry.session(forServerID: nil) === registry.active)
         #expect(registry.session(forServerID: "zzz") === registry.active)
-        let item = try JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"i","Name":"n","Type":"Movie"}"#.utf8))
+        let item = try JSONDecoder().decodeJellyfinItem(from: Data(#"{"Id":"i","Name":"n","Type":"Movie"}"#.utf8))
         #expect(registry.session(for: item) === registry.active)
     }
 
@@ -98,7 +98,7 @@ struct ServerSessionRegistryTests {
         #expect(registry.participants.count == 1)
         registry.apply(active: (active, "u-a"), secondaries: [candidate("b", "http://b.lan:8096", token: "fresh")], baseURL: { $0.url })
         #expect(registry.participants.count == 2)
-        #expect(registry.session(forServerID: "b").client.accessToken == "fresh")
+        #expect(registry.session(forServerID: "b").connection.accessToken == "fresh")
     }
 
     @Test func aFreshTokenThatIsRefusedTooIsMutedAgain() {
@@ -129,8 +129,8 @@ struct ContainerSessionRegistryTests {
     private let serverA = JellyfinServer(id: "srv-a", name: "A", internalURL: URL(string: "http://a.lan:8096"), externalURL: nil)
     private let serverB = JellyfinServer(id: "srv-b", name: "B", internalURL: URL(string: "http://b.lan:8096"), externalURL: nil)
 
-    private func user(_ id: String, server: String) throws -> JellyfinUser {
-        try JSONDecoder().decode(JellyfinUser.self, from: Data(#"{"Id":"\#(id)","Name":"\#(id)","ServerId":"\#(server)"}"#.utf8))
+    private func user(_ id: String, server: String) throws -> UserProfile {
+        try JSONDecoder().decode(UserProfile.self, from: Data(#"{"Id":"\#(id)","Name":"\#(id)","ServerId":"\#(server)"}"#.utf8))
     }
 
     /// Signed in to B first, then A, so A is active and B holds a device token slot.

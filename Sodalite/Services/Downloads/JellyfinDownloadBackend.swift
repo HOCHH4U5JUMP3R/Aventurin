@@ -19,19 +19,23 @@ final class JellyfinDownloadBackend: DownloadBackend {
         serverID.flatMap { container?.sessionRegistry.secondary(serverID: $0) }
     }
 
-    private var client: JellyfinClient? { serverID == nil ? container?.jellyfinClient : secondary?.client }
-    private var playbackService: JellyfinPlaybackServiceProtocol? {
-        serverID == nil ? container?.jellyfinPlaybackService : secondary?.playbackService
+    private var connection: (any BackendConnection)? {
+        serverID == nil ? container?.liveConnection : secondary?.connection
     }
-    private var itemService: JellyfinItemServiceProtocol? {
-        serverID == nil ? container?.jellyfinItemService : secondary?.itemService
+    private var playbackService: MediaPlaybackBackend? {
+        serverID == nil ? container?.jellyfinPlaybackService : secondary?.backend.playback
+    }
+    private var itemService: ItemsBackend? {
+        serverID == nil ? container?.jellyfinItemService : secondary?.backend.items
     }
 
     /// nil until a LAN address has proved it is this server, so a queued download waits for the
     /// route resolve instead of sending its token ahead of it (audit NET-201).
-    var baseURL: URL? { client?.verifiedBaseURL }
-    var hasServer: Bool { client?.baseURL != nil }
-    var authorization: String { client?.verifiedAuthHeader ?? "" }
+    var baseURL: URL? { connection?.verifiedBaseURL }
+    var hasServer: Bool { connection?.baseURL != nil }
+    func awaitRouteProof() async { _ = try? await connection?.admittedBaseURL() }
+    /// The MediaBrowser header is Jellyfin's own.
+    var authorization: String { (connection as? JellyfinClient)?.verifiedAuthHeader ?? "" }
     var userID: String { (serverID == nil ? container?.activeUserID : secondary?.userID) ?? "" }
     var preferredAudioLanguage: String? { container?.playbackPreferences.preferredAudioLanguage }
     var versionOrder: VersionOrder { container?.playbackPreferences.versionOrder ?? .quality }
@@ -55,37 +59,44 @@ final class JellyfinDownloadBackend: DownloadBackend {
         }
     }
 
-    func playbackInfo(itemID: String, profile: [String: Any], mediaSourceID: String?, audioStreamIndex: Int?) async throws -> PlaybackInfoResponse {
+    func offer(_ request: PlaybackRequest) async throws -> PlaybackOffer {
         guard let playbackService else { throw Unavailable() }
-        return try await playbackService.getPlaybackInfo(
-            itemID: itemID, userID: userID, profile: profile, mediaSourceID: mediaSourceID, audioStreamIndex: audioStreamIndex)
+        var request = request
+        request.userID = userID
+        request.purpose = .download
+        return try await playbackService.offer(request)
     }
 
-    func itemDetail(itemID: String) async throws -> JellyfinItem {
+    /// The playback service's own transcode route, on the verified address of the same client.
+    func transcodeURL(for source: OfferedSource) -> URL? {
+        playbackService?.transcodeURL(for: source)
+    }
+
+    func itemDetail(itemID: String) async throws -> MediaItem {
         guard let itemService else { throw Unavailable() }
         return try await itemService.getItemDetail(userID: userID, itemID: itemID)
     }
 
-    func seasonEpisodes(seriesID: String, seasonID: String) async throws -> [JellyfinItem] {
+    func seasonEpisodes(seriesID: String, seasonID: String) async throws -> [MediaItem] {
         guard let playbackService else { throw Unavailable() }
         return try await playbackService.getEpisodes(seriesID: seriesID, seasonID: seasonID, userID: userID)
     }
 
-    func subtitleURL(itemID: String, mediaSourceID: String, stream: MediaStream) -> URL? {
-        playbackService?.buildSubtitleURL(itemID: itemID, mediaSourceID: mediaSourceID,
-                                                            streamIndex: stream.index, format: stream.codec ?? "srt")
+    func subtitleURL(itemID: String, versionID: String, track: MediaTrack) -> URL? {
+        playbackService?.subtitleURL(itemID: itemID, versionID: versionID, track: track, format: track.codec ?? "srt")
     }
 
-    func artworkURLs(for item: JellyfinItem) -> [DownloadArtwork: URL] {
-        guard let images = container?.jellyfinImageService else { return [:] }
+    func artworkURLs(for item: MediaItem) -> [DownloadArtwork: URL] {
+        guard let images = container?.artworkService else { return [:] }
         var urls: [DownloadArtwork: URL] = [:]
         urls[.poster] = images.posterURL(for: item)
         urls[.backdrop] = images.backdropURL(for: item)
         if item.seriesId != nil {
             urls[.thumb] = images.episodeThumbnailURL(for: item)
             if let seriesID = item.seriesId {
-                urls[.seriesPoster] = images.imageURL(itemID: seriesID, serverID: item.serverID, imageType: .primary,
-                                                      tag: item.seriesPrimaryImageTag, maxWidth: 600)
+                // Asked for without a tag when the item carries none, as downloads always have.
+                urls[.seriesPoster] = images.imageURL(itemID: seriesID, serverID: item.serverID, slot: .primary,
+                                                      tag: item.artwork.seriesPrimary?.tag, maxWidth: 600)
             }
         }
         return urls
@@ -108,8 +119,8 @@ final class JellyfinDownloadBackend: DownloadBackend {
         #endif
     }
 
-    func stopEncoding(playSessionID: String) async {
-        try? await playbackService?.stopActiveEncodings(playSessionID: playSessionID)
+    func stopTranscode(_ session: PlaybackSessionHandle) async {
+        try? await playbackService?.stopTranscode(session)
     }
 
     /// A transcode download is a fragmented mp4, which AVFoundation reads the length of.

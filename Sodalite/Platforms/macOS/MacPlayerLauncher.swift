@@ -10,10 +10,13 @@ import SwiftUI
 /// be resized, moved to another display or made full screen without taking the library with it.
 struct PlayerLauncher: View {
     @Binding var isPresented: Bool
-    let item: JellyfinItem?
+    let item: MediaItem?
     let startFromBeginning: Bool
-    let playbackService: JellyfinPlaybackServiceProtocol
-    var itemService: JellyfinItemServiceProtocol?
+    let playbackService: MediaPlaybackBackend
+    /// The session backend `playbackService` belongs to, for the player's artwork. nil makes the
+    /// player look it up, which a rebuilt Combine secondary no longer answers.
+    var backend: (any MediaBackend)?
+    var itemService: ItemsBackend?
     let userID: String
     let preferences: PlaybackPreferences
     var trackMemory: TrackSelectionMemory?
@@ -22,7 +25,7 @@ struct PlayerLauncher: View {
     var preferredMediaSourceID: String?
     /// Sodalite#250: the tracks picked on the detail page; nil leaves them to the automatic path.
     var launchTrackPick: LaunchTrackPick?
-    var playQueue: [JellyfinItem] = []
+    var playQueue: [MediaItem] = []
     var localDownload: DownloadedItem?
     var downloadStore: DownloadStore?
 
@@ -37,6 +40,13 @@ struct PlayerLauncher: View {
 
     private var serverName: String { serverSession?.server?.name ?? appState.activeServer?.name ?? "" }
 
+    /// The playing server's "Preload Video" switch (Sodalite#277), read when the next episode warms.
+    private var preloadsStreams: () -> Bool {
+        let serverID = serverSession?.server?.id ?? appState.activeServer?.id
+        let preferences = DependencyContainer.shared.streamPreload
+        return { preferences.preloads(serverID: serverID) }
+    }
+
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
@@ -46,12 +56,13 @@ struct PlayerLauncher: View {
                 makeViewModel: { item.map(makeViewModel(for:)) }))
     }
 
-    private func makeViewModel(for item: JellyfinItem) -> PlayerViewModel {
+    private func makeViewModel(for item: MediaItem) -> PlayerViewModel {
         let state = appState
         return PlayerViewModel(
             item: item,
             startFromBeginning: startFromBeginning,
             playbackService: playbackService,
+            mediaBackend: backend,
             userID: userID,
             preferences: preferences,
             itemService: itemService,
@@ -66,6 +77,7 @@ struct PlayerLauncher: View {
             // Handed over as a reader, not a value: a server that dies forty minutes in is exactly
             // the case the player needs it for.
             serverReachability: { state.serverReachability },
+            preloadsStreams: preloadsStreams,
             localDownload: localDownload,
             downloadStore: downloadStore
         )

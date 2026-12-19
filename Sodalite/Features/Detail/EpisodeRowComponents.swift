@@ -8,44 +8,91 @@ struct SeasonTab: View {
     let id: String
     let name: String
     let isSelected: Bool
+    /// A season only Seerr knows; marked so the bar says it holds nothing to play.
+    var isAnnounced: Bool = false
+    /// The season's own poster. nil draws a placeholder with the season's glyph.
+    var imageURL: URL? = nil
+    /// The season's derived rating (`RatingAggregate`), drawn as the star pill in the top-left corner.
+    var rating: Double? = nil
+    /// Every episode watched: the check in the top-right corner, as on every other poster.
+    var isPlayed: Bool = false
     var focusedID: FocusState<String?>.Binding
     let action: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var hSizeClass
     private var isFocused: Bool { focusedID.wrappedValue == id }
+
+    /// Infuse's season shelf: posters a size under the library's, so a whole season run fits one
+    /// screen width above the episodes.
+    static func posterSize(_ hSizeClass: UserInterfaceSizeClass?) -> CGSize {
+        let base = LayoutMetrics.current(hSizeClass).posterSize
+        return CGSize(width: (base.width * 0.7).rounded(), height: (base.height * 0.7).rounded())
+    }
+
+    private var size: CGSize { Self.posterSize(hSizeClass) }
+    private var tierPosterWidth: CGFloat { LayoutMetrics.current(hSizeClass).posterSize.width }
 
     var body: some View {
         Button { action() } label: {
-            Text(name)
-                .font(.subheadline)
-                .fontWeight(isSelected ? .bold : .regular)
-                .foregroundStyle(isSelected ? .primary : .secondary)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 14)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(tabBackground)
-                )
-                // A resting edge on the selected tab, so the bar says which season is showing even
-                // where its fill is too quiet to draw its own shape (Sodalite#146 round 4). The
-                // QUIET edge, not the pills' `hairline`: those float over whatever the scraper
-                // found, this sits below the fold on a ground the app draws itself. The fill stays
-                // `restFill` for the same reason it always was, the focus lift here goes to white
-                // rather than to the tint.
-                .overlay {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(Color.Theme.panelEdge, lineWidth: 1)
+            VStack(spacing: 10) {
+                poster
+                HStack(spacing: 6) {
+                    if isAnnounced {
+                        Image(systemName: "calendar")
+                            .font(.caption2)
                     }
+                    Text(name)
+                        .lineLimit(1)
                 }
+                .font(.caption)
+                .fontWeight(isSelected ? .semibold : .regular)
+                .foregroundStyle(isSelected || isFocused ? .primary : .secondary)
+                .frame(width: size.width)
+            }
         }
         .buttonStyle(SeasonTabButtonStyle())
         .focused(focusedID, equals: id)
+        .accessibilityValue(rating.map { RatingPickerSheet.label($0) } ?? "")
     }
 
-    private var tabBackground: Color {
-        if isFocused { return Color.Theme.focusFill }
-        if isSelected { return Color.Theme.restFill }
-        return .clear
+    private var poster: some View {
+        AsyncCachedImage(url: imageURL) { image in
+            image
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+        } placeholder: {
+            ZStack {
+                Rectangle().fill(Color.Theme.surface)
+                Image(systemName: isAnnounced ? "calendar" : "tv")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .opacity(isAnnounced ? 0.5 : 1)
+        .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+        .overlay(alignment: .topLeading) {
+            if let rating {
+                PosterBadgePills(
+                    pills: [],
+                    fontSize: PosterBadgeMetrics.fontSize(posterWidth: tierPosterWidth, scale: 1),
+                    rating: rating
+                )
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            ArtworkStateBadges(isPlayed: isPlayed, posterWidth: tierPosterWidth)
+        }
+        // The season on screen keeps a white edge, so the shelf says which season the episodes
+        // below belong to even while focus is elsewhere; focus draws the app's own ring over it.
+        .overlay {
+            if isSelected && !isFocused {
+                RoundedRectangle(cornerRadius: ArtworkCorner.radius)
+                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 2)
+            }
+        }
+        .overlay(MediaFocusRing(cornerRadius: ArtworkCorner.radius, isFocused: isFocused))
+        .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
     }
 }
 
@@ -65,22 +112,10 @@ struct SeasonTabButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
 
     func makeBody(configuration: Configuration) -> some View {
-        // Asymmetric stroke: 50ms fade-in delay, 0 fade-out. A residual wrong-tab transition slipping past the onMoveCommand prime never shows the stroke, the 50ms window lets the DispatchQueue fallback land focus on the right tab first. 50ms is sub-perceptual.
+        // The ring is drawn by SeasonTab around the poster only, so the name under it stays outside
+        // the ring, the same as the episode cards next door.
         configuration.label
-            // Not `.focusStroke`: this stroke carries its own asymmetric timing, which the shared
-            // modifier has no place for. The width is the same 3.
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(.tint, lineWidth: FocusStroke.width)
-                    .opacity(isFocused ? 1 : 0)
-                    .animation(
-                        isFocused
-                            ? .easeIn(duration: 0.15).delay(0.05)
-                            : .easeOut(duration: 0.1),
-                        value: isFocused
-                    )
-            )
-            .focusResponse(.chip, isFocused: isFocused)
+            .focusResponse(.card, isFocused: isFocused)
     }
 }
 
@@ -151,7 +186,7 @@ struct EpisodeSkeletonCard: View {
 }
 
 struct EpisodeLandscapeCard: View {
-    let episode: JellyfinItem
+    let episode: MediaItem
     let imageURL: URL?
 
     /// The episode the page's Play button acts on, resolved by the page's own playTarget so the ring and the button cannot claim different cards.
@@ -160,7 +195,7 @@ struct EpisodeLandscapeCard: View {
     /// Passed explicitly (focusedEpisodeID == episode.id): @Environment(\.isFocused) in a Button label is unreliable on tvOS.
     var isFocused: Bool = false
 
-    /// Passed explicitly so the badge live-updates from the VM override map (the immutable episode.userData wouldn't change in-session).
+    /// Passed explicitly so the badge live-updates from the VM override map (the immutable episode user state wouldn't change in-session).
     var isPlayed: Bool = false
 
     /// Same reason as isPlayed; also the only feedback the context-menu favorite toggle has.
@@ -170,10 +205,18 @@ struct EpisodeLandscapeCard: View {
     /// `isPlayed` and the only one that may hide the resume indicator (`DetailViewModel.wasMarkedPlayedInSession`).
     var justMarkedPlayed: Bool = false
 
+    /// The viewer's own rating with this session's change applied, the star pill top left as on
+    /// the posters (Infuse's episode shelf).
+    var rating: Double? = nil
+
+    /// Set for an episode only Seerr knows: the artwork dims and a label says why it cannot play.
+    var seerrBadge: SeerrEpisodeBadge?
+
     @Environment(\.appearanceTheme) private var appearanceTheme
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.locale) private var locale
     private var spoilerPolicy: SpoilerPolicy {
         dependencies.spoilerPolicy(userID: appState.activeUser?.id)
     }
@@ -210,6 +253,7 @@ struct EpisodeLandscapeCard: View {
                 // eats the focus stroke. Progress bar and badges stay sharp, they are the user's
                 // own state rather than content.
                 .spoilerVeil(for: episode, style: .image)
+                .opacity(seerrBadge == nil ? 1 : 0.45)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(
                     // Outer stroke (MediaCard pattern): no inner bite, leaves the progress bar fully visible.
@@ -232,8 +276,29 @@ struct EpisodeLandscapeCard: View {
                     posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+
+                if seerrBadge == nil, let rating {
+                    PosterBadgePills(
+                        pills: [],
+                        fontSize: PosterBadgeMetrics.fontSize(
+                            posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width, scale: 1),
+                        rating: rating
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+
+                if let seerrBadge {
+                    Label(seerrBadge.title, systemImage: seerrBadge.systemImage)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.Theme.scrim))
+                        .padding(12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
             }
             .frame(width: artworkSize.width, height: artworkSize.height)
+            .focusTilt(isFocused: isFocused, cornerRadius: 12)
             // The ring's room, inside the card rather than outside it.
             .padding(EpisodeCardStroke.ringMargin)
 
@@ -260,13 +325,17 @@ struct EpisodeLandscapeCard: View {
                     }
                 }
 
-                if let runtime = episode.runTimeTicks {
-                    // The total stays on a started episode too (Sodalite#193): the badge on the
-                    // artwork is the time left, this line is the episode's length, and the badge
-                    // drops out where the locale's label does not fit beside the track.
-                    Text(runtime.ticksToDurationDisplay)
+                // The total stays on a started episode too (Sodalite#193): the badge on the
+                // artwork is the time left, this line is the episode's length, and the badge
+                // drops out where the locale's label does not fit beside the track.
+                if let detail = EpisodeAirDate.detailLine(
+                    runtime: episode.runtime?.durationDisplay,
+                    airDate: EpisodeAirDate.label(for: episode.premiereDay, locale: locale)
+                ) {
+                    Text(verbatim: detail)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
             }
             // Inset with the artwork above it, so the episode number still starts on its left edge.
@@ -280,13 +349,13 @@ struct EpisodeLandscapeCard: View {
     /// a refetch, while a server `played` that came WITH a position is a re-watch and keeps it.
     private var resumeFraction: Double? {
         guard !justMarkedPlayed else { return nil }
-        return ResumeIndicator.fraction(playedPercentage: episode.userData?.playedPercentage,
-                                        playbackPositionTicks: episode.userData?.playbackPositionTicks)
+        return ResumeIndicator.fraction(playedPercentage: episode.userState?.playedPercentage,
+                                        position: episode.userState?.position)
     }
 
     private var remainingLabel: String? {
         guard !justMarkedPlayed else { return nil }
-        return episode.resumeRemainingTicks?.ticksToDurationDisplay
+        return episode.resumeRemaining?.durationDisplay
     }
 
     private var stroke: EpisodeCardStroke {
@@ -306,11 +375,54 @@ struct EpisodeLandscapeCard: View {
     private var strokeWidth: CGFloat { stroke.lineWidth }
 }
 
+/// Why an episode card from Seerr cannot be played.
+enum SeerrEpisodeBadge {
+    /// Airs today or later, or has no date yet.
+    case upcoming
+    /// Aired, but its season is not in the library.
+    case notInLibrary
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .upcoming: "home.upcoming"
+        case .notInLibrary: "detail.episode.notInLibrary"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .upcoming: "calendar"
+        case .notInLibrary: "tray.and.arrow.down"
+        }
+    }
+}
+
+/// The episode card's second line: its length and the day it aired, `45m · Mar 12, 2024`.
+enum EpisodeAirDate {
+    /// The day as the server wrote it. Built in a calendar of the device's own zone and printed in
+    /// that same zone, so Jellyfin's UTC midnight never shows a day early west of UTC.
+    static func label(for day: DateComponents?, locale: Locale, calendar: Calendar = .current) -> String? {
+        guard let day, day.year != nil, day.month != nil, day.day != nil else { return nil }
+        var calendar = calendar
+        calendar.locale = locale
+        guard let date = calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day))
+        else { return nil }
+        var style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, calendar: calendar)
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
+    }
+
+    static func detailLine(runtime: String?, airDate: String?) -> String? {
+        let parts = [runtime, airDate].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
 // MARK: - Episode Synopsis Box
 
 /// Navigable per-card synopsis box (mirrors ExpandableTextBox). Always reserves three lines so columns stay equal height; an overview-less episode renders non-focusable reserved space, no focusable-but-empty dead end.
 struct EpisodeSynopsisBox: View {
-    let episode: JellyfinItem
+    let episode: MediaItem
     let text: String
     @State private var showFullText = false
     @FocusState private var isFocused: Bool

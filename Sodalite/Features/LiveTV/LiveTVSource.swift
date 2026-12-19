@@ -5,10 +5,12 @@ struct LiveTVSource {
     let serverID: String
     let serverName: String
     let userID: String
-    let liveTvService: JellyfinLiveTvServiceProtocol
-    let playbackService: JellyfinPlaybackServiceProtocol
-    let itemService: JellyfinItemServiceProtocol
+    let liveTvService: LiveTVBackend
+    let playbackService: MediaPlaybackBackend
+    let itemService: ItemsBackend
     let isActive: Bool
+    /// The participant's session backend, handed to the live player for its artwork.
+    var backend: (any MediaBackend)? = nil
 }
 
 nonisolated enum LiveTVProbe {
@@ -89,13 +91,13 @@ enum LiveTVSwitcher {
 /// give anyway.
 struct LiveTVPolicy {
     let isActiveSource: Bool
-    let activeUser: JellyfinUser?
-    let sessionUser: JellyfinUser?
+    let activeUser: UserProfile?
+    let sessionUser: UserProfile?
 
-    private var user: JellyfinUser? { isActiveSource ? activeUser : sessionUser }
+    private var user: UserProfile? { isActiveSource ? activeUser : sessionUser }
     var canManageLiveTv: Bool { user?.canManageLiveTv == true }
     var canDeleteContent: Bool { user?.canDeleteContent == true }
-    /// True while the user is unloaded: the server default, as `JellyfinUser.canTranscodeAudio` (#100).
+    /// True while the user is unloaded: the server default, as `UserProfile.canTranscodeAudio` (#100).
     var canTranscodeAudio: Bool { user?.canTranscodeAudio ?? true }
 }
 

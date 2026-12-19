@@ -8,7 +8,7 @@ enum MediaCardStyle: Sendable {
 }
 
 struct MediaCard: View {
-    let item: JellyfinItem
+    let item: MediaItem
     let imageURL: URL?
     /// Tried when `imageURL` is nil or fails (e.g. series Thumb to backdrop/episode still for Continue Watching).
     let fallbackURL: URL?
@@ -22,17 +22,30 @@ struct MediaCard: View {
     let showsSeriesArtwork: Bool
     /// Server name for a same-name collection or playlist from another server (Sodalite#85).
     let serverLabel: String?
+    /// A grid's column width. The card never grows past its tier size, but it shrinks into a
+    /// narrower column instead of spilling over it (see `fitted`).
+    let fitWidth: CGFloat?
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.appState) private var appState
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    /// Two in a library grid, where a title has the column to itself; one in a row.
+    @Environment(\.mediaCardTitleLines) private var titleLines
 
     /// Enlarge factor from Appearance settings (1.0 normal), applied to every style so rows stay proportional.
     private var scale: CGFloat { dependencies.appearancePreferences.cardScale }
 
     private var cardSize: CGSize {
         let base = LayoutMetrics.current(hSizeClass).size(for: style)
-        return CGSize(width: base.width * scale, height: base.height * scale)
+        return Self.fitted(CGSize(width: base.width * scale, height: base.height * scale), into: fitWidth)
+    }
+
+    /// `size`, scaled down as a whole when `width` is narrower. A 120pt poster in a 112pt column
+    /// (a 402pt iPhone, three columns) pushed every row past the screen edge, and the grid's whole
+    /// page slid sideways with it; beside the alphabet rail the cards ran into each other instead.
+    static func fitted(_ size: CGSize, into width: CGFloat?) -> CGSize {
+        guard let width, width > 0, width < size.width else { return size }
+        return CGSize(width: width, height: (size.height * width / size.width).rounded())
     }
     private var cardWidth: CGFloat { cardSize.width }
 
@@ -46,13 +59,14 @@ struct MediaCard: View {
     private var cardHeight: CGFloat { cardSize.height }
 
     init(
-        item: JellyfinItem,
+        item: MediaItem,
         imageURL: URL?,
         fallbackURL: URL? = nil,
         style: MediaCardStyle = .poster,
         isFocused: Bool = false,
         showsSeriesArtwork: Bool = false,
-        serverLabel: String? = nil
+        serverLabel: String? = nil,
+        fitWidth: CGFloat? = nil
     ) {
         self.item = item
         self.imageURL = imageURL
@@ -61,6 +75,7 @@ struct MediaCard: View {
         self.isFocused = isFocused
         self.showsSeriesArtwork = showsSeriesArtwork
         self.serverLabel = serverLabel
+        self.fitWidth = fitWidth
     }
 
     var body: some View {
@@ -111,7 +126,7 @@ struct MediaCard: View {
         }
         .overlay(alignment: .topTrailing) {
             ArtworkStateBadges(
-                isPlayed: item.userData?.played == true,
+                isPlayed: item.userState?.played == true,
                 posterWidth: tierPosterWidth,
                 scale: scale
             )
@@ -122,16 +137,33 @@ struct MediaCard: View {
                 isFocused: isFocused
             )
         )
+        .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
     }
 
     private var itemInfo: some View {
         // Always render the subtitle slot (even empty) so cards keep equal height; otherwise subtitle-less items stagger title y-positions across the row.
-        VStack(alignment: .leading, spacing: 2) {
-            Text(displayTitle)
-                .font(.caption)
-                .lineLimit(1)
+        // The reserve keeps every card in a grid row the same height, which the alphabet rail's jump
+        // relies on (one cellHeight, Sodalite#86). It sits behind the text instead of inside the
+        // title, so a one-line title has its year right under it and the spare line goes below the
+        // year. Reserved on the title itself, the year dropped to line 3 (Sodalite#283).
+        ZStack(alignment: .topLeading) {
+            Self.infoLines(title: " ", subtitle: " ", titleLines: titleLines, reservesSpace: true)
+                .hidden()
+                .accessibilityHidden(true)
+            Self.infoLines(title: displayTitle, subtitle: displaySubtitle ?? " ",
+                           titleLines: titleLines, reservesSpace: false)
+        }
+    }
 
-            Text(displaySubtitle ?? " ")
+    /// The title and subtitle as a card draws them. `PlaceholderCard` builds its blank footprint from
+    /// the same lines, so a slot keeps its height when its page lands.
+    static func infoLines(title: String, subtitle: String, titleLines: Int, reservesSpace: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: title)
+                .font(.caption)
+                .lineLimit(titleLines, reservesSpace: reservesSpace && titleLines > 1)
+
+            Text(verbatim: subtitle)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -140,7 +172,7 @@ struct MediaCard: View {
 
     private var displayTitle: String {
         let policy = dependencies.spoilerPolicy(userID: appState.activeUser?.id)
-        guard style == .landscape, item.type == .episode else { return policy.displayName(of: item) }
+        guard style == .landscape, item.kind == .episode else { return policy.displayName(of: item) }
         let label = EpisodeMetadataFormatter.label(season: nil, episode: item.indexNumber,
                                                    title: policy.visibleTitle(of: item))
         return label.isEmpty ? policy.displayName(of: item) : label
@@ -148,7 +180,7 @@ struct MediaCard: View {
 
     private var displaySubtitle: String? {
         if let serverLabel { return serverLabel }
-        if item.type == .episode, let seriesName = item.seriesName {
+        if item.kind == .episode, let seriesName = item.seriesName {
             // Season only: the episode number is already on the title line above.
             return EpisodeMetadataFormatter.label(seriesName: seriesName,
                                                   season: item.parentIndexNumber,
@@ -164,7 +196,7 @@ struct MediaCard: View {
     private var progressOverlay: some View {
         if let resumeFraction {
             ResumeProgressBar(fraction: resumeFraction,
-                              remaining: item.resumeRemainingTicks?.ticksToDurationDisplay,
+                              remaining: item.resumeRemaining?.durationDisplay,
                               posterWidth: tierPosterWidth,
                               scale: scale)
         }
@@ -176,9 +208,9 @@ struct MediaCard: View {
         ResumeIndicator.cardFraction(
             style: style,
             posterProgressEnabled: dependencies.appearancePreferences.showPosterProgress,
-            playedPercentage: item.userData?.playedPercentage,
-            isPlayed: item.userData?.played == true,
-            playbackPositionTicks: item.userData?.playbackPositionTicks
+            playedPercentage: item.userState?.playedPercentage,
+            isPlayed: item.userState?.played == true,
+            position: item.userState?.position
         )
     }
 
@@ -188,12 +220,12 @@ struct MediaCard: View {
     private var accessibilityProgress: String {
         guard let resumeFraction else { return "" }
         let percent = resumeFraction.formatted(.percent.precision(.fractionLength(0)))
-        guard let remaining = item.resumeRemainingTicks?.ticksToDurationDisplay else { return percent }
+        guard let remaining = item.resumeRemaining?.durationDisplay else { return percent }
         return "\(percent), \(remaining)"
     }
 
     private var iconForType: String {
-        switch item.type {
+        switch item.kind {
         case .movie: "film"
         case .series: "tv"
         case .episode: "play.rectangle"
@@ -204,4 +236,10 @@ struct MediaCard: View {
         default: "photo"
         }
     }
+}
+
+extension EnvironmentValues {
+    /// How many lines a card's title may take. A grid reserves both lines on every card, below the
+    /// subtitle, so a row of cards keeps one height whether a title wraps or not.
+    @Entry var mediaCardTitleLines: Int = 1
 }

@@ -5,7 +5,7 @@ import Foundation
 /// fails or misses its deadline drops out and the rest keep paging.
 @MainActor
 final class MergedPager {
-    typealias Fetch = @MainActor @Sendable (_ startIndex: Int, _ limit: Int) async throws -> JellyfinItemsResponse
+    typealias Fetch = @MainActor @Sendable (_ startIndex: Int, _ limit: Int) async throws -> Page<MediaItem>
 
     struct Source {
         let serverID: String
@@ -15,7 +15,7 @@ final class MergedPager {
 
     private struct Cursor {
         let source: Source
-        var buffer: [JellyfinItem] = []
+        var buffer: [MediaItem] = []
         var nextStart = 0
         var exhausted = false
         /// A page of this cursor has arrived once, so a later failure is a hiccup and not a dead server.
@@ -38,8 +38,8 @@ final class MergedPager {
 
     var hasMore: Bool { cursors.contains { !$0.exhausted || !$0.buffer.isEmpty } }
 
-    func nextPage() async -> [JellyfinItem] {
-        var page: [JellyfinItem] = []
+    func nextPage() async -> [MediaItem] {
+        var page: [MediaItem] = []
         while page.count < pageSize {
             // The active server failing a later page ends this page early instead of letting the
             // grid continue on the secondaries alone and lose the active server for good (BRW-208).
@@ -59,16 +59,16 @@ final class MergedPager {
         guard !needy.isEmpty else { return false }
         let limit = pageSize
         let deadline = deadline
-        let results = await withTaskGroup(of: (Int, JellyfinItemsResponse?).self) { group in
+        let results = await withTaskGroup(of: (Int, Page<MediaItem>?).self) { group in
             for index in needy {
                 let source = cursors[index].source
                 let start = cursors[index].nextStart
                 group.addTask {
-                    let run: @MainActor @Sendable () async -> JellyfinItemsResponse? = { try? await source.fetch(start, limit) }
+                    let run: @MainActor @Sendable () async -> Page<MediaItem>? = { try? await source.fetch(start, limit) }
                     return (index, source.isActive ? await run() : await Deadline.race(deadline) { await run() } ?? nil)
                 }
             }
-            var collected: [Int: JellyfinItemsResponse?] = [:]
+            var collected: [Int: Page<MediaItem>?] = [:]
             for await (index, response) in group { collected[index] = response }
             return collected
         }
@@ -93,7 +93,7 @@ final class MergedPager {
             }
             cursors[index].loaded = true
             cursors[index].nextStart += response.items.count
-            if response.items.count < limit || cursors[index].nextStart >= response.totalRecordCount {
+            if response.items.count < limit || response.total.map({ cursors[index].nextStart >= $0 }) == true {
                 cursors[index].exhausted = true
             }
         }
@@ -114,21 +114,62 @@ final class MergedPager {
 
 extension MergedPager {
     /// One pager source per Home source, each running the grid's query with its own user.
-    static func sources(from homeSources: [HomeSource], query: ItemQuery) -> [Source] {
+    static func sources(from homeSources: [HomeSource], query: MediaQuery) -> [Source] {
         sources(from: homeSources) { _ in query }
     }
 
     /// Each server with a query of its own: a filter menu sends a genre or studio by id, and ids
     /// belong to one server (Sodalite#252). A server whose query is nil cannot match and is left out.
-    static func sources(from homeSources: [HomeSource], query: (HomeSource) -> ItemQuery?) -> [Source] {
+    static func sources(from homeSources: [HomeSource], query: (HomeSource) -> MediaQuery?) -> [Source] {
         homeSources.compactMap { source in
             guard let query = query(source) else { return nil }
+            guard source.pagesByOffset else { return cursorSource(source, query: query) }
             return Source(serverID: source.serverID, isActive: source.isActive) { start, limit in
-                var page = query
-                page.startIndex = start
-                page.limit = limit
-                return try await source.libraryService.getItems(userID: source.userID, query: page)
+                var request = query
+                request.page = .offset(start: start, limit: limit)
+                return try await source.libraryService.getItems(userID: source.userID, query: request)
             }
+        }
+    }
+
+    /// A server without offsets is asked by cursor. Each page that lands records the cursor of the
+    /// start right after it, so a start answers the same page however often it is asked (a retry,
+    /// a reload). A start no landed page led to is refused rather than guessed: two pages asked at
+    /// once would otherwise both follow the newest cursor (final review F7). A page that named no
+    /// cursor was the last one.
+    private static func cursorSource(_ source: HomeSource, query: MediaQuery) -> Source {
+        let carry = CursorCarry()
+        return Source(serverID: source.serverID, isActive: source.isActive) { start, limit in
+            var request = query
+            if start == 0 {
+                request.page = .cursor(nil, limit: limit)
+            } else if let cursor = carry.cursors[start] {
+                request.page = .cursor(cursor, limit: limit)
+            } else if carry.ends.contains(start) {
+                return Page(items: [], total: nil)
+            } else {
+                throw CursorCarry.UnknownStart(start: start)
+            }
+            let page = try await source.libraryService.getItems(userID: source.userID, query: request)
+            let after = start + page.items.count
+            if let next = page.nextCursor, !page.items.isEmpty {
+                carry.cursors[after] = next
+            } else {
+                carry.ends.insert(after)
+            }
+            return page
+        }
+    }
+
+    @MainActor
+    private final class CursorCarry {
+        /// The cursor that answers each start past 0.
+        var cursors: [Int: String] = [:]
+        /// Starts past the last page.
+        var ends = Set<Int>()
+
+        struct UnknownStart: LocalizedError {
+            let start: Int
         }
     }
 }

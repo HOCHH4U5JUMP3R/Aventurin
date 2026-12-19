@@ -23,6 +23,11 @@ struct SubtitleOverlayView: View {
     /// Foreground colour for text cues; bitmap cues bake colour from source and ignore it.
     let textColor: PlaybackPreferences.SubtitleColor
     let background: PlaybackPreferences.SubtitleBackground
+    /// 0...1 for text cues (glyphs with their outline or shadow) and for the box behind them.
+    var textOpacity: Double = 1
+    var boxOpacity: Double = 0.6
+    /// The box style with a drop shadow on its text as well.
+    var boxShadow: Bool = false
     /// Timing offset in seconds applied to both text and image cues. Positive = subs later.
     let delaySeconds: Double
     /// Vertical position. `default` preserves historical text baseline (height − 100) and
@@ -59,7 +64,10 @@ struct SubtitleOverlayView: View {
     /// so the picture covers the surface and overflows it; cues placed against the picture have to
     /// follow it there instead of staying on the aspect-fit band the video would occupy in
     /// `.original` (#120).
-    var pictureMode: PlaybackPreferences.PictureMode = .original
+    /// The part of the picture Fill zooms to cover the screen, nil for Original (Sodalite#118).
+    var fillArea: CGRect? = nil
+    /// Whether that area covers the screen (Fill) or fits it (Fit, Sodalite#271).
+    var fillScaling: PictureScaling = .cover
     /// Which share of the cues this instance draws. A folded iPhone Duo splits them over two
     /// instances: everything bound to the picture stays on it, the plain text lines move below the fold.
     var role: Role = .all
@@ -106,8 +114,8 @@ struct SubtitleOverlayView: View {
                 // libass scales PlayResX/Y onto its canvas per axis, so the canvas has to be the
                 // picture, not the screen: on a portrait iPhone the screen-sized canvas stretched
                 // every glyph tall and narrow and sat the lines under the bottom bar.
-                let rect = Self.videoRect(videoSize: videoSize, in: geo.size,
-                                          fillsSurface: pictureMode == .fill)
+                let rect = Self.assCanvasRect(videoSize: videoSize, in: geo.size, fillArea: fillArea,
+                                              scaling: fillScaling)
                 ASSRenderedSubtitles(
                     renderer: assRenderer,
                     reloadSignal: assReloadSignal,
@@ -361,7 +369,7 @@ struct SubtitleOverlayView: View {
             let offset = Self.placedOffset(
                 placement: placement,
                 in: Self.videoRect(videoSize: videoSize, in: size,
-                                   fillsSurface: pictureMode == .fill),
+                                   fillArea: fillArea, scaling: fillScaling),
                 container: size,
                 margin: Self.placedMargin,
                 verticalShift: bitmapVerticalShift(in: size),
@@ -518,10 +526,14 @@ struct SubtitleOverlayView: View {
                 .font(baseFont)
                 .foregroundStyle(foreground)
                 .multilineTextAlignment(.center)
+                .modifier(SubtitleTextShadow(isOn: boxShadow))
+                .opacity(clampedTextOpacity)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 10)
-                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                .background(.black.opacity(clampedBoxOpacity), in: RoundedRectangle(cornerRadius: 8))
         case .outline:
+            // Without the group each of the nine copies fades on its own and the black ones show
+            // through the glyphs.
             ZStack {
                 ForEach(Self.outlineOffsets, id: \.self) { offset in
                     Text(text)
@@ -535,6 +547,8 @@ struct SubtitleOverlayView: View {
                     .foregroundStyle(foreground)
                     .multilineTextAlignment(.center)
             }
+            .compositingGroup()
+            .opacity(clampedTextOpacity)
             .padding(.horizontal, 20)
             .padding(.vertical, 6)
         case .shadow:
@@ -542,7 +556,8 @@ struct SubtitleOverlayView: View {
                 .font(baseFont)
                 .foregroundStyle(foreground)
                 .multilineTextAlignment(.center)
-                .shadow(color: .black.opacity(0.85), radius: 3, x: 0, y: 1)
+                .modifier(SubtitleTextShadow(isOn: true))
+                .opacity(clampedTextOpacity)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
         case .none:
@@ -550,6 +565,7 @@ struct SubtitleOverlayView: View {
                 .font(baseFont)
                 .foregroundStyle(foreground)
                 .multilineTextAlignment(.center)
+                .opacity(clampedTextOpacity)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
         }
@@ -569,8 +585,10 @@ struct SubtitleOverlayView: View {
         switch background {
         case .box:
             colored.multilineTextAlignment(.center)
+                .modifier(SubtitleTextShadow(isOn: boxShadow))
+                .opacity(clampedTextOpacity)
                 .padding(.horizontal, 20).padding(.vertical, 10)
-                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                .background(.black.opacity(clampedBoxOpacity), in: RoundedRectangle(cornerRadius: 8))
         case .outline:
             ZStack {
                 ForEach(Self.outlineOffsets, id: \.self) { offset in
@@ -579,13 +597,17 @@ struct SubtitleOverlayView: View {
                 }
                 colored.multilineTextAlignment(.center)
             }
+            .compositingGroup()
+            .opacity(clampedTextOpacity)
             .padding(.horizontal, 20).padding(.vertical, 6)
         case .shadow:
             colored.multilineTextAlignment(.center)
-                .shadow(color: .black.opacity(0.85), radius: 3, x: 0, y: 1)
+                .modifier(SubtitleTextShadow(isOn: true))
+                .opacity(clampedTextOpacity)
                 .padding(.horizontal, 20).padding(.vertical, 6)
         case .none:
             colored.multilineTextAlignment(.center)
+                .opacity(clampedTextOpacity)
                 .padding(.horizontal, 20).padding(.vertical, 6)
         }
     }
@@ -608,6 +630,9 @@ struct SubtitleOverlayView: View {
             acc.append(piece)
         }
     }
+
+    private var clampedTextOpacity: Double { min(max(textOpacity, 0), 1) }
+    private var clampedBoxOpacity: Double { min(max(boxOpacity, 0), 1) }
 
     private var foregroundColor: Color {
         switch textColor {
@@ -649,7 +674,8 @@ struct SubtitleOverlayView: View {
                                         pixelAspect: pixelAspect,
                                         in: size,
                                         verticalShift: bitmapVerticalShift(in: size),
-                                        fillsSurface: pictureMode == .fill)
+                                        fillArea: fillArea,
+                                        fillScaling: fillScaling)
         return Image(decorative: image.cgImage, scale: 1, orientation: .up)
             .resizable()
             .interpolation(.high)
@@ -667,8 +693,9 @@ struct SubtitleOverlayView: View {
                                            pixelAspect: CGFloat = 1,
                                            in bounds: CGSize,
                                            verticalShift: CGFloat = 0,
-                                           fillsSurface: Bool = false) -> CGRect {
-        let videoRect = videoRect(videoSize: videoSize, in: bounds, fillsSurface: fillsSurface)
+                                           fillArea: CGRect? = nil,
+                                           fillScaling: PictureScaling = .cover) -> CGRect {
+        let videoRect = videoRect(videoSize: videoSize, in: bounds, fillArea: fillArea, scaling: fillScaling)
         // The canvas is in coded pixels and `videoSize` is presented, so the canvas widens by the
         // pixel aspect first. Without it a 720x576 DVB plane on 16:9 SD covered a 1024x576 picture
         // as a 5:4 shape, 1.42x too tall, and every bottom line landed below the screen.
@@ -695,7 +722,21 @@ struct SubtitleOverlayView: View {
                            y: canvasRect.minY + position.minY * canvasRect.height + verticalShift,
                            width: position.width * canvasRect.width,
                            height: position.height * canvasRect.height)
-        return frame.offsetBy(dx: 0, dy: verticalClamp(frame, in: bounds))
+        let held = frame.offsetBy(dx: 0, dy: verticalClamp(frame, in: bounds))
+        return fillArea == nil ? held : horizontalFit(held, in: bounds)
+    }
+
+    /// A zoom that crops the sides (Fill 4:3 on a 16:9 file, Sodalite#118) widens a line past the
+    /// screen. One that fits moves in; one wider than the screen shrinks to its width, keeping its
+    /// bottom edge, since a line cut at both ends is as unreadable as a missing one.
+    nonisolated static func horizontalFit(_ frame: CGRect, in bounds: CGSize) -> CGRect {
+        guard bounds.width > 0, frame.width > 0 else { return frame }
+        if frame.width > bounds.width {
+            let height = frame.height * bounds.width / frame.width
+            return CGRect(x: 0, y: frame.maxY - height, width: bounds.width, height: height)
+        }
+        let x = min(max(frame.minX, 0), bounds.width - frame.width)
+        return CGRect(x: x, y: frame.minY, width: frame.width, height: frame.height)
     }
 
     /// Vertical delta that pulls `frame` back inside `bounds`, 0 when it already fits. Two
@@ -721,20 +762,32 @@ struct SubtitleOverlayView: View {
         return dy
     }
 
-    /// Rect the picture occupies under the gravity currently on screen: aspect-fit for
-    /// `.original`, aspect-fill for `.fill`, where the picture covers the bounds and overflows
-    /// them on one axis. Cue geometry has to use this rather than the fit rect unconditionally,
-    /// or every cue placed against the picture stays on a band the picture left (#120).
+    /// Rect the picture plane occupies on screen: aspect-fit for Original, and for Fill the plane after
+    /// the zoom that makes `fillArea` cover the bounds (the full frame gives the old aspect fill, a
+    /// letterbox band zooms past the bars, Sodalite#118). Cue geometry has to use this rather than the
+    /// fit rect unconditionally, or every cue placed against the picture stays on a band the picture
+    /// left (#120).
     nonisolated static func videoRect(videoSize: CGSize, in bounds: CGSize,
-                                      fillsSurface: Bool) -> CGRect {
-        guard fillsSurface else { return aspectFitRect(videoSize: videoSize, in: bounds) }
+                                      fillArea: CGRect?, scaling: PictureScaling = .cover) -> CGRect {
+        guard let fillArea else { return aspectFitRect(videoSize: videoSize, in: bounds) }
         guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else {
             return CGRect(origin: .zero, size: bounds)
         }
-        let scale = max(bounds.width / videoSize.width, bounds.height / videoSize.height)
-        let w = videoSize.width * scale
-        let h = videoSize.height * scale
-        return CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+        return PictureFillGeometry.planeRect(presentationSize: videoSize, area: fillArea, bounds: bounds,
+                                             scaling: scaling)
+    }
+
+    /// The libass canvas. Under a letterbox zoom the zoomed plane overhangs the screen, and libass has
+    /// no per-line clamp, so dialogue authored in the bottom bar (most SRT-converted tracks) would
+    /// draw below the screen. The canvas stays at the full-frame fill instead (the old aspect fill):
+    /// every line readable, typeset signs a little off the zoomed picture (Sodalite#118). Fit's zoom
+    /// pushes the painted bars past the screen the same way, so its canvas is the plain aspect fit,
+    /// which is all of the frame on screen (Sodalite#271).
+    nonisolated static func assCanvasRect(videoSize: CGSize, in bounds: CGSize, fillArea: CGRect?,
+                                          scaling: PictureScaling = .cover) -> CGRect {
+        let keepsFullFrame = fillArea == nil || scaling == .fit
+        return videoRect(videoSize: videoSize, in: bounds,
+                         fillArea: keepsFullFrame ? nil : CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     /// Aspect-fit rect of the video plane within the overlay bounds. Full bounds when the
@@ -1041,5 +1094,22 @@ final class ASSFrameHostView: ASSHostBase {
         }
         hideWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    }
+}
+
+/// The shadow style's drop shadow, shared with the box when its shadow is on. The group makes a
+/// faded line fade as one, or the shadow shows through the glyphs.
+private struct SubtitleTextShadow: ViewModifier {
+    let isOn: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isOn {
+            content
+                .shadow(color: .black.opacity(0.85), radius: 3, x: 0, y: 1)
+                .compositingGroup()
+        } else {
+            content
+        }
     }
 }

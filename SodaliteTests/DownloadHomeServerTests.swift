@@ -24,9 +24,9 @@ struct DownloadHomeServerTests {
         init(backends: [String: FakeDownloadBackend]) { self.backends = backends }
     }
 
-    private func movie(_ id: String, server: String?) -> JellyfinItem {
+    private func movie(_ id: String, server: String?) -> MediaItem {
         let serverField = server.map { #","ServerId":"\#($0)""# } ?? ""
-        return try! JSONDecoder().decode(JellyfinItem.self, from: Data(#"{"Id":"\#(id)","Name":"M","Type":"Movie","RunTimeTicks":36000000000\#(serverField)}"#.utf8))
+        return try! JSONDecoder().decodeJellyfinItem(from: Data(#"{"Id":"\#(id)","Name":"M","Type":"Movie","RunTimeTicks":36000000000\#(serverField)}"#.utf8))
     }
 
     private func secondary() -> FakeDownloadBackend {
@@ -141,7 +141,7 @@ struct DownloadHomeServerTests {
             manifest.transition(to: .downloading)
             manifest.transition(to: .complete)
             let item = movie(id, server: origin)
-            let src = try JSONDecoder().decode(PlaybackMediaSource.self, from: Data(#"{"Id":"s"}"#.utf8))
+            let src = try JSONDecoder().decode(JellyfinMediaSourceDTO.self, from: Data(#"{"Id":"s"}"#.utf8)).toMediaVersion()
             try store.create(manifest, snapshot: DownloadSnapshot(item: item, series: nil, season: nil, source: src))
         }
         let stale = try JSONDecoder().decode(UserItemData.self, from: Data(#"{"PlaybackPositionTicks":1,"Played":false,"LastPlayedDate":"2020-01-01T00:00:00Z"}"#.utf8))

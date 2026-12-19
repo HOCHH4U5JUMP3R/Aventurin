@@ -15,6 +15,17 @@ nonisolated enum DiscoveryCandidates {
             defaults: [("https", 8920), ("http", 8096)],
             typedScheme: ["https": 8920, "http": 8096]
         )
+        /// Silo serves its API on 8080, plain http and TLS on the same socket.
+        static let silo = Ports(
+            defaults: [("http", 8080)],
+            typedScheme: ["https": 8080, "http": 8080]
+        )
+        /// A Plex Media Server answers plain http on 32400. Its https certificate is for a
+        /// `plex.direct` name, so a typed `https` address only works behind a proxy.
+        static let plex = Ports(
+            defaults: [("http", 32400)],
+            typedScheme: ["https": 32400, "http": 32400]
+        )
         /// Seerr serves plain http on 5055 out of the box and has no https default.
         static let seerr = Ports(
             defaults: [("http", 5055), ("https", 5055)],

@@ -79,7 +79,7 @@ struct MediaCastRow: View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
                 Text(title)
-                    .font(.title3)
+                    .font(.rowHeading)
                     .fontWeight(.semibold)
                     .padding(.horizontal, rowInset)
             }
@@ -157,6 +157,7 @@ private struct MediaCastCard: View {
                     isFocused: isFocused
                 )
             )
+            .focusTilt(isFocused: isFocused, in: Circle())
 
             VStack(spacing: 2) {
                 // Four of the 24 measured cast names still overrun the tvOS label at 25pt;

@@ -5,14 +5,14 @@ import Observation
 @Observable
 final class SearchViewModel {
     var query: String = ""
-    var jellyfinResults: [JellyfinItem] = []
+    var jellyfinResults: [MediaItem] = []
     var seerrResults: [SeerrMedia] = []
     /// People from the same Seerr search; they route to the person page, not to a request (Sodalite#56).
     var peopleResults: [SeerrPersonSearchResult] = []
     var isSearching = false
     var errorMessage: String?
 
-    private let itemService: JellyfinItemServiceProtocol
+    private let itemService: ItemsBackend
     /// `var` so SearchView can flip nil→service when Seerr connects after the search tab is already open; otherwise a cold-start tap pins the catalog half at nil for the session.
     var seerrSearchService: SeerrSearchServiceProtocol?
     private let userID: String
@@ -26,7 +26,7 @@ final class SearchViewModel {
     private var currentSearchID: UInt64 = 0
 
     init(
-        itemService: JellyfinItemServiceProtocol,
+        itemService: ItemsBackend,
         seerrSearchService: SeerrSearchServiceProtocol?,
         userID: String,
         sources: [SearchSource]? = nil
@@ -83,7 +83,8 @@ final class SearchViewModel {
         isSearching = false
 
         // Connection failure vs "no results": Jellyfin is the primary signal; only its error + every list empty means network problem. Seerr alone can't trigger this (may be intentionally disconnected).
-        if jfResult.error != nil && jellyfinResults.isEmpty && seerrResults.isEmpty && peopleResults.isEmpty {
+        if let error = jfResult.error, !ErrorText.isCancellation(error),
+           jellyfinResults.isEmpty, seerrResults.isEmpty, peopleResults.isEmpty {
             errorMessage = String(
                 localized: "search.error.connection",
                 defaultValue: "Couldn't reach your server. Check the connection and try again."
@@ -96,14 +97,14 @@ final class SearchViewModel {
         let error: Error?
     }
 
-    private func searchJellyfin(query: String) async -> ServiceResult<JellyfinItem> {
-        let q = ItemQuery(
-            includeItemTypes: [.movie, .series],
-            sortBy: "SortName",
-            sortOrder: "Ascending",
-            limit: 30,
-            searchTerm: query,
-            fields: JellyfinEndpoint.homeRowFields
+    private func searchJellyfin(query: String) async -> ServiceResult<MediaItem> {
+        let q = MediaQuery(
+            kinds: [.movie, .series],
+            sort: [.title],
+            direction: .ascending,
+            page: .first(30),
+            search: query,
+            fields: .row
         )
         guard sources.count > 1 else {
             do {
@@ -116,10 +117,10 @@ final class SearchViewModel {
         // Every server at once; a secondary that fails or misses the deadline is left out quietly,
         // only the active server's failure counts as "couldn't reach your server" (Sodalite#85).
         let deadline = secondaryDeadline
-        var outcomes: [Int: Result<[JellyfinItem], Error>?] = [:]
-        await withTaskGroup(of: (Int, Result<[JellyfinItem], Error>?).self) { group in
+        var outcomes: [Int: Result<[MediaItem], Error>?] = [:]
+        await withTaskGroup(of: (Int, Result<[MediaItem], Error>?).self) { group in
             for (index, source) in sources.enumerated() {
-                let run: @MainActor @Sendable () async -> Result<[JellyfinItem], Error> = {
+                let run: @MainActor @Sendable () async -> Result<[MediaItem], Error> = {
                     do { return .success(try await source.itemService.getCollectionItems(userID: source.userID, query: q).items) }
                     catch { return .failure(error) }
                 }
@@ -130,7 +131,7 @@ final class SearchViewModel {
             }
             for await (index, result) in group { outcomes[index] = result }
         }
-        var answered: [[JellyfinItem]] = []
+        var answered: [[MediaItem]] = []
         var activeError: Error?
         for (index, source) in sources.enumerated() {
             switch outcomes[index] ?? nil {
@@ -170,7 +171,7 @@ final class SearchViewModel {
     }
 
     /// Remove Seerr results the library already answers for. Shared with the detail pages' catalog row, see SeerrLibraryDedupe.
-    private func deduplicate(seerr: [SeerrMedia], against jellyfin: [JellyfinItem]) -> [SeerrMedia] {
+    private func deduplicate(seerr: [SeerrMedia], against jellyfin: [MediaItem]) -> [SeerrMedia] {
         SeerrLibraryDedupe.removing(seerr, matching: jellyfin)
     }
 }

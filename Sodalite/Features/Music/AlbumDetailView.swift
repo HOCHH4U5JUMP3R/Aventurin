@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - View Model
 
 @Observable @MainActor final class AlbumDetailViewModel {
-    private(set) var songs: [JellyfinItem] = []
+    private(set) var songs: [MediaItem] = []
     private(set) var isLoading = false
     /// Same rule as the album grid (Sodalite#88): a failed fetch is not an album without tracks.
     /// Swallowed, it rendered a cover and a Play button over an empty list with nothing said.
@@ -28,12 +28,16 @@ import SwiftUI
     var canPlay: Bool { !songs.isEmpty }
 
     /// The album's own server answers, in a combined setup too (Sodalite#85).
-    func load(album: JellyfinItem, using dependencies: DependencyContainer) async {
+    func load(album: MediaItem, using dependencies: DependencyContainer) async {
         let route = dependencies.musicRoute(for: album)
-        await load(albumID: album.id, service: route.service, userID: route.userID, serverID: album.serverID)
+        guard let service = route.service else {
+            LogTap.shared.note("[music] songs: the album's server has no music, nothing requested")
+            return
+        }
+        await load(albumID: album.id, service: service, userID: route.userID, serverID: album.serverID)
     }
 
-    func load(albumID: String, service: JellyfinMusicServiceProtocol, userID: String?, serverID: String? = nil) async {
+    func load(albumID: String, service: MusicBackend, userID: String?, serverID: String? = nil) async {
         guard let userID else {
             LogTap.shared.note("[music] songs: no active user, nothing requested")
             return
@@ -60,7 +64,7 @@ import SwiftUI
 // MARK: - View
 
 struct AlbumDetailView: View {
-    let album: JellyfinItem
+    let album: MediaItem
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -157,7 +161,7 @@ struct AlbumDetailView: View {
     private var coverSide: CGFloat { hSizeClass == .compact ? 220 : 340 }
 
     private var coverImage: some View {
-        AsyncCachedImage(url: dependencies.jellyfinImageService.posterURL(for: album, maxWidth: ImageWidth.cover)) { image in
+        AsyncCachedImage(url: dependencies.artworkService.posterURL(for: album, maxWidth: ImageWidth.cover)) { image in
             image
                 .resizable()
                 .aspectRatio(contentMode: .fill)

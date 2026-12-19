@@ -1,13 +1,28 @@
+import Combine
 import SwiftUI
 
 struct HomeView: View {
+    /// Space between Home's rows. Each row already pads itself for the focus lift, so on the Apple TV
+    /// 40 read as a second gap on top of that one (UI round, 2026-12-13).
+    static var rowSpacing: CGFloat {
+        #if os(tvOS)
+        28
+        #else
+        40
+        #endif
+    }
+
+    /// A deletion or a metadata edit on a detail page.
+    private static let itemsChanged = NotificationCenter.default.publisher(for: .homeItemDidDelete)
+        .merge(with: NotificationCenter.default.publisher(for: .itemMetadataDidChange))
+
     @Environment(\.appState) private var appState
     @Environment(\.dependencies) private var dependencies
     @Environment(\.scenePhase) private var scenePhase
     @State private var viewModel: HomeViewModel?
-    @State private var selectedItem: JellyfinItem?
+    @State private var selectedItem: MediaItem?
     /// The hero's Play: the same detail page as a click on it, told to start playing once it is ready.
-    @State private var heroPlayItem: JellyfinItem?
+    @State private var heroPlayItem: MediaItem?
     /// A card menu's Play from Beginning rides the same route, told to start at zero.
     @State private var heroPlayFromBeginning = false
     @Environment(\.shellLeadingSlot) private var shellLeadingSlot
@@ -41,7 +56,7 @@ struct HomeView: View {
     @State private var prefetchTask: Task<Void, Never>?
 
     /// The card whose show a menu asked to wipe; the alert below confirms before anything is sent.
-    @State private var historyRemovalItem: JellyfinItem?
+    @State private var historyRemovalItem: MediaItem?
     /// Set when the server refused the removal: the viewer confirmed a destructive step, so a silent
     /// failure would read as done.
     @State private var historyRemovalError: String?
@@ -140,26 +155,15 @@ struct HomeView: View {
             }
             .environment(\.cardMenuWillOpen) { focusLeavesForMenu = true }
             .detailCover(item: $selectedFilter) { filter in
-                FilteredGridView(
-                    title: filter.title,
-                    query: filter.query,
-                    smartProviderID: filter.smartProviderID,
-                    smartProviderRegion: filter.smartProviderRegion,
-                    cacheScope: filter.cacheScope,
-                    sortScope: filter.sortScope,
-                    hidesAudioPlaylists: filter.hidesAudioPlaylists,
-                    sources: filter.sources
-                )
-                // A My Media tile from a combined Home's secondary browses that server (Sodalite#85).
-                .environment(\.serverSession, filter.serverID.map { dependencies.sessionRegistry.session(forServerID: $0) })
+                FilterDestinationGrid(destination: filter)
             }
         }
         .onAppear {
             guard let userID = appState.activeUser?.id else { return }
             if viewModel == nil {
                 viewModel = HomeViewModel(
-                    libraryService: dependencies.jellyfinLibraryService,
-                    imageService: dependencies.jellyfinImageService,
+                    libraryService: dependencies.activeLibrary,
+                    imageService: dependencies.artworkService,
                     discoverService: dependencies.seerrDiscoverService,
                     userID: userID,
                     serverID: appState.activeServer?.id ?? userID,
@@ -237,23 +241,23 @@ struct HomeView: View {
             // BROWSE-1). Not covered, reload now and re-apply so a stale cached re-fetch can't
             // regress the bar (issue #24).
             let itemID = note.userInfo?[PlaybackProgressKey.itemID] as? String
-            let ticks = note.userInfo?[PlaybackProgressKey.positionTicks] as? Int64
+            let position = note.userInfo?[PlaybackProgressKey.position] as? Duration
             let seriesID = note.userInfo?[PlaybackProgressKey.seriesID] as? String
             let serverID = note.userInfo?[PlaybackProgressKey.serverID] as? String
             Task { @MainActor in
                 // Watching a dropped show again is the way back for it.
                 if let seriesID, let vm = viewModel {
-                    DroppedSeriesStore.restore("\(serverID ?? vm.serverID)|\(seriesID)", scope: vm.homeScope)
+                    dependencies.seriesWatchedAgain(seriesID: seriesID, serverID: serverID ?? vm.serverID, scope: vm.homeScope)
                 }
-                if let itemID, let ticks {
-                    viewModel?.applyPlaybackPosition(itemID: itemID, ticks: ticks)
+                if let itemID, let position {
+                    viewModel?.applyPlaybackPosition(itemID: itemID, position: position)
                 }
                 if homeIsHidden {
                     viewModel?.markDirty()
                     return
                 }
                 // Coalesced: the offline progress sync and a binge both post in bursts (BRW-207).
-                viewModel?.scheduleReload(applying: itemID.flatMap { id in ticks.map { (id, $0) } })
+                viewModel?.scheduleReload(applying: itemID.flatMap { id in position.map { (id, $0) } })
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .libraryItemDidReplace)) { _ in
@@ -268,8 +272,9 @@ struct HomeView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .homeItemDidDelete)) { _ in
-            // Reload so the deleted item drops out immediately instead of lingering until the next stale refresh.
+        .onReceive(Self.itemsChanged) { _ in
+            // Reload so a deleted item drops out, and an edited one shows its new title, at once
+            // instead of with the next stale refresh.
             Task { @MainActor in
                 if homeIsHidden {
                     viewModel?.markDirty()
@@ -285,8 +290,8 @@ struct HomeView: View {
                 return
             }
             viewModel = HomeViewModel(
-                libraryService: dependencies.jellyfinLibraryService,
-                imageService: dependencies.jellyfinImageService,
+                libraryService: dependencies.activeLibrary,
+                imageService: dependencies.artworkService,
                 discoverService: dependencies.seerrDiscoverService,
                 userID: userID,
                 serverID: appState.activeServer?.id ?? userID,
@@ -359,18 +364,23 @@ struct HomeView: View {
 
     /// Unplayed on the series is the server's own cascade: every episode loses its played mark,
     /// play count, last-played date and resume position, which is all the history Jellyfin keeps.
-    private func removeSeriesHistory(of item: JellyfinItem) {
+    private func removeSeriesHistory(of item: MediaItem) {
         guard let seriesID = item.seriesId else { return }
         let session = dependencies.sessionRegistry.session(for: item)
         Task {
             do {
-                try await session.itemService.setPlayed(userID: session.userID, itemID: seriesID, isPlayed: false)
+                try await session.backend.items.setPlayed(userID: session.userID, itemID: seriesID, isPlayed: false)
                 NotificationCenter.default.post(name: .homePlayedDidChange, object: nil)
                 TopShelfRefresher.invalidate()
             } catch {
-                historyRemovalError = ErrorText.user(for: error)
+                historyRemovalError = Self.historyRemovalMessage(for: error)
             }
         }
+    }
+
+    /// The alert's text, nil for a cancelled request, which shows nothing.
+    static func historyRemovalMessage(for error: Error) -> String? {
+        ErrorText.userUnlessCancelled(for: error)
     }
 
     /// What Home shows instead of content, or nil to keep loading or keep showing rows.
@@ -425,7 +435,7 @@ struct HomeView: View {
     /// (Continue Watching on Backdrop or Thumb). Its chain then stays off the episode's own still,
     /// and the card shows the show art unblurred: a backdrop is marketing art, not a plot point.
     private func needsSpoilerSafeArtwork(
-        _ item: JellyfinItem,
+        _ item: MediaItem,
         cwImage: AppearancePreferences.ContinueWatchingImage
     ) -> Bool {
         guard cwImage != .still else { return false }
@@ -487,7 +497,10 @@ struct HomeView: View {
                     },
                     isCovered: homeIsHidden
                 )
-                LazyVStack(alignment: .leading, spacing: 40) {
+                LazyVStack(alignment: .leading, spacing: Self.rowSpacing) {
+                    if SiloMoveBanner.slot(sectionCount: vm.orderedSections().count, isLoading: vm.isLoading, isTV: SiloMoveBanner.isTV) == .top {
+                        SiloMoveBanner()
+                    }
                     if !vm.unreachableServerNames.isEmpty {
                         CombinedHomeNotice(serverNames: vm.unreachableServerNames)
                     }
@@ -498,13 +511,13 @@ struct HomeView: View {
                             items: row.items,
                             imageURLProvider: { vm.imageURL(for: $0, rowType: row.type) },
                             onItemSelected: { item in
-                                if item.type == .movie {
+                                if item.kind == .movie {
                                     selectedItem = item
                                     return
                                 }
                                 // The episode has no page of its own yet, so the card opens its show.
                                 guard let seriesID = item.seriesId else { return }
-                                var series = JellyfinItem(seriesStub: seriesID, name: item.seriesName ?? "")
+                                var series = MediaItem(seriesStub: seriesID, name: item.seriesName ?? "")
                                 series.serverID = item.serverID
                                 selectedItem = series
                             },
@@ -523,6 +536,8 @@ struct HomeView: View {
                             verbatimTitle: vm.customTitle(forRow: row.id)
                                 ?? (row.isCollectionShelf
                                 ? [row.libraryName ?? "", vm.serverLabel(forRow: row)].compactMap { $0 }.joined(separator: " · ")
+                                : row.type == .serverSection
+                                ? row.libraryName
                                 : row.type == .libraryLatest
                                 ? String(
                                     format: String(
@@ -554,11 +569,16 @@ struct HomeView: View {
                             cardStyle: rowStyle,
                             showsSeriesArtwork: cwImage != .still,
                             itemLabel: { vm.serverLabel(forItem: $0, in: row) },
-                            onShowAll: showAllFilter(for: row).map { filter in { selectedFilter = filter } }
+                            // Built at the tap: a release grid's MaxPremiereDate is "now" then, not
+                            // whenever Home last rendered.
+                            onShowAll: showAllFilter(for: row) == nil ? nil : { selectedFilter = showAllFilter(for: row) }
                         )
                         .environment(\.dropSeries, row.type == .continueWatching || row.type == .nextUp
                             ? DropSeriesAction { item in
                                 DroppedSeriesStore.drop(item, fallbackServerID: vm.serverID, scope: vm.homeScope)
+                                if let entry = DroppedSeriesStore.entry(for: item, fallbackServerID: vm.serverID) {
+                                    dependencies.sendSeriesDrop(entry, dropped: true)
+                                }
                                 withAnimation(.easeInOut(duration: 0.25)) { vm.removeDroppedSeries() }
                             }
                             : nil)
@@ -627,6 +647,12 @@ struct HomeView: View {
                         )
                         .focused($focusedRowIndex, equals: idx)
                     }
+                    // Under the first row on tvOS: its Sign In is a focus stop, and above the rows it
+                    // would come first in reading order, take the opening focus from the first row and
+                    // stand between that row and the tab bar the scroll-to-top logic above expects.
+                    if idx == 0, SiloMoveBanner.slot(sectionCount: 1, isLoading: vm.isLoading, isTV: SiloMoveBanner.isTV) == .afterFirstRow {
+                        SiloMoveBanner()
+                    }
                 }
                 }
                 .padding(.vertical, 40)
@@ -686,16 +712,16 @@ struct HomeView: View {
         let region = Locale.current.region?.identifier ?? "US"
         return FilterDestination(
             title: provider.name,
-            query: ItemQuery(
-                includeItemTypes: [.movie, .series],
-                sortBy: "SortName",
-                sortOrder: "Ascending",
-                limit: 200,
+            query: MediaQuery(
+                kinds: [.movie, .series],
+                sort: [.title],
+                direction: .ascending,
+                page: .first(200),
                 studioNames: provider.jellyfinStudioNames,
                 // Card fields only, and the same set the provider precompute writes into this
                 // tile's FilterCache entry: the grid and its pre-warmed cache must hold the same
                 // shape of item, else a tap swaps one for the other (Sodalite#68).
-                fields: JellyfinEndpoint.homeRowFields
+                fields: .row
             ),
             smartProviderID: provider.tmdbWatchProviderID,
             smartProviderRegion: region,
@@ -704,32 +730,75 @@ struct HomeView: View {
         )
     }
 
-    /// The full list behind a capped "All Movies" / "All Series" row; nil while the row is not full,
-    /// since it then already shows everything there is.
+    /// The full list behind a row the server had more for (Sodalite#258); nil while the row already
+    /// shows everything there is.
     private func showAllFilter(for row: HomeRowData) -> FilterDestination? {
+        guard row.hasMore else { return nil }
         if row.isCollectionShelf { return collectionShelfFilter(for: row) }
-        guard row.type == .allMovies || row.type == .allSeries,
-              row.items.count >= HomeMerger.limit(for: row.type, mergedContinueWatching: false) else { return nil }
-        return allItemsFilter(row.type == .allMovies ? .movie : .series)
+        if row.type == .allMovies || row.type == .allSeries {
+            return allItemsFilter(row.type == .allMovies ? .movie : .series)
+        }
+        guard let grid = HomeShowAll.grid(for: row, latestLibraryID: latestLibraryScope(for: row)) else { return nil }
+        let title = viewModel?.customTitle(forRow: row.id) ?? HomeShowAll.title(for: row)
+        // A library row belongs to one server; every other row merges all of them.
+        if row.type == .libraryLatest, let libraryID = row.libraryID {
+            let library = MediaLibrary(
+                id: libraryID, name: row.libraryName ?? "", collectionType: row.collectionType,
+                serverID: row.serverID
+            )
+            return FilterDestination(
+                title: title,
+                query: grid.query,
+                cacheScope: FilterCacheScope(
+                    key: FilterCacheKey.Home.row(row.id),
+                    identity: viewModel?.gridIdentity(forLibrary: library) ?? appState.cacheIdentity
+                        ?? CacheIdentity(serverID: "", userID: "")
+                ),
+                defaultSort: grid.defaultSort,
+                serverID: viewModel?.sources.first(where: { $0.serverID == row.serverID && !$0.isActive })?.serverID
+            )
+        }
+        return FilterDestination(
+            title: title,
+            query: grid.query,
+            cacheScope: homeTileScope(FilterCacheKey.Home.row(row.id)),
+            sortScope: grid.offersSort ? sortScopeID.map { LibrarySortScope.homeRow(row.id, scope: $0) } : nil,
+            defaultSort: grid.defaultSort,
+            hidesAudioPlaylists: grid.hidesAudioPlaylists,
+            hidesVirtualItems: grid.hidesVirtualItems,
+            sources: combinedSources
+        )
     }
 
-    /// Every movie or every series on every combined server, alphabetical. The grid behind both the
-    /// rows' Show All and My Media's "All" tiles (Sodalite#240), so the two share one cache slot and
-    /// one remembered sort.
-    private func allItemsFilter(_ type: ItemType) -> FilterDestination {
-        let rowType: HomeRowType = type == .movie ? .allMovies : .allSeries
-        return FilterDestination(
-            title: String(localized: type == .movie ? "home.allMovies" : "home.allSeries"),
-            query: ItemQuery(
-                includeItemTypes: [type],
-                sortBy: "SortName",
-                sortOrder: "Ascending",
-                limit: 50,
-                fields: JellyfinEndpoint.homeRowFields
-            ),
-            cacheScope: homeTileScope(FilterCacheKey.Home.row(rowType.rawValue)),
-            sortScope: sortScopeID.map { LibrarySortScope.homeRow(rowType.rawValue, scope: $0) },
-            sources: combinedSources
+    /// Latest Movies and Latest Shows leave hidden libraries out. A grid pages one library or the
+    /// whole server, so with exactly one library of the kind left it pages that one; with several
+    /// left, or across combined servers, the grid lists the hidden ones too.
+    private func latestLibraryScope(for row: HomeRowData) -> String? {
+        guard combinedSources == nil, let vm = viewModel else { return nil }
+        let kind: LibraryType
+        switch row.type {
+        case .latestMovies: kind = .movies
+        case .latestShows: kind = .tvshows
+        default: return nil
+        }
+        let ofKind = vm.myMediaLibraries.filter { $0.type == kind }
+        let shown = ofKind.filter { !vm.libraryLayout.isHidden($0, fallbackServerID: vm.serverID) }
+        guard shown.count == 1, ofKind.count > 1 else { return nil }
+        return shown[0].id
+    }
+
+    /// Every movie or every series on every combined server, alphabetical (`LibraryGridRoutes`).
+    private func allItemsFilter(_ type: MediaKind) -> FilterDestination {
+        gridRoutes.allItems(type)
+    }
+
+    /// The My Media tiles and the favorites list open through the same routes as the Favorites and
+    /// My Media tabs (Sodalite#270).
+    private var gridRoutes: LibraryGridRoutes {
+        LibraryGridRoutes(
+            sources: viewModel?.sources ?? [],
+            cacheIdentity: viewModel?.cacheIdentity ?? appState.cacheIdentity,
+            sortScope: sortScopeID
         )
     }
 
@@ -737,10 +806,10 @@ struct HomeView: View {
     /// one-level, server-ordered shape the row asked for.
     private func collectionShelfFilter(for row: HomeRowData) -> FilterDestination? {
         guard let libraryID = row.libraryID,
-              row.items.count >= HomeViewModel.collectionShelfQuery(libraryID: libraryID).limit ?? 0
+              row.items.count >= HomeViewModel.collectionShelfQuery(libraryID: libraryID).page.limit ?? 0
         else { return nil }
-        let library = JellyfinLibrary(
-            id: libraryID, name: row.libraryName ?? "", collectionType: "boxsets", imageTags: nil, serverID: row.serverID
+        let library = MediaLibrary(
+            id: libraryID, name: row.libraryName ?? "", type: .boxsets, serverID: row.serverID
         )
         return FilterDestination(
             title: library.name,
@@ -757,14 +826,14 @@ struct HomeView: View {
     private func makeFilter(for tag: TagCardData, type: HomeRowType) -> FilterDestination {
         FilterDestination(
             title: tag.name,
-            query: ItemQuery(
-                includeItemTypes: [.movie, .series],
-                sortBy: "SortName",
-                sortOrder: "Ascending",
-                limit: 50,
+            query: MediaQuery(
+                kinds: [.movie, .series],
+                sort: [.title],
+                direction: .ascending,
+                page: .first(50),
                 genres: [tag.name],
                 // Mirrors precomputeGenreCaches, which pre-warms this exact cache key.
-                fields: JellyfinEndpoint.homeRowFields
+                fields: .row
             ),
             // Without a cache scope FilteredGridView.init falls to the empty-state branch with isLoading=true on every visit (the brief flash on opening a genre tile). Tag name is a stable enough key, once the session is in the scope: "Action" is the same name on every server.
             cacheScope: homeTileScope(FilterCacheKey.Home.genre(name: tag.name)),
@@ -773,25 +842,8 @@ struct HomeView: View {
         )
     }
 
-    private func makeLibraryFilter(for library: JellyfinLibrary) -> FilterDestination {
-        if let type = MyMediaLibraries.aggregateType(library) { return allItemsFilter(type) }
-        let grouping = HomeRowConfig.collectionGrouping(scope: appState.profileKey?.storageScope ?? "")
-        let query = MyMediaLibraries.gridQuery(
-            for: library, grouping: grouping,
-            scopesCollections: MyMediaLibraries.scopesCollections(library, among: viewModel?.myMediaLibraries ?? [])
-        )
-        return FilterDestination(
-            title: library.name,
-            query: query,
-            cacheScope: FilterCacheScope(
-                key: FilterCacheKey.Home.library(id: library.id, grouping: grouping),
-                identity: viewModel?.gridIdentity(forLibrary: library) ?? appState.cacheIdentity
-                    ?? CacheIdentity(serverID: "", userID: "")
-            ),
-            sortScope: sortScopeID.map { LibrarySortScope.library(id: library.id, scope: $0) },
-            hidesAudioPlaylists: MyMediaLibraries.hidesAudioPlaylists(library.libraryType),
-            serverID: viewModel?.sources.first(where: { $0.serverID == library.serverID && !$0.isActive })?.serverID
-        )
+    private func makeLibraryFilter(for library: MediaLibrary) -> FilterDestination {
+        gridRoutes.library(library, among: viewModel?.myMediaLibraries ?? [])
     }
 
     /// Profile scope the sort choice is filed under; nil only before a session exists, which is also
@@ -804,17 +856,21 @@ struct HomeView: View {
 struct FilterDestination: Identifiable, Hashable {
     let id = UUID()
     let title: String
-    let query: ItemQuery
+    let query: MediaQuery
     /// TMDB watch-provider id augmenting the studio filter with Jellyseerr's live "streaming now" list, picking up studio-tag-less titles (Modern Family on Disney+, Suits on Netflix). nil runs only the studio match.
     var smartProviderID: Int?
     /// ISO 3166-1 alpha-2 region for smartProviderID; TMDB watch-provider data is region-specific (Disney+ DE != US), defaults to Locale.current.
     var smartProviderRegion: String?
     /// Where FilteredGridView caches this tile's results: the key, independent of smartProviderID so broadcast-only tiles (ABC/NBC/CBS) still cache and feed the empty-tile-hide pass, plus the session that fetched them. nil leaves the tile uncached.
     var cacheScope: FilterCacheScope?
-    /// Where the grid's sort choice is stored (Sodalite#78); nil leaves the tile on Title A-Z without a control.
+    /// Where the grid's sort choice is stored (Sodalite#78); nil leaves the tile on `defaultSort` without a control.
     var sortScope: LibrarySortScope?
+    /// The order the grid opens in; a Home row's Show All keeps the row's own (Sodalite#258).
+    var defaultSort: LibrarySort = .default
     /// Playlists view only: drop the audio playlists the type filter cannot separate (see FilteredGridView).
     var hidesAudioPlaylists = false
+    /// Behind a Recently Released row: drop entries without a file, as the row does.
+    var hidesVirtualItems = false
     /// The secondary server a combined Home's library tile belongs to; nil browses the active one.
     var serverID: String? = nil
     /// A combined Home's servers for a genre or provider tile; the grid pages through all of them.

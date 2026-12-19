@@ -10,15 +10,22 @@ struct HomeCustomizeView: View {
     @State private var rewatchNextUp = false
     @State private var collectionGrouping: CollectionGrouping = .system
     @State private var heroMode: HomeHeroMode = .default
-    /// Libraries left out of the banner, by `JellyfinLibrary.originKey` (Sodalite#238).
+    @State private var genreScope: HomeGenreScope = .default
+    /// Libraries left out of the banner, by `MediaLibrary.originKey` (Sodalite#238).
     @State private var heroExcluded: Set<String> = []
     /// My Media's libraries across every combined server, and their order and hidden flags (Sodalite#85).
-    @State private var libraries: [JellyfinLibrary] = []
+    @State private var libraries: [MediaLibrary] = []
     @State private var librarySources: [HomeSource] = []
     @State private var layout = LibraryLayout(entries: [])
     @State private var movingLibrary: String?
     @State private var droppedSeries: [DroppedSeries] = []
     @State private var renaming: HomeRowRenameTarget?
+    /// Ids of the server rows a server listed just now. Others (a section the server dropped, a row
+    /// synced from a device on another server) stay out of the list.
+    @State private var offeredServerRows: Set<String> = []
+    /// Which movie and show libraries the server's own Home shows (`ServerHomeLatest`). Feeds
+    /// Reset and "Match server"; empty for a server without the setting.
+    @State private var shownOnServer: [String: Bool] = [:]
 
     private var scope: String {
         appState.profileKey?.storageScope ?? ""
@@ -36,6 +43,7 @@ struct HomeCustomizeView: View {
                 mergeRowToggle
                 rewatchRowToggle
                 collectionGroupingRow
+                genreScopeRow
                 rowList
                 librarySection
                 droppedSeriesSection
@@ -60,6 +68,7 @@ struct HomeCustomizeView: View {
             rewatchNextUp = HomeRowConfig.enableRewatchingNextUp(scope: scope)
             collectionGrouping = HomeRowConfig.collectionGrouping(scope: scope)
             heroMode = HomeHeroMode.stored(scope: scope)
+            genreScope = HomeGenreScope.stored(scope: scope)
             heroExcluded = HomeHeroLibraries.excluded(scope: scope)
             layout = LibraryLayout.load(scope: scope)
             droppedSeries = DroppedSeriesStore.load(scope: scope)
@@ -81,9 +90,17 @@ struct HomeCustomizeView: View {
         libraries = MyMediaLibraries.tiles(result.libraries)
         // A server missing from the list would retire its per-library rows for good.
         guard result.complete else { return }
+        async let offeredFetch = ServerSectionOffers.fetch(sources, secondaryDeadline: .seconds(4))
+        async let shownFetch = ServerHomeLatest.fetch(sources, libraries: result.libraries, secondaryDeadline: .seconds(4))
+        let (offered, shown) = await (offeredFetch, shownFetch)
+        guard scope == self.scope else { return }
+        offeredServerRows = ServerSectionOffers.rowIDs(offered)
+        shownOnServer = shown
         let reconciled = HomeRowConfig.reconciled(
             stored: configs,
             libraries: result.libraries,
+            serverSections: offered,
+            shownOnServer: shown,
             isFreshInstall: !HomeRowConfig.hasStoredConfig(scope: scope)
         )
         if reconciled != configs {
@@ -110,30 +127,63 @@ struct HomeCustomizeView: View {
 
             Spacer()
 
-            FocusableTile(action: {
-                movingID = nil
-                movingLibrary = nil
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    configs = HomeRowConfig.resetToDefault(current: configs)
-                    layout = LibraryLayout(entries: [])
+            // Stacked, so a phone-width header keeps room for the title beside them.
+            VStack(alignment: .trailing, spacing: 10) {
+                headerButton("home.customize.resetDefaults", systemImage: "arrow.counterclockwise") {
+                    movingID = nil
+                    movingLibrary = nil
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        configs = HomeRowConfig.resetToDefault(current: configs, shownOnServer: shownOnServer)
+                        layout = LibraryLayout(entries: [])
+                    }
+                    LibraryLayout.reset(scope: scope)
+                    save()
                 }
-                LibraryLayout.reset(scope: scope)
-                save()
-            }) { isFocused in
-                Label("home.customize.resetDefaults", systemImage: "arrow.counterclockwise")
-                    .font(.subheadline)
-                    .foregroundStyle(isFocused ? .primary : .secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(
-                        Capsule().fill(isFocused ? Color.Theme.focusFill : .white.opacity(0.05))
-                    )
+                if HomeRowConfig.canMatchServerHome(configs, shownOnServer: shownOnServerHere) {
+                    headerButton("home.customize.matchServer", systemImage: "server.rack") {
+                        movingID = nil
+                        movingLibrary = nil
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            configs = HomeRowConfig.matchingServerHome(configs, shownOnServer: shownOnServerHere)
+                        }
+                        save()
+                    }
+                }
             }
         }
         .padding(.horizontal, hInset)
     }
 
+    /// The server's pick for Match server, minus libraries hidden in My Media here: their row
+    /// never renders, so switching to it would leave the type without a row. Reset clears the
+    /// layout, so it takes the plain pick.
+    private var shownOnServerHere: [String: Bool] {
+        var shown = shownOnServer
+        for id in shown.keys where layout.hidesLatestRow(libraryID: id) { shown[id] = false }
+        return shown
+    }
+
+    private func headerButton(
+        _ title: LocalizedStringKey, systemImage: String, action: @escaping () -> Void
+    ) -> some View {
+        FocusableTile(action: action) { isFocused in
+            Label(title, systemImage: systemImage)
+                .font(.subheadline)
+                .foregroundStyle(isFocused ? .primary : .secondary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule().fill(isFocused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
+                )
+        }
+    }
+
     // MARK: - Banner
+
+    /// Whether any server of this Home keeps favorites (Plex does not).
+    private var offersFavorites: Bool {
+        dependencies.offersFavorites(activeUserID: appState.activeUser?.id)
+    }
 
     /// What the banner at the top of Home shows, or Off. First because the banner is the first thing on Home.
     private var heroRow: some View {
@@ -141,9 +191,9 @@ struct HomeCustomizeView: View {
             icon: "rectangle.topthird.inset.filled",
             title: "home.customize.hero",
             subtitle: "home.customize.hero.subtitle",
-            options: HomeHeroMode.allCases,
+            options: FavoritesAvailability.heroModes(offered: offersFavorites),
             selection: Binding(
-                get: { heroMode },
+                get: { FavoritesAvailability.effective(heroMode, offered: offersFavorites) },
                 set: { newValue in
                     movingID = nil
                     movingLibrary = nil
@@ -157,7 +207,7 @@ struct HomeCustomizeView: View {
         .padding(.horizontal, hInset)
     }
 
-    private var heroLibraries: [JellyfinLibrary] {
+    private var heroLibraries: [MediaLibrary] {
         HomeHeroLibraries.eligible(layout.ordered(libraries, fallbackServerID: activeServerID))
     }
 
@@ -179,13 +229,13 @@ struct HomeCustomizeView: View {
         }
     }
 
-    private func heroLibraryRow(_ library: JellyfinLibrary) -> some View {
+    private func heroLibraryRow(_ library: MediaLibrary) -> some View {
         let isOn = !heroExcluded.contains(libraryKey(library))
         return HStack(spacing: 16) {
             FocusableTile(action: { toggleHeroLibrary(library) }) { isFocused in
                 tileShell(isFocused: isFocused, isMoving: false, isEnabled: isOn) {
                     Image(systemName: MyMediaLibraries.aggregateType(library).map { $0 == .movie ? HomeRowType.allMovies.systemImage : HomeRowType.allSeries.systemImage }
-                        ?? Self.libraryIcon(library.collectionType))
+                        ?? Self.libraryIcon(library.type))
                         .font(.title3)
                         .frame(width: 44)
                         .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
@@ -209,7 +259,7 @@ struct HomeCustomizeView: View {
     }
 
     /// The last library left on stays on: a banner with nothing to draw from is what Off is for.
-    private func toggleHeroLibrary(_ library: JellyfinLibrary) {
+    private func toggleHeroLibrary(_ library: MediaLibrary) {
         movingID = nil
         movingLibrary = nil
         let key = libraryKey(library)
@@ -284,6 +334,34 @@ struct HomeCustomizeView: View {
         .padding(.horizontal, hInset)
     }
 
+    // MARK: - Genre scope
+
+    /// Main genres only, or every genre the server lists. Hidden while the Genres row is off, since
+    /// it changes nothing then.
+    @ViewBuilder
+    private var genreScopeRow: some View {
+        if configs.contains(where: { $0.type == .genres && $0.isEnabled }) {
+            ValuePickerRow(
+                icon: "tag",
+                title: "home.customize.genreScope",
+                subtitle: "home.customize.genreScope.subtitle",
+                options: HomeGenreScope.allCases,
+                selection: Binding(
+                    get: { genreScope },
+                    set: { newValue in
+                        movingID = nil
+                        movingLibrary = nil
+                        genreScope = newValue
+                        HomeGenreScope.setStored(newValue, scope: scope)
+                        NotificationCenter.default.post(name: .homeConfigDidChange, object: nil)
+                    }
+                ),
+                label: { $0.localizedLabel }
+            )
+            .padding(.horizontal, hInset)
+        }
+    }
+
     // MARK: - Collection grouping
 
     /// Jellyfin's server-wide "Group movies into collections" for the My Media grids (Sodalite#44). Server default sends no CollapseBoxSetItems at all, which is the only way the server option applies; the other two override it on this device.
@@ -324,6 +402,13 @@ struct HomeCustomizeView: View {
                     disabledRow(config)
                 }
             }
+
+            if !disabledServerRows.isEmpty {
+                serverRowsHeader
+                ForEach(disabledServerRows) { config in
+                    disabledRow(config)
+                }
+            }
         }
     }
 
@@ -336,6 +421,25 @@ struct HomeCustomizeView: View {
             Rectangle()
                 .fill(.white.opacity(0.1))
                 .frame(height: 1)
+        }
+        .padding(.horizontal, hInset)
+        .padding(.top, 18)
+        .padding(.bottom, 2)
+    }
+
+    private var serverRowsHeader: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                Text("home.customize.serverSections")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Rectangle()
+                    .fill(.white.opacity(0.1))
+                    .frame(height: 1)
+            }
+            Text("home.customize.serverSections.description")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, hInset)
         .padding(.top, 18)
@@ -442,15 +546,30 @@ struct HomeCustomizeView: View {
         configs
             .filter(\.isEnabled)
             .filter { !(mergeCWNextUp && $0.type == .nextUp) }
-            .filter { !hidesWithItsLibrary($0) && !hidesWithoutTrakt($0) }
+            .filter { !hidesWithItsLibrary($0) && !hidesWithoutTrakt($0) && !hidesWithoutServer($0) && !hidesWithoutFavorites($0) }
             .sorted { $0.sortOrder < $1.sortOrder }
     }
 
     private var disabledRows: [HomeRowConfig] {
         configs.filter {
             !$0.isEnabled && !(mergeCWNextUp && $0.type == .nextUp) && !hidesWithItsLibrary($0)
-                && !hidesWithoutTrakt($0)
+                && !hidesWithoutTrakt($0) && !hidesWithoutServer($0) && !hidesWithoutFavorites($0)
+                && $0.type != .serverSection
         }
+    }
+
+    /// The server's own sections are offered only while a server lists them.
+    private var disabledServerRows: [HomeRowConfig] {
+        configs.filter { !$0.isEnabled && $0.type == .serverSection && !hidesWithoutServer($0) }
+    }
+
+    private func hidesWithoutServer(_ config: HomeRowConfig) -> Bool {
+        config.type == .serverSection && !offeredServerRows.contains(config.id)
+    }
+
+    /// A Home whose servers all lack favorites (Plex) has nothing to fill the two Favorites rows.
+    private func hidesWithoutFavorites(_ config: HomeRowConfig) -> Bool {
+        config.type.isFavoritesRow && !offersFavorites
     }
 
     /// A build without a Trakt app has no way to fill these rows, so they are not offered.
@@ -482,7 +601,9 @@ struct HomeCustomizeView: View {
     }
 
     private func originalTitle(_ config: HomeRowConfig) -> Text {
-        if config.type == .libraryLatest, config.collectionType == "boxsets" {
+        if config.type == .serverSection {
+            return Text(verbatim: config.serverSectionTitle ?? "")
+        } else if config.type == .libraryLatest, config.libraryType == .boxsets {
             return Text(verbatim: config.libraryName ?? "")
         } else if config.type == .libraryLatest {
             return Text(
@@ -560,13 +681,13 @@ struct HomeCustomizeView: View {
 
     private var activeServerID: String { appState.activeServer?.id ?? "" }
 
-    private func libraryKey(_ library: JellyfinLibrary) -> String {
+    private func libraryKey(_ library: MediaLibrary) -> String {
         "\(library.serverID ?? activeServerID)|\(library.id)"
     }
 
-    private var visibleLibraries: [JellyfinLibrary] { layout.visible(libraries, fallbackServerID: activeServerID) }
+    private var visibleLibraries: [MediaLibrary] { layout.visible(libraries, fallbackServerID: activeServerID) }
 
-    private var hiddenLibraries: [JellyfinLibrary] {
+    private var hiddenLibraries: [MediaLibrary] {
         layout.ordered(libraries, fallbackServerID: activeServerID)
             .filter { layout.isHidden($0, fallbackServerID: activeServerID) }
     }
@@ -600,13 +721,13 @@ struct HomeCustomizeView: View {
         }
     }
 
-    private func libraryRow(_ library: JellyfinLibrary, isVisible: Bool, onTap: @escaping () -> Void) -> some View {
+    private func libraryRow(_ library: MediaLibrary, isVisible: Bool, onTap: @escaping () -> Void) -> some View {
         let isMoving = movingLibrary == libraryKey(library)
         return HStack(spacing: 16) {
             FocusableTile(isHighlighted: isMoving, action: onTap) { isFocused in
                 tileShell(isFocused: isFocused, isMoving: isMoving, isEnabled: isVisible) {
                     Image(systemName: MyMediaLibraries.aggregateType(library).map { $0 == .movie ? HomeRowType.allMovies.systemImage : HomeRowType.allSeries.systemImage }
-                        ?? Self.libraryIcon(library.collectionType))
+                        ?? Self.libraryIcon(library.type))
                         .font(.title3)
                         .frame(width: 44)
                         .foregroundStyle(isVisible ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
@@ -629,18 +750,18 @@ struct HomeCustomizeView: View {
         .padding(.horizontal, hInset)
     }
 
-    private static func libraryIcon(_ collectionType: String?) -> String {
-        switch collectionType {
-        case "movies": "film"
-        case "tvshows": "tv"
-        case "boxsets": "rectangle.stack"
-        case "playlists": "list.bullet"
-        case "homevideos": "video"
+    private static func libraryIcon(_ type: LibraryType) -> String {
+        switch type {
+        case .movies: "film"
+        case .tvshows: "tv"
+        case .boxsets: "rectangle.stack"
+        case .playlists: "list.bullet"
+        case .homevideos: "video"
         default: "folder"
         }
     }
 
-    private func handleLibraryTap(_ library: JellyfinLibrary, at index: Int) {
+    private func handleLibraryTap(_ library: MediaLibrary, at index: Int) {
         movingID = nil
         let key = libraryKey(library)
         if let moving = movingLibrary {
@@ -656,7 +777,7 @@ struct HomeCustomizeView: View {
         }
     }
 
-    private func toggleLibrary(_ library: JellyfinLibrary) {
+    private func toggleLibrary(_ library: MediaLibrary) {
         movingID = nil
         movingLibrary = nil
         withAnimation(.easeInOut(duration: 0.25)) {
@@ -710,6 +831,7 @@ struct HomeCustomizeView: View {
         movingID = nil
         movingLibrary = nil
         DroppedSeriesStore.restore(series.id, scope: scope)
+        dependencies.sendSeriesDrop(series, dropped: false)
         withAnimation(.easeInOut(duration: 0.25)) {
             droppedSeries = DroppedSeriesStore.load(scope: scope)
         }
@@ -851,6 +973,9 @@ extension HomeRowConfig {
             // libraryLatest rows require a libraryID; skip malformed ones.
             let libraryID = item["libraryID"] as? String
             if type == .libraryLatest, libraryID == nil { continue }
+            let sectionID = item["serverSectionID"] as? String
+            let sectionOwner = item["serverSectionOwner"] as? String
+            if type == .serverSection, sectionID == nil || sectionOwner == nil { continue }
             result.append(
                 HomeRowConfig(
                     type: type,
@@ -859,12 +984,15 @@ extension HomeRowConfig {
                     libraryID: libraryID,
                     libraryName: item["libraryName"] as? String,
                     collectionType: item["collectionType"] as? String,
-                    customTitle: (item["customTitle"] as? String).flatMap(sanitizedTitle)
+                    customTitle: (item["customTitle"] as? String).flatMap(sanitizedTitle),
+                    serverSectionID: sectionID,
+                    serverSectionTitle: item["serverSectionTitle"] as? String,
+                    serverSectionOwner: sectionOwner
                 )
             )
         }
-        // Backfill newly-added static row types (never libraryLatest).
-        for type in HomeRowType.allCases where type != .libraryLatest
+        // Backfill newly-added static row types (never the per-entry ones).
+        for type in HomeRowType.allCases where !type.isInstantiatedPerEntry
             && !result.contains(where: { $0.type == type }) {
             result.append(HomeRowConfig(type: type, isEnabled: type.defaultEnabled, sortOrder: result.count))
         }

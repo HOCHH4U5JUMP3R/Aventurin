@@ -15,11 +15,11 @@ enum CollectionMembers {
             }
         }
 
-        func admits(_ item: JellyfinItem) -> Bool {
+        func admits(_ item: MediaItem) -> Bool {
             switch self {
             case .all: true
-            case .movies: item.type == .movie
-            case .shows: item.type == .series
+            case .movies: item.kind == .movie
+            case .shows: item.kind == .series
             }
         }
     }
@@ -29,18 +29,31 @@ enum CollectionMembers {
 
     /// The list reads well for a franchise of a few films. A long collection, one holding further
     /// collections, or one whose covers are not posters is a shelf to browse, so it gets a grid.
-    static func usesGrid(_ items: [JellyfinItem]) -> Bool {
+    static func usesGrid(_ items: [MediaItem]) -> Bool {
         items.count > listLimit
-            || items.contains { $0.type == .boxSet }
+            || items.contains { $0.kind == .boxSet }
             || gridSections(items, filter: .all).contains { $0.style != .poster }
     }
 
-    /// The Movies / Shows filter only where there is something to tell apart.
-    static func offersFilter(_ items: [JellyfinItem]) -> Bool {
-        items.contains { $0.type == .movie } && items.contains { $0.type == .series }
+    /// Columns an adaptive grid would lay out: as many `minimum`-wide columns as fit with `spacing`
+    /// between them, at least one.
+    static func columnCount(width: CGFloat, minimum: CGFloat, spacing: CGFloat) -> Int {
+        guard width > 0, minimum > 0 else { return 1 }
+        return max(1, Int(((width + spacing) / (minimum + spacing)).rounded(.down)))
     }
 
-    static func visible(_ items: [JellyfinItem], filter: Filter) -> [JellyfinItem] {
+    /// The first row, built eagerly so focus can reach it below the fold, and the lazy rest.
+    static func firstRowSplit(_ items: [MediaItem], columns: Int) -> (head: [MediaItem], tail: [MediaItem]) {
+        let count = min(max(columns, 1), items.count)
+        return (Array(items.prefix(count)), Array(items.dropFirst(count)))
+    }
+
+    /// The Movies / Shows filter only where there is something to tell apart.
+    static func offersFilter(_ items: [MediaItem]) -> Bool {
+        items.contains { $0.kind == .movie } && items.contains { $0.kind == .series }
+    }
+
+    static func visible(_ items: [MediaItem], filter: Filter) -> [MediaItem] {
         offersFilter(items) ? items.filter(filter.admits) : items
     }
 
@@ -48,7 +61,7 @@ enum CollectionMembers {
     struct GridSection: Identifiable {
         let id: String
         let title: LocalizedStringKey?
-        let items: [JellyfinItem]
+        let items: [MediaItem]
         let style: MediaCardStyle
     }
 
@@ -56,15 +69,15 @@ enum CollectionMembers {
     /// other). One shape for a mixed "All" would crop half of them, and it would flip whenever a
     /// later page shifted the majority, so each kind keeps its own shape and, where the shapes
     /// differ, its own block. Where they agree the grid stays one block in server order.
-    static func gridSections(_ items: [JellyfinItem], filter: Filter) -> [GridSection] {
+    static func gridSections(_ items: [MediaItem], filter: Filter) -> [GridSection] {
         let shown = visible(items, filter: filter)
         let single = [GridSection(id: "all", title: nil, items: shown,
                                   style: ArtworkShape.style(for: shown, default: .poster))]
         guard filter == .all, offersFilter(items) else { return single }
 
-        let movies = items.filter { $0.type == .movie }
-        let shows = items.filter { $0.type == .series }
-        let rest = items.filter { $0.type != .movie && $0.type != .series }
+        let movies = items.filter { $0.kind == .movie }
+        let shows = items.filter { $0.kind == .series }
+        let rest = items.filter { $0.kind != .movie && $0.kind != .series }
         let groups: [GridSection] = [
             GridSection(id: "other", title: nil, items: rest,
                         style: ArtworkShape.style(for: rest, default: .poster)),
@@ -84,5 +97,37 @@ enum CollectionMembers {
 
     static func isLastPage(received: Int, loaded: Int) -> Bool {
         received < pageSize || loaded >= memberCap
+    }
+
+    /// The members of a collection, oldest first: franchise box sets read in release order, and
+    /// SortName would put "Avengers" before "Iron Man". PremiereDate is the original release date.
+    ///
+    /// Not recursive. Asked recursively, Jellyfin 12 follows a linked show down to its seasons and
+    /// episodes and lists each of them as a member, so a collection of shows read as loose episodes
+    /// (Sodalite#266). Flat, it answers the linked items themselves, as jellyfin-web asks for them.
+    ///
+    /// The detail field set on purpose: Play and Shuffle queue these members verbatim, and the player
+    /// reads chapters, trickplay and media sources off the queue entry with no re-fetch (Sodalite#68).
+    static func query(collectionID: String) -> MediaQuery {
+        var query = MediaQuery(
+            parent: collectionID,
+            sort: [.premiereDate, .productionYear, .title],
+            direction: .ascending,
+            page: .first(pageSize),
+            fields: .detail
+        )
+        query.recursive = false
+        return query
+    }
+
+    /// What Play and Shuffle queue when the collection holds a show: every film and episode below it,
+    /// in the same release order, so a show's episodes sit between the films by air date. Recursive on
+    /// purpose, the one query here that wants to follow a show down to its episodes.
+    static func playbackQuery(collectionID: String) -> MediaQuery {
+        var query = query(collectionID: collectionID)
+        query.kinds = [.movie, .episode]
+        query.isMissing = false
+        query.recursive = true
+        return query
     }
 }

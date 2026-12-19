@@ -10,32 +10,44 @@ final class LoginViewModel {
     var loginSucceeded = false
 
     var quickConnectCode: String?
+    /// Where the person approves a device sign-in, when the server names a page for it (Silo).
+    var quickConnectVerificationURL: URL?
+    /// The approval page as the screen spells it: without the code, which is shown on its own.
+    var quickConnectVerificationText: String? {
+        guard let url = quickConnectVerificationURL,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.query = nil
+        parts.fragment = nil
+        return parts.string
+    }
     var isPollingQuickConnect = false
 
     // savedPassword set only for regular (non-Quick-Connect) logins; cached in keychain so Seerr can reuse it.
-    var authResult: (server: JellyfinServer, user: JellyfinUser, token: String, savedPassword: String?)?
+    var authResult: (server: JellyfinServer, user: UserProfile, token: String, savedPassword: String?)?
+    /// An account sign-in (Silo): the account and every profile it holds, all remembered at once.
+    private var accountResult: (signedIn: SignedInUser, profiles: [UserProfile], enter: Bool)?
+    /// The sign-in ends on the server's who's-watching picker instead of inside a profile.
+    var finishesOnProfilePicker: Bool { accountResult.map { !$0.enter } ?? false }
 
     let server: JellyfinServer
-    /// This sign-in's own client (see `DependencyContainer.makeSignInClient`); never the live one.
-    let signInClient: JellyfinClient
+    /// This sign-in's own backend (see `DependencyContainer.makeSignInBackend`); never the live one.
+    let signInBackend: any MediaBackend
 
-    private let authService: JellyfinAuthServiceProtocol
     private let keychainService: KeychainServiceProtocol
     private let dependencies: DependencyContainer
-    /// Kept to backfill `primaryImageTag` from `/Users/Public`: some Jellyfin omit the tag on the auth response, else the avatar disappears after login.
-    private let preSelectedUser: JellyfinUser?
+    /// Kept to backfill `avatar` from `/Users/Public`: some Jellyfin omit the tag on the auth response, else the avatar disappears after login.
+    private let preSelectedUser: UserProfile?
     private var quickConnectSecret: String?
+    private var quickConnectInterval: Duration = .seconds(3)
     private var quickConnectTask: Task<Void, Never>?
 
     init(
         server: JellyfinServer,
-        preSelectedUser: JellyfinUser? = nil,
+        preSelectedUser: UserProfile? = nil,
         dependencies: DependencyContainer
     ) {
         self.server = server
-        let signInClient = dependencies.makeSignInClient(for: server)
-        self.signInClient = signInClient
-        self.authService = JellyfinAuthService(client: signInClient)
+        self.signInBackend = dependencies.makeSignInBackend(for: server)
         self.keychainService = dependencies.keychainService
         self.dependencies = dependencies
         self.preSelectedUser = preSelectedUser
@@ -52,7 +64,12 @@ final class LoginViewModel {
         errorMessage = nil
 
         do {
-            let response = try await authService.login(username: username, password: password)
+            let response = try await signInBackend.auth.login(username: username, password: password)
+            if response.account != nil {
+                // The account's refresh token keeps it signed in, so the password is not kept.
+                try await finishAccountSignIn(response, approved: false)
+                return
+            }
             authResult = (server, enriched(response.user), response.accessToken, password)
             isLoading = false
             loginSucceeded = true
@@ -62,20 +79,20 @@ final class LoginViewModel {
         }
     }
 
-    /// Backfills `primaryImageTag` from the picker's user, but only when the IDs match so we never mislabel an avatar.
-    private func enriched(_ user: JellyfinUser) -> JellyfinUser {
-        guard user.primaryImageTag == nil,
+    /// Backfills `avatar` from the picker's user, but only when the IDs match so we never mislabel an avatar.
+    private func enriched(_ user: UserProfile) -> UserProfile {
+        guard user.avatar == nil,
               let preSelectedUser,
               preSelectedUser.id == user.id,
-              let tag = preSelectedUser.primaryImageTag
+              let avatar = preSelectedUser.avatar
         else { return user }
-        return JellyfinUser(
+        return UserProfile(
             id: user.id,
             name: user.name,
             serverID: user.serverID,
             hasPassword: user.hasPassword,
-            primaryImageTag: tag,
-            policy: user.policy
+            avatar: avatar,
+            permissions: user.permissions
         )
     }
 
@@ -83,8 +100,10 @@ final class LoginViewModel {
         errorMessage = nil
 
         do {
-            let response = try await authService.initiateQuickConnect()
-            quickConnectCode = response.code
+            let response = try await signInBackend.auth.initiateQuickConnect()
+            quickConnectCode = response.displayCode
+            quickConnectVerificationURL = response.verificationURL
+            quickConnectInterval = response.pollInterval ?? .seconds(3)
             quickConnectSecret = response.secret
             isPollingQuickConnect = true
             startPolling()
@@ -98,6 +117,7 @@ final class LoginViewModel {
         quickConnectTask = nil
         isPollingQuickConnect = false
         quickConnectCode = nil
+        quickConnectVerificationURL = nil
         quickConnectSecret = nil
     }
 
@@ -114,11 +134,11 @@ final class LoginViewModel {
                     self.expireQuickConnect()
                     return
                 }
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: self.quickConnectInterval)
                 guard !Task.isCancelled else { return }
 
                 do {
-                    let isAuthorized = try await self.authService.checkQuickConnect(secret: secret)
+                    let isAuthorized = try await self.signInBackend.auth.checkQuickConnect(secret: secret)
                     if isAuthorized {
                         self.isPollingQuickConnect = false
                         await self.authenticateQuickConnect()
@@ -150,7 +170,11 @@ final class LoginViewModel {
         errorMessage = nil
 
         do {
-            let response = try await authService.authenticateWithQuickConnect(secret: secret)
+            let response = try await signInBackend.auth.authenticateWithQuickConnect(secret: secret)
+            if response.account != nil {
+                try await finishAccountSignIn(response, approved: true)
+                return
+            }
             authResult = (server, enriched(response.user), response.accessToken, String?.none)
             isLoading = false
             loginSucceeded = true
@@ -160,7 +184,31 @@ final class LoginViewModel {
         }
     }
 
+    /// An account sign-in imports every profile of the account. A password sign-in ends on the
+    /// server's who's-watching picker, where a PIN profile asks its PIN (spec 5.5). A device login
+    /// enters the profile its approver picked, who already entered its PIN there; when that proof is
+    /// missing, it ends on the picker too.
+    private func finishAccountSignIn(_ response: SignedInUser, approved: Bool) async throws {
+        let profiles = try await signInBackend.auth.listProfiles()
+        let enter = Self.entersProfile(response, approved: approved)
+        accountResult = (response, profiles, enter)
+        authResult = (server, response.user, response.accessToken, String?.none)
+        isLoading = false
+        loginSucceeded = true
+    }
+
+    /// Whether an account sign-in goes straight into `signedIn.user`: only a device login, and only
+    /// when the approver's PIN proof came with a PIN profile.
+    nonisolated static func entersProfile(_ signedIn: SignedInUser, approved: Bool) -> Bool {
+        approved && (signedIn.user.hasPassword != true || signedIn.account?.profileToken != nil)
+    }
+
     func finalizeAuth() throws {
+        if let account = accountResult {
+            try dependencies.saveAccountSession(server: server, signedIn: account.signedIn,
+                                                profiles: account.profiles, enter: account.enter)
+            return
+        }
         guard let result = authResult else { return }
         try dependencies.saveSession(
             server: result.server,

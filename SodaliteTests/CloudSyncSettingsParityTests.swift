@@ -44,15 +44,18 @@ struct CloudSyncSettingsParityTests {
     /// overlay flags are required by 1.0.0's synthesized decoder. `playerControls` (Sodalite#194)
     /// postdates the legacy record and travels in the profile record alone; no build that reads the
     /// legacy record knows it, and its Stats half still goes out as `showStatsForNerds`. `versionOrder`
-    /// and `playThemeSongs` (Sodalite#219), `autoSkipCommercials` (Sodalite#224), `musicNormalization`
-    /// (Sodalite#242), `playPrerolls` (Sodalite#244) and `showPlayerClock` (Sodalite#251) postdate it
-    /// the same way.
+    /// and `playThemeSongs` (Sodalite#219) with its `themeSongVolume`, `autoSkipCommercials` (Sodalite#224), `musicNormalization`
+    /// (Sodalite#242), `playPrerolls` (Sodalite#244), `showPlayerClock` (Sodalite#251) and
+    /// `fallbackSubtitleLanguage`, `subtitleTextOpacity`, `subtitleBoxOpacity` and `subtitleBoxShadow` postdate it the same way.
+    /// So does `ringScrubbing` (Sodalite#281).
     @Test func everyPlaybackSettingIsInThePayload() {
         let defaults = scratchDefaults("playback")
         let device = storedSettingNames(of: DevicePreferences(store: defaults))
         let profile = storedSettingNames(of: PlaybackPreferences(store: defaults))
-            .subtracting(["playerControls", "versionOrder", "playThemeSongs", "autoSkipCommercials",
-                          "musicNormalization", "playPrerolls", "showPlayerClock"])
+            .subtracting(["playerControls", "versionOrder", "playThemeSongs", "themeSongVolume", "autoSkipCommercials",
+                          "musicNormalization", "playPrerolls", "showPlayerClock",
+                          "fallbackSubtitleLanguage", "subtitleTextOpacity", "subtitleBoxOpacity",
+                          "subtitleBoxShadow", "ringScrubbing"])
         let payload = payloadFieldNames(.playback)
             .subtracting(["skipIntervalSeconds", "showDiagnosticOverlay", "focusDiagnosticOverlayOnDV"])
         #expect(profile.isDisjoint(with: device))
@@ -62,10 +65,10 @@ struct CloudSyncSettingsParityTests {
     @Test func everyAppearanceSettingIsInThePayload() {
         let defaults = scratchDefaults("appearance")
         let device = storedSettingNames(of: DevicePreferences(store: defaults))
-        // `pinnedLibraryTabs`, `uprightArtwork`, `showPosterRating` and `tabOrder` postdate the
-        // legacy record and travel in the profile record alone.
+        // `pinnedLibraryTabs`, `uprightArtwork`, `showPosterRating`, `tabOrder` and `enabledTabNames`
+        // (Sodalite#270) postdate the legacy record and travel in the profile record alone.
         let profile = storedSettingNames(of: AppearancePreferences(store: defaults))
-            .subtracting(["pinnedLibraryTabs", "uprightArtwork", "showPosterRating", "tabOrder"])
+            .subtracting(["pinnedLibraryTabs", "uprightArtwork", "showPosterRating", "tabOrder", "enabledTabNames"])
         let payload = payloadFieldNames(.appearance)
         #expect(profile.isDisjoint(with: device))
         #expect(profile.union(device.intersection(payload)) == payload)
@@ -73,15 +76,15 @@ struct CloudSyncSettingsParityTests {
 
     /// Named exemptions: the two streaming-quality rungs (Sodalite#87), the TrueHD Atmos heights
     /// switch (AetherEngine#731) and its bed layout, the live delay (AetherEngine 7.45.0) and the six audio shaping values
-    /// (AetherEngine#923, #1044), the upscaling switches (AetherEngine#846, #1039, the 1080p one) and the audio delay
-    /// (AetherEngine#464) and the HDR10+ preference (Sodalite#245) postdate the legacy records.
+    /// (AetherEngine#923, #1044), the upscaling switches (AetherEngine#846, #1039, the 1080p one), decomb (AetherEngine#1230) and the audio delay
+    /// (AetherEngine#464) the HDR10+ preference (Sodalite#245) and Bitstream to Receiver postdate the legacy records.
     /// Those records exist only for builds that already read them, and no such build knows any of them.
     @Test func everyDeviceValueTravelsInOneLegacyRecord() {
         let device = storedSettingNames(of: DevicePreferences(store: scratchDefaults("device")))
             .subtracting(["streamingQualityWifi", "streamingQualityCellular", "trueHDAtmosHeights", "objectAudioLayout", "liveDelay",
                           "speakerLayout", "dialogueBoost", "nightMode", "nightModeStartHour", "nightModeEndHour", "lfeInStereoDownmix",
-                          "enhancedUpscaling", "lineArtUpscaling", "fullHDUpscaling", "audioDelayMilliseconds",
-                          "preferHDR10PlusOverForcedDolbyVision"])
+                          "enhancedUpscaling", "lineArtUpscaling", "fullHDUpscaling", "deinterlaceDecomb", "audioDelayMilliseconds",
+                          "preferHDR10PlusOverForcedDolbyVision", "bitstreamPassthrough"])
         let playback = device.intersection(payloadFieldNames(.playback))
         let appearance = device.intersection(payloadFieldNames(.appearance))
         #expect(playback.isDisjoint(with: appearance))

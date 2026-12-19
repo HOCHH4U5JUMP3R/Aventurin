@@ -3,9 +3,9 @@ import Foundation
 /// What the Jellyfin library itself holds for a person, split into the three rows the person page
 /// shows above the TMDB filmography (Sodalite#57).
 struct PersonLibraryResults: Equatable, Sendable {
-    var movies: [JellyfinItem] = []
-    var series: [JellyfinItem] = []
-    var episodes: [JellyfinItem] = []
+    var movies: [MediaItem] = []
+    var series: [MediaItem] = []
+    var episodes: [MediaItem] = []
 
     var isEmpty: Bool { movies.isEmpty && series.isEmpty && episodes.isEmpty }
 
@@ -28,7 +28,7 @@ enum PersonLibrary {
     /// carry cast with no provider ids at all, but only while the name is unambiguous: two
     /// unidentified people of the same name cannot be told apart, and guessing would attach a
     /// stranger's filmography to the page.
-    static func matchPerson(in candidates: [JellyfinItem], name: String, tmdbID: Int?) -> JellyfinItem? {
+    static func matchPerson(in candidates: [MediaItem], name: String, tmdbID: Int?) -> MediaItem? {
         // The id outranks the name: "Robert Downey Jr." and "Robert Downey, Jr." are the same person,
         // and a proven id must not lose to a punctuation difference.
         if let tmdbID, let identified = candidates.first(where: { $0.carriesProviderID("tmdb.\(tmdbID)") }) {
@@ -48,7 +48,7 @@ enum PersonLibrary {
     /// from Seerr (catalog cast, the people row in search) knows only the TMDB id and pays one
     /// name search for it.
     static func resolvePersonID(
-        itemService: JellyfinItemServiceProtocol,
+        itemService: ItemsBackend,
         userID: String,
         jellyfinPersonID: String?,
         name: String,
@@ -66,44 +66,44 @@ enum PersonLibrary {
     /// The three rows in parallel. Each type gets its own sort, and a failing row degrades to empty
     /// instead of taking the other two with it.
     static func load(
-        itemService: JellyfinItemServiceProtocol,
+        itemService: ItemsBackend,
         userID: String,
         personID: String
     ) async -> PersonLibraryResults {
         async let movies = items(
             itemService: itemService, userID: userID, personID: personID,
-            type: .movie, sortBy: "PremiereDate", sortOrder: "Descending"
+            type: .movie, sort: [.premiereDate], direction: .descending
         )
         async let series = items(
             itemService: itemService, userID: userID, personID: personID,
-            type: .series, sortBy: "PremiereDate", sortOrder: "Descending"
+            type: .series, sort: [.premiereDate], direction: .descending
         )
         // Guest spots scatter across shows, so episodes read best grouped by series and in order.
         async let episodes = items(
             itemService: itemService, userID: userID, personID: personID,
-            type: .episode, sortBy: "SeriesSortName,ParentIndexNumber,IndexNumber", sortOrder: "Ascending"
+            type: .episode, sort: [.seriesTitle, .parentIndex, .index], direction: .ascending
         )
         return await PersonLibraryResults(movies: movies, series: series, episodes: episodes)
     }
 
     private static func items(
-        itemService: JellyfinItemServiceProtocol,
+        itemService: ItemsBackend,
         userID: String,
         personID: String,
-        type: ItemType,
-        sortBy: String,
-        sortOrder: String
-    ) async -> [JellyfinItem] {
-        let query = ItemQuery(
-            includeItemTypes: [type],
-            sortBy: sortBy,
-            sortOrder: sortOrder,
-            limit: rowLimit,
+        type: MediaKind,
+        sort: [ItemSortKey],
+        direction: SortDirection
+    ) async -> [MediaItem] {
+        let query = MediaQuery(
+            kinds: [type],
+            sort: sort,
+            direction: direction,
+            page: .first(rowLimit),
             personIDs: [personID],
             // Asked for on the wire so the row limit is spent on titles the library actually holds.
             isMissing: type == .episode ? false : nil,
             // Card rows need image tags only; a tap re-fetches full fields in the detail view.
-            fields: JellyfinEndpoint.homeRowFields
+            fields: .row
         )
         let response = try? await itemService.getCollectionItems(userID: userID, query: query)
         return presentable(response?.items ?? [])
@@ -112,7 +112,7 @@ enum PersonLibrary {
     /// "In Your Library" has to mean it. A server with "display missing episodes" on lists episodes
     /// it holds no file for, and Jellyfin's `IsMissing` filter covers the missing ones but not the
     /// unaired ones, so the location decides here rather than the query (Sodalite#57).
-    static func presentable(_ items: [JellyfinItem]) -> [JellyfinItem] {
+    static func presentable(_ items: [MediaItem]) -> [MediaItem] {
         items.filter { !$0.isVirtual }
     }
 

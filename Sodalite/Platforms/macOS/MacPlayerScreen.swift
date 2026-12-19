@@ -29,6 +29,8 @@ struct MacPlayerScreen: View {
         ZStack {
             Color.black
             AetherPlayerSurface(engine: viewModel.player)
+                // Fill (Auto) greys out against the window it is shown in (Sodalite#118).
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewModel.pictureSurfaceSize = $0 }
             // The title bar is hidden, so the picture is the handle. A layer of its own, under the
             // chrome, so dragging never steals a press meant for the transport (Apple's Destination
             // Video sample layers it the same way).
@@ -69,8 +71,9 @@ struct MacPlayerScreen: View {
                     isLiveSession: viewModel.isLiveSession,
                     liveChannel: viewModel.liveChannel,
                     liveRoute: viewModel.liveRoute,
-                    liveStreamID: viewModel.activeLiveStreamID,
+                    liveStreamID: viewModel.activeLiveTuner?.rawValue,
                     playMethod: viewModel.activePlayMethod,
+                    isOnPlexRelay: viewModel.playsOverPlexRelay,
                     onClose: { viewModel.showStatsOverlay = false }
                 )
             }
@@ -115,6 +118,11 @@ struct MacPlayerScreen: View {
         .tint(theme.palette.control.color)
         .onChange(of: viewModel.isLoading) { _, loading in
             if !loading { fitWindow(to: viewModel.videoSize) }
+        }
+        .onChange(of: viewModel.serverEndedNotice) { _, notice in
+            guard let notice else { return }
+            close()
+            PlayerNotice.show(notice)
         }
         .onChange(of: controlsVisible) { _, visible in
             setWindowChromeVisible(visible)

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CoreGraphics
 import AetherEngine
 @testable import Sodalite
 
@@ -8,15 +9,14 @@ import AetherEngine
 @MainActor
 struct PlayerSessionStateTests {
 
-    private func episode(_ id: String) throws -> JellyfinItem {
-        try JSONDecoder().decode(
-            JellyfinItem.self,
+    private func episode(_ id: String) throws -> MediaItem {
+        try JSONDecoder().decodeJellyfinItem(
             from: Data(#"{"Id":"\#(id)","Name":"\#(id)","Type":"Episode","RunTimeTicks":36000000000}"#.utf8))
     }
 
     private func makeViewModel(
         _ service: RecordingPlaybackService = RecordingPlaybackService(),
-        item: JellyfinItem, preferredMediaSourceID: String? = nil
+        item: MediaItem, preferredMediaSourceID: String? = nil
     ) -> PlayerViewModel {
         PlayerViewModel(
             item: item, startFromBeginning: false, playbackService: service, userID: "user",
@@ -24,11 +24,11 @@ struct PlayerSessionStateTests {
             preferredMediaSourceID: preferredMediaSourceID)
     }
 
-    private func stream(_ index: Int, language: String = "eng", external: Bool = false) -> MediaStream {
-        MediaStream(index: index, type: .subtitle, codec: "subrip", language: language,
+    private func stream(_ index: Int, language: String = "eng", external: Bool = false) -> MediaTrack {
+        MediaTrack(index: index, kind: .subtitle, codec: "subrip", language: language,
                     displayTitle: nil, title: nil, isDefault: nil, isForced: nil,
                     isExternal: external, height: nil, width: nil, channels: nil,
-                    videoRange: nil, videoRangeType: nil, averageFrameRate: nil,
+                    dynamicRange: nil, averageFrameRate: nil,
                     realFrameRate: nil, profile: nil, bitRate: nil, dvProfile: nil)
     }
 
@@ -36,9 +36,10 @@ struct PlayerSessionStateTests {
         SubtitleCue(id: id, startTime: 0, endTime: 5, body: .text("line \(id)"))
     }
 
-    private func segment(_ type: SegmentType) throws -> MediaSegment {
-        try JSONDecoder().decode(MediaSegment.self, from: Data(
-            #"{"Id":"s","ItemId":"x","Type":"\#(type.rawValue)","StartTicks":0,"EndTicks":10}"#.utf8))
+    private func segment(_ type: String) throws -> Range<Duration> {
+        let wire = try JSONDecoder().decode(MediaSegment.self, from: Data(
+            #"{"Id":"s","ItemId":"x","Type":"\#(type)","StartTicks":0,"EndTicks":10}"#.utf8))
+        return Duration(jellyfinTicks: wire.startTicks)..<Duration(jellyfinTicks: wire.endTicks)
     }
 
     // MARK: - The reset
@@ -51,6 +52,7 @@ struct PlayerSessionStateTests {
         vm.activeSubtitleIndex = 3
         vm.activeSubtitleCodec = "srt"
         vm.subtitleCues = [cue(1)]
+        vm.subtitleLoadingHintVisible = true
         vm.activeSecondarySubtitleIndex = 4
         vm.secondarySubtitleCues = [cue(2)]
         vm.activeAudioIndex = 1
@@ -59,16 +61,31 @@ struct PlayerSessionStateTests {
         vm.resumeOverrideSeconds = 30
         vm.outageResumeSeconds = 40
         vm.serverConfirmedUnreachable = true
-        vm.introSegment = try segment(.intro)
-        vm.commercialSegments = [try segment(.commercial)]
+        vm.introSegment = try segment("Intro")
+        vm.commercialSegments = [try segment("Commercial")]
         vm.didAutoSkipCurrentIntro = true
         vm.hasStartedPlaying = true
         vm.hasReportedStart = true
-        vm.resumePositionTicks = 99
+        vm.resumePosition = Duration(jellyfinTicks: 99)
         vm.playbackTime = 120
         vm.nextEpisodeCountdown = 3
         vm.remainingSeconds = 2100
         vm.remainingSampledAt = Date()
+        vm.detectedPictureArea = .fullFrame
+        vm.pictureAreaScanState = .finished
+        vm.streamTimeline = StreamTimeline(origin: .seconds(600), isGrowing: true, itemDuration: nil)
+        vm.routeSubtitleMethod = .transcode
+        vm.openedRoute = PlaybackRoute(url: URL(string: "http://10.0.0.5:32400/video/:/transcode/universal/start.m3u8")!,
+                                       method: .directStream, servesHLSPlaylist: true)
+        #expect(vm.lastRouteServesHLSPlaylist)
+        vm.recoversLostSession = true
+        vm.pausesAfterReopen = true
+        vm.lostRecoveriesThisItem = 1
+        vm.lostRecoveriesThisLaunch = 2
+        vm.burnedSubtitleIndex = 3
+        vm.burnReopenAfterLoad = true
+        _ = vm.playbackSession
+        #expect(vm.currentPlaybackSession != nil)
 
         vm.resetSessionState(.itemSwitch(to: try episode("e2")))
 
@@ -78,6 +95,7 @@ struct PlayerSessionStateTests {
         #expect(vm.activeSubtitleIndex == nil)
         #expect(vm.activeSubtitleCodec == nil)
         #expect(vm.subtitleCues.isEmpty)
+        #expect(vm.subtitleLoadingHintVisible == false)
         #expect(vm.activeSecondarySubtitleIndex == nil)
         #expect(vm.secondarySubtitleCues.isEmpty)
         #expect(vm.activeAudioIndex == nil)
@@ -91,14 +109,56 @@ struct PlayerSessionStateTests {
         #expect(vm.didAutoSkipCurrentIntro == false)
         #expect(vm.hasStartedPlaying == false)
         #expect(vm.hasReportedStart == false)
-        #expect(vm.resumePositionTicks == 0)
+        #expect(vm.resumePosition == Duration(jellyfinTicks: 0))
         #expect(vm.playbackTime == 0)
         #expect(vm.nextEpisodeCountdown == 10)
         #expect(vm.remainingSeconds == 0)
         #expect(vm.remainingSampledAt == nil)
+        #expect(vm.detectedPictureArea == nil)
+        // The outgoing episode's area keeps the zoom across the swap until the new scan answers.
+        #expect(vm.provisionalPictureArea == .fullFrame)
+        #expect(vm.pictureAreaScanState == .idle)
+        #expect(vm.pictureAreaTask == nil)
+        #expect(vm.currentPlaybackSession == nil)
+        #expect(vm.streamTimeline == nil)
+        #expect(vm.routeSubtitleMethod == nil)
+        #expect(vm.openedRoute == nil, "a refusal is read against the route that is playing")
+        #expect(!vm.lastRouteServesHLSPlaylist, "an audio pick before the next route lands switches the engine track")
+        #expect(!vm.recoversLostSession)
+        #expect(!vm.pausesAfterReopen)
+        #expect(vm.lostRecoveriesThisItem == 0)
+        #expect(vm.lostRecoveriesThisLaunch == 2, "the launch's budget outlives an item switch")
+        #expect(vm.burnedSubtitleIndex == nil, "the next item's stream burns nothing")
+        #expect(!vm.burnReopenAfterLoad)
     }
 
     /// PCORE-203: the engine drops the secondary line on every load; the view model must too.
+    /// Sodalite#118 review: a same-item reload (outage retry, rung switch) used to leave a finished
+    /// scan task behind, and its `pictureAreaTask == nil` guard refused every later scan.
+    @Test func aSameItemReloadStopsTheScanAndKeepsTheArea() throws {
+        let vm = makeViewModel(item: try episode("e1"))
+        let scope = PictureArea(rect: CGRect(x: 0, y: 0.128, width: 1, height: 0.744), snappedRatio: 2.39)
+        vm.detectedPictureArea = scope
+        vm.pictureAreaScanState = .scanning
+        vm.pictureAreaTask = Task {}
+        vm.streamTimeline = StreamTimeline(origin: .seconds(600), isGrowing: true, itemDuration: nil)
+        vm.burnedSubtitleIndex = 3
+        vm.burnReopenAfterLoad = true
+        vm.openedRoute = PlaybackRoute(url: URL(string: "http://10.0.0.5:32400/video/:/transcode/universal/start.m3u8")!,
+                                       method: .directStream, servesHLSPlaylist: true)
+        _ = vm.playbackSession
+        #expect(vm.currentPlaybackSession != nil)
+        vm.resetSessionState(.sameItemReload)
+        #expect(vm.burnedSubtitleIndex == 3, "the reload asks the server to burn it again")
+        #expect(vm.lastRouteServesHLSPlaylist, "an audio pick during the reopen still goes to the server")
+        #expect(!vm.burnReopenAfterLoad, "the replaced load's reopen is not this one's")
+        #expect(vm.currentPlaybackSession == nil)
+        #expect(vm.streamTimeline == nil, "the next route brings its own")
+        #expect(vm.pictureAreaTask == nil)
+        #expect(vm.pictureAreaScanState == .idle)
+        #expect(vm.detectedPictureArea == scope)
+    }
+
     @Test func aReloadOfTheSameItemClearsBothSubtitlePicksAndKeepsTheItem() throws {
         let vm = makeViewModel(item: try episode("e1"))
         vm.subtitleStreams = [stream(3), stream(4)]
@@ -142,17 +202,17 @@ struct PlayerSessionStateTests {
 
     @Test func restartingFromTheBeginningReportsZeroNotTheSessionStartPosition() throws {
         let vm = makeViewModel(item: try episode("e1"))
-        vm.resumePositionTicks = 24_000_000_000
+        vm.resumePosition = Duration(jellyfinTicks: 24_000_000_000)
         vm.playbackTime = 3000
         vm.restartFromBeginning()
-        #expect(vm.currentPositionTicks == 0)
+        #expect(vm.currentPosition == Duration(jellyfinTicks: 0))
     }
 
     @Test func aStopBeforeTheFirstFrameStillFallsBackToTheResumePoint() throws {
         let vm = makeViewModel(item: try episode("e1"))
-        vm.resumePositionTicks = 24_000_000_000
+        vm.resumePosition = Duration(jellyfinTicks: 24_000_000_000)
         vm.playbackTime = 0
-        #expect(vm.currentPositionTicks == 24_000_000_000)
+        #expect(vm.currentPosition == Duration(jellyfinTicks: 24_000_000_000))
     }
 
     // MARK: - PCORE-206 / R204

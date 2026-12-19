@@ -5,18 +5,17 @@ import AetherEngine
 import UIKit
 #endif
 
-/// One theme song, ready to stream.
-struct ThemeSongTarget: Equatable, Sendable {
-    let songID: String
-    let url: URL
-}
-
 /// Where a theme song is heard. `AVThemeSongOutput` in the app, a recorder in tests.
 @MainActor
 protocol ThemeSongOutput: AnyObject {
     var currentSongID: String? { get }
     func play(_ target: ThemeSongTarget)
     func stop()
+    func volumeDidChange()
+}
+
+extension ThemeSongOutput {
+    func volumeDidChange() {}
 }
 
 /// Sodalite#219: plays the theme song of the detail page on top, opt in per profile.
@@ -106,6 +105,11 @@ final class ThemeSongPlayer {
     func resume() {
         isSilenced = false
         evaluate()
+    }
+
+    /// The level setting changed: a song that plays follows it without starting over.
+    func volumeDidChange() {
+        output.volumeDidChange()
     }
 
     /// Re-checks against the switch and the blockers, after the setting changed or playback ended.

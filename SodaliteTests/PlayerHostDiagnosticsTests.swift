@@ -6,14 +6,15 @@ import AetherEngine
 @MainActor
 struct PlayerHostDiagnosticsTests {
     private func makeHost(_ mode: PlayerPresentationMode) throws -> PlayerHostController {
-        let channel = JellyfinChannel(id: "c", name: "c", channelNumber: nil, imageTags: nil, currentProgram: nil, userData: nil)
+        let channel = Channel(id: "c", name: "c", channelNumber: nil, currentProgram: nil)
+        let recording = RecordingPlaybackService()
         let vm = PlayerViewModel(
-            item: JellyfinItem(liveChannel: channel, program: nil),
+            item: MediaItem(liveChannel: channel, program: nil),
             startFromBeginning: true,
-            playbackService: RecordingPlaybackService(),
+            playbackService: recording,
             userID: "user",
             preferences: PlaybackPreferences(store: UserDefaults(suiteName: "test.hostdiag.\(UUID())")!),
-            isLiveSession: true, liveChannel: channel,
+            isLiveSession: true, liveChannel: channel, livePlayback: recording,
             engine: try AetherEngine(), sharedOutputRole: .primary)
         return PlayerHostController(viewModel: vm, theme: .default, mode: mode, onDismiss: {})
     }

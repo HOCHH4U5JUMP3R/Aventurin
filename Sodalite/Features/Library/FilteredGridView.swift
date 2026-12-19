@@ -6,12 +6,12 @@ enum WatchStatusFilter: String, CaseIterable, Hashable {
     case unwatched
     case watched
 
-    /// Jellyfin `Filters` value, nil for the unfiltered default.
-    var jellyfinFilter: String? {
+    /// The state filter the watch control asks for, nil for the unfiltered default.
+    var itemState: ItemStateFilter? {
         switch self {
         case .all: nil
-        case .unwatched: "IsUnplayed"
-        case .watched: "IsPlayed"
+        case .unwatched: .unplayed
+        case .watched: .played
         }
     }
 
@@ -22,6 +22,24 @@ enum WatchStatusFilter: String, CaseIterable, Hashable {
         case .watched: "library.filter.watched"
         }
     }
+
+    var systemImage: String {
+        switch self {
+        case .all: "eye"
+        case .unwatched: "circle"
+        case .watched: "checkmark.circle"
+        }
+    }
+}
+
+private extension View {
+    func headerInsets(metrics: LayoutMetrics, railClearance: CGFloat) -> some View {
+        self
+            .padding(.horizontal, metrics.gridInset)
+            // The rail runs the full height, so the header keeps out of it too.
+            .padding(.trailing, railClearance)
+            .padding(.top, 20)
+    }
 }
 
 struct FilteredGridView: View {
@@ -31,22 +49,23 @@ struct FilteredGridView: View {
     /// The item's own server in a combined Home, the active one otherwise (Sodalite#85).
     private var session: ServerSession { serverSessionOverride ?? dependencies.sessionRegistry.active }
     private var sessionUserID: String? { session.isActive ? appState.activeUser?.id : session.userID }
-    @State private var items: [JellyfinItem]
+    @State private var items: [MediaItem]
     @State private var isLoading: Bool
-    @State private var selectedItem: JellyfinItem?
+    @State private var selectedItem: MediaItem?
     /// How `selectedItem` opens: a card's Play opens its detail page straight into the player.
     @State private var selectedPlays = false
     @State private var selectedPlaysFromBeginning = false
     /// A folder tapped in a folder-browsed library; opens its own grid one level down (Sodalite#180).
-    @State private var selectedFolder: JellyfinItem?
+    @State private var selectedFolder: MediaItem?
     @State private var showPlayer = false
-    @State private var playItem: JellyfinItem?
-    @State private var playQueue: [JellyfinItem] = []
+    @State private var playItem: MediaItem?
+    @State private var playQueue: [MediaItem] = []
     @State private var watchFilter: WatchStatusFilter = .all
     /// Hydrated from LibrarySortStore in init, not .task: the cache hydration below depends on it (a
     /// non-default sort must not paint the cached default order), and .task runs a frame too late.
     @State private var sort: LibrarySort
     @State private var showSortSheet = false
+    @State private var showWatchFilterSheet = false
     /// The filter menu (Sodalite#252). Not remembered, like the watch choice: a library opens
     /// unfiltered. The panel edits `filterDraft` and the grid adopts it when the panel closes, so
     /// ticking five boxes reloads once.
@@ -67,7 +86,7 @@ struct FilteredGridView: View {
     @State private var storeKey: ReloadKey?
     /// Alphabet rail (Sodalite#86): letter to slot, against the same query the grid pages.
     @State private var resolver: AlphabetJumpResolver?
-    @State private var railBaseQuery: ItemQuery?
+    @State private var railBaseQuery: MediaQuery?
     @State private var jumpTask: Task<Void, Never>?
     @State private var gridLetter: String?
     @State private var rejectedLetter: (letter: String, attempt: Int)?
@@ -91,7 +110,7 @@ struct FilteredGridView: View {
     @State private var didPaginate = false
 
     let title: String
-    let query: ItemQuery
+    let query: MediaQuery
     /// TMDB watch-provider id: after the studio filter resolves, augment with Jellyseerr's "streaming now" list so studio-tag-less titles surface under their service (Modern Family on Disney+).
     let smartProviderID: Int?
     let smartProviderRegion: String?
@@ -101,26 +120,42 @@ struct FilteredGridView: View {
     /// tiles pass nil: their list is merged client-side from two phases, so a server sort would only
     /// order half of it.
     let sortScope: LibrarySortScope?
+    /// The order the grid opens in until the profile picks another, and the only order it caches.
+    /// Title A-Z everywhere except behind a Home row's Show All, which keeps the row's order
+    /// (Sodalite#258).
+    let defaultSort: LibrarySort
     /// Playlists grid only: Jellyfin answers IncludeItemTypes=Playlist with audio and video playlists
     /// alike, and `MediaType` on a Playlist is a computed property, so no server-side filter holds
     /// across versions (Sodalite#73). A music playlist has no detail screen to open, so it is dropped
     /// here instead. nil-tolerant: an unknown media type stays visible.
     let hidesAudioPlaylists: Bool
+    /// Behind a Recently Released row: entries the library lists without a file have nothing to play,
+    /// and the row drops them too (`HomeReleaseRowQuery.airedOnly`).
+    let hidesVirtualItems: Bool
     /// A combined Home's servers, active first; with more than one the grid pages through all of
     /// them (Sodalite#85). nil or one entry keeps the single-server path.
     let sources: [HomeSource]?
     /// The root of a pinned library's tab (tvOS) rather than a screen opened from Home: the shell
     /// bar stays, and there is nothing to go back to.
     let isTabRoot: Bool
+    /// A notification that changes what this grid lists: the Favorites tab reloads on a favorite
+    /// added or removed anywhere (Sodalite#270). The reload keeps the grid and its focus, it runs the
+    /// same load as a return to the page.
+    let reloadsOn: Notification.Name?
+    @State private var externalReloads = 0
     @State private var mergedGrid = MergedGridState()
     /// A combined provider grid whose secondary dropped out this round: shown, never cached.
     @State private var combinedIncomplete = false
     private var isMerged: Bool { (sources?.count ?? 0) > 1 }
-    /// Every grid that pages one server's list: fixed slots, a page fetched where it is looked at.
-    private var usesSparseGrid: Bool { Self.usesSparseGrid(sources: sources, smartProviderID: smartProviderID, query: query) }
-    private static func usesSparseGrid(sources: [HomeSource]?, smartProviderID: Int?, query: ItemQuery) -> Bool {
-        (sources?.count ?? 0) <= 1 && smartProviderID == nil && query.limit != nil
+    private var paging: LibraryGridPaging {
+        LibraryGridPaging.mode(sources: sources, smartProviderID: smartProviderID, query: query, capabilities: session.capabilities)
     }
+    /// Every grid that pages one server's list by offset: fixed slots, a page fetched where it is looked at.
+    private var usesSparseGrid: Bool { paging == .sparse }
+    /// Set while a grid pages forward by cursor; nil on every other grid.
+    @State private var cursorPager: CursorGridPager?
+    /// The key the cursor pager was built under, so a reload under the same key refills the grid.
+    @State private var cursorPagerKey: ReloadKey?
     /// One level of a folder tree (Sodalite#180): only `MyMediaLibraries.folderQuery` asks non-recursively.
     private var browsesFolders: Bool { !query.recursive }
     /// Home videos are 16:9 stills, so a folder grid lays out wide cards. Anything else takes the
@@ -135,47 +170,55 @@ struct FilteredGridView: View {
     }
     /// `style` is read once per body by the caller: `cardStyle` walks 60 items, and calling it per
     /// cell made every focus move cost a few thousand style lookups (BRW-209).
-    private func gridImageURL(for item: JellyfinItem, style: MediaCardStyle) -> URL? {
-        if browsesFolders { return dependencies.jellyfinImageService.folderBrowseArtworkURL(for: item) }
-        return dependencies.jellyfinImageService.posterURL(for: item, maxWidth: ArtworkShape.imageWidth(for: style))
+    private func gridImageURL(for item: MediaItem, style: MediaCardStyle) -> URL? {
+        if browsesFolders { return dependencies.artworkService.folderBrowseArtworkURL(for: item) }
+        return dependencies.artworkService.posterURL(for: item, maxWidth: ArtworkShape.imageWidth(for: style))
     }
 
     init(
         title: String,
-        query: ItemQuery,
+        query: MediaQuery,
         smartProviderID: Int? = nil,
         smartProviderRegion: String? = nil,
         cacheScope: FilterCacheScope? = nil,
         sortScope: LibrarySortScope? = nil,
+        defaultSort: LibrarySort = .default,
         hidesAudioPlaylists: Bool = false,
+        hidesVirtualItems: Bool = false,
         sources: [HomeSource]? = nil,
-        isTabRoot: Bool = false
+        isTabRoot: Bool = false,
+        reloadsOn: Notification.Name? = nil
     ) {
         self.isTabRoot = isTabRoot
+        self.reloadsOn = reloadsOn
         self.title = title
         self.query = query
         self.smartProviderID = smartProviderID
         self.smartProviderRegion = smartProviderRegion
         self.cacheScope = cacheScope
         self.sortScope = sortScope
+        self.defaultSort = defaultSort
         self.hidesAudioPlaylists = hidesAudioPlaylists
+        self.hidesVirtualItems = hidesVirtualItems
         self.sources = sources
-        let storedSort = sortScope.map(LibrarySortStore.sort) ?? .default
+        let storedSort = sortScope.map { LibrarySortStore.sort($0, fallback: defaultSort) } ?? defaultSort
         _sort = State(initialValue: storedSort)
         // Hydrate from FilterCache in init so the first render paints the cached grid; doing it in .task means a frame with isLoading=true first (the brief loading flash on every tap).
         // Only the default sort: the cache holds one order per key, so a custom sort would paint the
         // alphabetical list and then reshuffle it once the fetch lands.
-        let sparse = Self.usesSparseGrid(sources: sources, smartProviderID: smartProviderID, query: query)
-        if storedSort == .default,
+        // The session and its capabilities are not in reach yet, so a grid that turns out to page by
+        // cursor takes the seed out of the store when it loads.
+        let sparse = LibraryGridPaging.pagesOneServer(sources: sources, smartProviderID: smartProviderID, query: query)
+        if storedSort == defaultSort,
            let scope = cacheScope,
            let cached = FilterCache.shared.homeFilterItems(filterKey: scope.key, identity: scope.identity),
            !cached.isEmpty {
             _items = State(initialValue: sparse ? [] : cached)
-            _store = State(initialValue: SparseGridStore(pageSize: query.limit ?? 50, seed: sparse ? cached : []))
+            _store = State(initialValue: SparseGridStore(pageSize: query.page.limit ?? 50, seed: sparse ? cached : []))
             _isLoading = State(initialValue: false)
         } else {
             _items = State(initialValue: [])
-            _store = State(initialValue: SparseGridStore(pageSize: query.limit ?? 50))
+            _store = State(initialValue: SparseGridStore(pageSize: query.page.limit ?? 50))
             _isLoading = State(initialValue: true)
         }
     }
@@ -184,84 +227,13 @@ struct FilteredGridView: View {
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
 
     var body: some View {
-        Group {
+        // The page width for the cards' fit comes from here: a GeometryReader takes the space it is
+        // offered and never grows with what it holds, so a width caught mid-transition cannot size
+        // the cards, widen the scroll view and keep itself (see `MyMediaTabView.content`).
+        GeometryReader { geometry in
             ScrollView {
                 VStack {
-                    Text(title)
-                        .font(.title3)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, metrics.gridInset)
-                        .padding(.top, 20)
-
-                    // Watch-status filter (Sodalite#17). Native segmented
-                    // control per the app's section-picker convention
-                    // (Catalog tabs, Live TV Guide/Recordings).
-                    Picker("", selection: $watchFilter) {
-                        ForEach(WatchStatusFilter.allCases, id: \.self) { filter in
-                            Text(filter.localizedTitle).tag(filter)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, metrics.gridInset)
-                    // The rail runs the full height, so the header keeps out of it too.
-                    .padding(.trailing, showsRail ? Self.railClearance : 0)
-                    .padding(.top, 8)
-
-                    HStack {
-                        GlassActionButton(
-                            title: "action.shuffle",
-                            systemImage: "shuffle",
-                            action: {
-                                guard let userID = sessionUserID else { return }
-                                // Draws from what the filter menu leaves, not the whole library.
-                                guard let base = menuNarrowed(query, serverID: serverKey) else { return }
-                                // Shows libraries shuffle episodes across the whole
-                                // library; everything else keeps its own item types.
-                                var types = query.includeItemTypes ?? [.movie]
-                                let showsSeries = types.contains(.series)
-                                if showsSeries { types = [.episode] }
-                                if browsesFolders { types = [.video] }
-                                let throughSeries = showsSeries && !filterSelection.isEmpty
-                                Task {
-                                    let queue = throughSeries
-                                        ? await VideoShuffleQueue.buildFromSeries(
-                                            seriesQuery: base, service: session.libraryService, userID: userID)
-                                        : await VideoShuffleQueue.build(
-                                            parentID: query.parentID,
-                                            baseQuery: base,
-                                            itemTypes: types,
-                                            service: session.libraryService,
-                                            userID: userID
-                                        )
-                                    guard let first = queue.first else { return }
-                                    playItem = first
-                                    playQueue = queue
-                                    showPlayer = true
-                                }
-                            }
-                        )
-                        if sortScope != nil {
-                            GlassActionButton(
-                                title: "library.sort.action",
-                                systemImage: "arrow.up.arrow.down",
-                                action: { showSortSheet = true }
-                            )
-                        }
-                        // On every grid, streaming tiles included: their two phases are both
-                        // narrowed, unlike a sort, which could only order one of them.
-                        GlassActionButton(
-                            title: "library.filter.title",
-                            systemImage: "line.3.horizontal.decrease",
-                            subtitle: filterSelection.isEmpty ? nil : String(filterSelection.activeCount),
-                            action: openFilterMenu
-                        )
-                        Spacer()
-                    }
-                    .padding(.horizontal, metrics.gridInset)
-                    .padding(.trailing, showsRail ? Self.railClearance : 0)
-                    .padding(.top, 8)
-
+                    header
                     if isLoading {
                         VStack(spacing: 16) {
                             ProgressView()
@@ -314,6 +286,9 @@ struct FilteredGridView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 400)
+                        // The button sits centred under a left-aligned action row, and Down from
+                        // there only looks straight below. A full-width section catches the move.
+                        .focusSectionCompat()
                     } else {
                         let style = cardStyle
                         LazyVGrid(columns: [
@@ -340,7 +315,8 @@ struct FilteredGridView: View {
                                         item: item,
                                         imageURL: gridImageURL(for: item, style: style),
                                         style: style,
-                                        isFocused: focusedItemID == item.originKey
+                                        isFocused: focusedItemID == item.originKey,
+                                        fitWidth: cardFitWidth
                                     )
                                 }
                                 .buttonStyle(GridCardButtonStyle())
@@ -359,6 +335,9 @@ struct FilteredGridView: View {
                             gridGeometry.columnMinimum = columnMinimum
                             gridGeometry.spacing = metrics.gridSpacing
                         }
+                        // A title has its column to itself here, so it gets two lines before it is
+                        // cut ("Another Cinderell…" in one, UI round 2026-12-13).
+                        .environment(\.mediaCardTitleLines, 2)
                         .padding(.horizontal, metrics.gridInset)
                         .padding(.trailing, showsRail ? Self.railClearance : 0)
                         .padding(.vertical, 40)
@@ -389,6 +368,7 @@ struct FilteredGridView: View {
                 .hidesSystemScrollIndex(showsRail)
             }
             .scrollPosition($scrollPosition)
+            .onChange(of: geometry.size.width, initial: true) { _, width in pageWidth = width }
             .overlay(alignment: .trailing) {
                 if showsRail { rail }
             }
@@ -405,8 +385,9 @@ struct FilteredGridView: View {
                     isPresented: $showPlayer,
                     item: showPlayer ? playItem : nil,
                     startFromBeginning: true,
-                    playbackService: session.playbackService,
-                    itemService: session.itemService,
+                    playbackService: session.backend.playback,
+                    backend: session.backend,
+                    itemService: session.backend.items,
                     userID: userID,
                     preferences: dependencies.playbackPreferences,
                     trackMemory: dependencies.trackSelectionMemory,
@@ -441,6 +422,15 @@ struct FilteredGridView: View {
             .detailCoverPush()
             .hidesShellTabBar(isTabRoot)
         }
+        .menuPresentation(isPresented: $showWatchFilterSheet) {
+            WatchFilterSheet(
+                selection: watchFilter,
+                tintColor: dependencies.appearancePreferences.effectiveTint(
+                    isSupporter: dependencies.storeKitService.isSupporter
+                ),
+                onSelect: { watchFilter = $0 }
+            )
+        }
         .menuPresentation(isPresented: $showSortSheet) {
             LibrarySortSheet(
                 selection: sort,
@@ -468,7 +458,8 @@ struct FilteredGridView: View {
                 isLoadingFacets: facetsLoading,
                 tintColor: dependencies.appearancePreferences.effectiveTint(
                     isSupporter: dependencies.storeKitService.isSupporter
-                )
+                ),
+                offersFavorites: sources.map(FavoritesAvailability.offers) ?? session.capabilities.favorites
             )
         }
         // The fix for an off-network server, offered where the failure is (Sodalite#122).
@@ -526,14 +517,17 @@ struct FilteredGridView: View {
                 loadFailed = false
                 isLoading = false
                 // Same rule as before: only the unfiltered default order feeds init hydration.
-                if let scope = cacheScope, watchFilter == .all, filterSelection.isEmpty, sort == .default {
+                if let scope = cacheScope, watchFilter == .all, filterSelection.isEmpty, sort == defaultSort {
                     FilterCache.shared.setHomeFilterItems(
                         browsable(page), filterKey: scope.key, identity: scope.identity
                     )
                 }
             }
         }
-        .task(id: reloadKey) {
+        .onReceive(NotificationCenter.default.publisher(for: reloadsOn ?? Self.neverPosted)) { _ in
+            externalReloads &+= 1
+        }
+        .task(id: LoadTrigger(key: reloadKey, external: externalReloads)) {
             await loadItems()
             // No forced first-item focus: the Picker (always rendered) plus each state's own focusable anchor means back never closes the app. Nudging to item 0 was harmful: a Picker switch clears items, dropping focusedItemID to nil, and this keyed task would yank focus off the Picker mid-browse.
         }
@@ -555,7 +549,24 @@ struct FilteredGridView: View {
     /// Decided from the cached seed too, so a revisit draws the rail and its clearance from the
     /// first frame (Sodalite#203); `land` is what waits for the server total.
     private var showsRail: Bool {
-        AlphabetIndex.showsRail(sortKey: sort.key, total: usesSparseGrid ? store.slots.count : items.count)
+        LibraryGridPaging.showsRail(
+            mode: paging, capabilities: session.capabilities, sortKey: sort.key,
+            total: usesSparseGrid ? store.slots.count : items.count
+        )
+    }
+
+    /// The page's width, from the GeometryReader around the scroll view, never read off the grid:
+    /// a grid whose cards spill over their columns grows, and a width measured on it would keep
+    /// the spill.
+    @State private var pageWidth: CGFloat = 0
+
+    /// What one column of the grid is wide, the `.adaptive` rule over the width the paddings leave.
+    /// nil before the page is measured.
+    private var cardFitWidth: CGFloat? {
+        let width = pageWidth - 2 * metrics.gridInset - (showsRail ? Self.railClearance : 0)
+        let columns = GridScrollGeometry.columns(width: width, minimum: columnMinimum, spacing: metrics.gridSpacing)
+        guard columns > 0 else { return nil }
+        return ((width - CGFloat(columns - 1) * metrics.gridSpacing) / CGFloat(columns)).rounded(.down)
     }
 
     /// Measured against the grid's own width, which already excludes the rail's clearance, so the
@@ -702,8 +713,8 @@ struct FilteredGridView: View {
         usesSparseGrid ? store.visibleIndices.isEmpty : items.isEmpty
     }
 
-    private func open(_ item: JellyfinItem) {
-        if item.type == .folder {
+    private func open(_ item: MediaItem) {
+        if item.kind == .folder {
             selectedFolder = item
         } else {
             selectedPlays = false
@@ -721,14 +732,15 @@ struct FilteredGridView: View {
                     item: item,
                     imageURL: gridImageURL(for: item, style: style),
                     style: style,
-                    isFocused: focusedSlot == index
+                    isFocused: focusedSlot == index,
+                    fitWidth: cardFitWidth
                 )
             }
             .buttonStyle(GridCardButtonStyle())
             .focused($focusedSlot, equals: index)
             .mediaContextMenu(for: item) { open($0) }
         } else {
-            Button {} label: { PlaceholderCard(style: style, isFocused: focusedSlot == index) }
+            Button {} label: { PlaceholderCard(style: style, isFocused: focusedSlot == index, fitWidth: cardFitWidth) }
                 .buttonStyle(GridCardButtonStyle())
                 .focused($focusedSlot, equals: index)
         }
@@ -746,7 +758,7 @@ struct FilteredGridView: View {
     }
 
     /// Phase-1 (studio match), kept separate from `items` so the augment refresh rebuilds the merged grid without re-running the studio query.
-    @State private var studioItems: [JellyfinItem] = []
+    @State private var studioItems: [MediaItem] = []
 
     /// The resolved TMDB watch-provider augment (phase 2), reused on a reappear instead of
     /// re-running the 10 000-item scan (Sodalite#68, the biggest request the app makes) and the
@@ -754,7 +766,7 @@ struct FilteredGridView: View {
     /// this grid's own navigationDestination re-fires `.task(id: reloadKey)` with an unchanged key
     /// (the same quirk HomeView.swift:24 documents against), and the augment does not change between
     /// two detail visits, or across a sort change: only the watch filter narrows it.
-    @State private var cachedPhase2Items: [JellyfinItem] = []
+    @State private var cachedPhase2Items: [MediaItem] = []
     /// The narrowing `cachedPhase2Items` was resolved under; nil until the first resolve lands.
     @State private var phase2CacheFilter: Phase2Filter?
 
@@ -777,13 +789,129 @@ struct FilteredGridView: View {
 
     private var reloadKey: ReloadKey { ReloadKey(filter: watchFilter, menu: filterSelection, sort: sort) }
 
+    /// The keyed load's id: a new `reloadKey` resets the grid, an external reload under the same key
+    /// revalidates it in place (the same path as a return to the page).
+    private struct LoadTrigger: Equatable {
+        let key: ReloadKey
+        let external: Int
+    }
+
+    private static let neverPosted = Notification.Name("FilteredGridView.neverPosted")
+
     /// The single-server grid's key into `facets.byServer`.
     private var serverKey: String { session.server?.id ?? "" }
 
     /// `base` narrowed by the menu for one server; nil when that server cannot match at all.
-    private func menuNarrowed(_ base: ItemQuery, serverID: String) -> ItemQuery? {
+    private func menuNarrowed(_ base: MediaQuery, serverID: String) -> MediaQuery? {
         guard !filterSelection.isEmpty else { return base }
         return filterSelection.applied(to: base, facets: facets?.byServer[serverID])
+    }
+
+    /// Title and controls on one line, so the first row of posters starts right under them. The
+    /// title, a full-width watch filter and the button row used to take three lines, about 250 pt
+    /// of a 1080 pt screen, and the second row of posters was cut in half (Reddit feedback).
+    /// A phone has no room for one line, so it keeps the title above the controls.
+    @ViewBuilder
+    private var header: some View {
+        if hSizeClass == .compact {
+            VStack(alignment: .leading, spacing: 8) {
+                headerTitle
+                // Fixed-size pills cannot shrink, so a row wider than the screen pushed the whole
+                // page past both edges (TestFlight, 1.1.1 on an iPhone 15 in Portuguese). The
+                // collapsed row keeps only the watch filter's label.
+                ViewThatFits(in: .horizontal) {
+                    controls
+                    controls.environment(\.collapsesActionButtonLabel, true)
+                }
+            }
+            .headerInsets(metrics: metrics, railClearance: showsRail ? Self.railClearance : 0)
+        } else {
+            HStack(alignment: .center, spacing: 24) {
+                headerTitle
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                #if os(tvOS)
+                controls
+                    .collapsesActionButtonLabel()
+                #else
+                // A label that opens under focus never opens on a touch screen, so an iPad and a
+                // Mac keep theirs.
+                controls
+                #endif
+            }
+            .headerInsets(metrics: metrics, railClearance: showsRail ? Self.railClearance : 0)
+            // Up from any column lands on the controls, even from a poster far left of them.
+            .focusSectionCompat()
+        }
+    }
+
+    private var headerTitle: some View {
+        Text(title)
+            .font(.title3)
+            .fontWeight(.semibold)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The watch filter names its choice, the others show their glyph and open their label under
+    /// focus (Sodalite#17 for the watch filter, which used to be a segmented control of its own).
+    private var controls: some View {
+        HStack {
+            GlassActionButton(
+                title: watchFilter.localizedTitle,
+                systemImage: watchFilter.systemImage,
+                alwaysShowsLabel: true,
+                action: { showWatchFilterSheet = true }
+            )
+            .accessibilityHint(Text("library.watchFilter.title"))
+            GlassActionButton(title: "action.shuffle", systemImage: "shuffle", action: shuffle)
+            if sortScope != nil {
+                GlassActionButton(
+                    title: "library.sort.action",
+                    systemImage: "arrow.up.arrow.down",
+                    action: { showSortSheet = true }
+                )
+            }
+            // On every grid, streaming tiles included: their two phases are both
+            // narrowed, unlike a sort, which could only order one of them.
+            GlassActionButton(
+                title: "library.filter.title",
+                systemImage: "line.3.horizontal.decrease",
+                subtitle: filterSelection.isEmpty ? nil : String(filterSelection.activeCount),
+                // The count is the only sign a filter is on, so the collapsed row keeps it.
+                alwaysShowsLabel: !filterSelection.isEmpty,
+                action: openFilterMenu
+            )
+        }
+    }
+
+    private func shuffle() {
+        guard let userID = sessionUserID else { return }
+        // Draws from what the filter menu leaves, not the whole library.
+        guard let base = menuNarrowed(query, serverID: serverKey) else { return }
+        // Shows libraries shuffle episodes across the whole
+        // library; everything else keeps its own item types.
+        var types = query.kinds ?? [.movie]
+        let showsSeries = types.contains(.series)
+        if showsSeries { types = [.episode] }
+        if browsesFolders { types = [.video] }
+        let throughSeries = showsSeries && !filterSelection.isEmpty
+        Task {
+            let queue = throughSeries
+                ? await VideoShuffleQueue.buildFromSeries(
+                    seriesQuery: base, service: session.backend.library, userID: userID)
+                : await VideoShuffleQueue.build(
+                    parentID: query.parent,
+                    baseQuery: base,
+                    itemTypes: types,
+                    service: session.backend.library,
+                    userID: userID
+                )
+            guard let first = queue.first else { return }
+            playItem = first
+            playQueue = queue
+            showPlayer = true
+        }
     }
 
     private func openFilterMenu() {
@@ -799,13 +927,13 @@ struct FilteredGridView: View {
     private func loadFacets() async {
         facetsLoading = true
         defer { facetsLoading = false }
-        let scope = FacetScope(query: query)
+        let facetQuery = query
         if isMerged, let sources {
             var answers: [(serverID: String, facets: ServerFacets)] = []
             await withTaskGroup(of: (Int, ServerFacets?).self) { group in
                 for (index, source) in sources.enumerated() {
                     let run: @MainActor @Sendable () async -> ServerFacets? = {
-                        try? await source.libraryService.getFilterFacets(userID: source.userID, scope: scope)
+                        try? await source.libraryService.getFilterFacets(userID: source.userID, query: facetQuery)
                     }
                     let isActive = source.isActive
                     group.addTask {
@@ -822,15 +950,23 @@ struct FilteredGridView: View {
             return
         }
         guard let userID = sessionUserID,
-              let answer = try? await session.libraryService.getFilterFacets(userID: userID, scope: scope)
+              let answer = try? await session.backend.library.getFilterFacets(userID: userID, query: facetQuery)
         else { return }
         facets = LibraryFacets.merge([(serverKey, answer)])
     }
 
     /// Narrowing the server cannot express. On the sparse grid the same rule hides a slot instead
     /// (`SparseGridStore` keeps the server's count).
-    private func browsable(_ items: [JellyfinItem]) -> [JellyfinItem] {
-        hidesAudioPlaylists ? items.filter { !$0.isAudioPlaylist } : items
+    private func isHiddenItem(_ item: MediaItem) -> Bool {
+        Self.hides(item, audioPlaylists: hidesAudioPlaylists, virtualItems: hidesVirtualItems)
+    }
+
+    private static func hides(_ item: MediaItem, audioPlaylists: Bool, virtualItems: Bool) -> Bool {
+        (audioPlaylists && item.isAudioPlaylist) || (virtualItems && item.isVirtual)
+    }
+
+    private func browsable(_ items: [MediaItem]) -> [MediaItem] {
+        items.filter { !isHiddenItem($0) }
     }
 
     /// Whether a load can skip the 10 000-item scan and the Seerr watch-provider calls and reuse
@@ -850,8 +986,8 @@ struct FilteredGridView: View {
 
         // Watch-status filter applies server-side to BOTH phases (phase 1 + the full-library map phase 2 resolves against), so phase 2 can't re-introduce filtered-out items.
         var effectiveQuery = sort.applied(to: query)
-        if let filter = watchFilter.jellyfinFilter {
-            effectiveQuery.filters = [filter]
+        if let filter = watchFilter.itemState {
+            effectiveQuery.states = [filter]
         }
         // Not cached: the cache feeds the next first paint, which is always unfiltered.
         let isWatchFiltered = watchFilter != .all || !filterSelection.isEmpty
@@ -863,6 +999,16 @@ struct FilteredGridView: View {
             smartProviderID: smartProviderID, cacheFilter: phase2CacheFilter, currentFilter: phase2Filter
         )
 
+        if paging == .cursor {
+            // Same key: a reload in place (a favorite changed, the page came back). A cursor cannot
+            // start mid-list, so it reads as many items again as the grid held, or an unfavorite in
+            // the Favorites tab threw a grid scrolled five pages deep back to its first page.
+            let refill = cursorPagerKey == reloadKey ? items.count : 0
+            cursorPagerKey = reloadKey
+            await loadFirstCursorPage(query: watchAndSortQuery, userID: userID, generation: generation, refill: refill)
+            return
+        }
+
         if usesSparseGrid {
             // Same key: a reappear or a retry. Revalidate in place, even after a failure, so the grid
             // and its focus stay; counts may have moved (a title just watched under Unwatched).
@@ -871,27 +1017,29 @@ struct FilteredGridView: View {
                 resolver?.reset()
                 return
             }
-            let service = session.libraryService
+            let service = session.backend.library
             let seed = storeKey == nil ? store.loadedItems : []
             storeKey = reloadKey
             guard let effectiveQuery = menuNarrowed(watchAndSortQuery, serverID: serverKey) else {
                 // Nothing in this library can match (a picked genre it does not have).
-                store.start(fetch: { _, _ in JellyfinItemsResponse(items: [], totalRecordCount: 0) }, isHidden: { _ in false }, seed: [])
+                store.start(fetch: { _, _ in Page(items: [], total: 0) }, isHidden: { _ in false }, seed: [])
                 railBaseQuery = nil
                 return
             }
             railBaseQuery = effectiveQuery
             resolver = AlphabetJumpResolver(count: { query in
-                try await service.getItems(userID: userID, query: query).totalRecordCount
+                let page = try await service.getItems(userID: userID, query: query)
+                return page.total ?? page.items.count
             })
             store.start(
                 fetch: { [effectiveQuery] start, limit in
-                    var page = effectiveQuery
-                    page.startIndex = start
-                    page.limit = limit
-                    return try await service.getItems(userID: userID, query: page)
+                    var request = effectiveQuery
+                    request.page = .offset(start: start, limit: limit)
+                    return try await service.getItems(userID: userID, query: request)
                 },
-                isHidden: { [hidesAudioPlaylists] in hidesAudioPlaylists && $0.isAudioPlaylist },
+                isHidden: { [hidesAudioPlaylists, hidesVirtualItems] in
+                    Self.hides($0, audioPlaylists: hidesAudioPlaylists, virtualItems: hidesVirtualItems)
+                },
                 seed: seed
             )
             return
@@ -901,7 +1049,7 @@ struct FilteredGridView: View {
         if isMerged, smartProviderID == nil, let sources {
             let outcome = await mergedGrid.load(
                 sources: MergedPager.sources(from: sources) { menuNarrowed(watchAndSortQuery, serverID: $0.serverID) },
-                sort: sort, pageSize: query.limit ?? 50, filter: browsable)
+                sort: sort, pageSize: query.page.limit ?? 50, filter: browsable)
             guard !Task.isCancelled, generation == loadGeneration else { return }
             switch outcome {
             case .kept:
@@ -911,7 +1059,7 @@ struct FilteredGridView: View {
             case .replaced(let cacheable):
                 loadFailed = false
                 if items.map(\.originKey) != mergedGrid.items.map(\.originKey) { items = mergedGrid.items }
-                if cacheable, let scope = cacheScope, !isWatchFiltered, sort == .default {
+                if cacheable, let scope = cacheScope, !isWatchFiltered, sort == defaultSort {
                     FilterCache.shared.setHomeFilterItems(mergedGrid.items, filterKey: scope.key, identity: scope.identity)
                 }
             }
@@ -919,12 +1067,13 @@ struct FilteredGridView: View {
             return
         }
 
-        let phase1Response: JellyfinItemsResponse?
-        let allItems: [JellyfinItem]?
-        var combinedTmdbMap: [String: JellyfinItem]?
+        let phase1Response: Page<MediaItem>?
+        var phase1Cancelled = false
+        let allItems: [MediaItem]?
+        var combinedTmdbMap: [String: MediaItem]?
         if isMerged, let sources, smartProviderID != nil {
             // A combined Home's provider tile: both phases from every server (Sodalite#85).
-            let libraryQuery = ProviderMatchMerging.libraryScanQuery(watchFilter: watchFilter.jellyfinFilter)
+            let libraryQuery = ProviderMatchMerging.libraryScanQuery(watchFilter: watchFilter.itemState)
             let combined = await CombinedProviderMatch.fetch(
                 sources: sources,
                 studioQuery: { menuNarrowed(watchAndSortQuery, serverID: $0.serverID) },
@@ -938,26 +1087,31 @@ struct FilteredGridView: View {
             // nil = fetch failed/cancelled, distinct from "server empty": a failure must never replace the grid or persist into FilterCache as a valid empty (that poisoned the cache and killed instant-paint until the next pre-warm).
             let narrowedQuery = menuNarrowed(watchAndSortQuery, serverID: serverKey)
             let narrowedScan = menuNarrowed(
-                ProviderMatchMerging.libraryScanQuery(watchFilter: watchFilter.jellyfinFilter), serverID: serverKey
+                ProviderMatchMerging.libraryScanQuery(watchFilter: watchFilter.itemState), serverID: serverKey
             )
             // A menu this library cannot match is an empty answer, not a failure.
-            let noMatch = JellyfinItemsResponse(items: [], totalRecordCount: 0)
-            async let studioMatchTask: JellyfinItemsResponse? = { [narrowedQuery, noMatch] in
-                guard let narrowedQuery else { return noMatch }
-                return try? await session.libraryService.getItems(
-                    userID: userID, query: narrowedQuery
-                )
+            let noMatch = Page<MediaItem>(items: [], total: 0)
+            let library = session.backend.library
+            async let studioMatchTask: Result<Page<MediaItem>, any Error> = { [narrowedQuery, noMatch] in
+                guard let narrowedQuery else { return .success(noMatch) }
+                do {
+                    return .success(try await library.getItems(userID: userID, query: narrowedQuery))
+                } catch {
+                    return .failure(error)
+                }
             }()
 
-            async let allLibraryTask: [JellyfinItem]? = { [narrowedScan] in
+            async let allLibraryTask: [MediaItem]? = { [narrowedScan] in
                 guard smartProviderID != nil, !reusePhase2 else { return [] }
                 guard let narrowedScan else { return [] }
                 // Fetch the whole library in one shot, not per-id AnyProviderIdEquals lookups: robust against Jellyfin version quirks and amortised across every TMDB id.
-                return try? await session.libraryService.getItems(
+                return try? await library.getItems(
                     userID: userID, query: narrowedScan
                 ).items
             }()
-            phase1Response = await studioMatchTask
+            let studioMatch = await studioMatchTask
+            phase1Response = try? studioMatch.get()
+            if case .failure(let error) = studioMatch { phase1Cancelled = ErrorText.isCancellation(error) }
             allItems = await allLibraryTask
         }
 
@@ -966,7 +1120,8 @@ struct FilteredGridView: View {
 
         guard let phase1Response else {
             // Real failure: keep the cache-hydrated grid, surface error only when there's nothing to show.
-            loadFailed = items.isEmpty
+            // A cancelled request is no failure and shows none.
+            if !phase1Cancelled { loadFailed = items.isEmpty }
             isLoading = false
             return
         }
@@ -974,7 +1129,7 @@ struct FilteredGridView: View {
         let phase1 = browsable(phase1Response.items)
         studioItems = phase1
 
-        var tmdbMap: [String: JellyfinItem] = combinedTmdbMap ?? [:]
+        var tmdbMap: [String: MediaItem] = combinedTmdbMap ?? [:]
         if combinedTmdbMap == nil {
             tmdbMap = ProviderMatchMerging.tmdbMap(allItems ?? [])
         }
@@ -1015,8 +1170,8 @@ struct FilteredGridView: View {
             }
             isLoading = false
             // Cache only the unfiltered default order: it feeds init hydration (always .all, always
-            // Title A-Z) + empty-tile-hide counts, both needing the full library in the shipped order.
-            if let scope = cacheScope, !isWatchFiltered, sort == .default {
+            // the default sort) + empty-tile-hide counts, both needing the full library in the shipped order.
+            if let scope = cacheScope, !isWatchFiltered, sort == defaultSort {
                 FilterCache.shared.setHomeFilterItems(
                     phase1, filterKey: scope.key, identity: scope.identity
                 )
@@ -1026,12 +1181,13 @@ struct FilteredGridView: View {
 
     // MARK: - Pagination
 
-    /// More pages exist server-side. Only the merged grid paginates here: smart-provider grids are complete by construction, single-server grids fill slots.
+    /// More pages exist server-side. Only the merged grid and a cursor grid paginate here: smart-provider grids are complete by construction, single-server grids fill slots.
     private var canLoadMore: Bool {
-        isMerged && smartProviderID == nil && mergedGrid.hasMore
+        if paging == .cursor { return cursorPager?.hasMore == true }
+        return isMerged && smartProviderID == nil && mergedGrid.hasMore
     }
 
-    private func loadMoreIfNeeded(after item: JellyfinItem) {
+    private func loadMoreIfNeeded(after item: MediaItem) {
         guard canLoadMore, !isLoadingMore, !isLoading else { return }
         // Trigger within the last two rows so the next page lands before focus reaches the edge.
         guard let index = items.firstIndex(where: { $0.originKey == item.originKey }),
@@ -1040,9 +1196,13 @@ struct FilteredGridView: View {
         Task { await loadMore() }
     }
 
-    /// Only the merged grid still pages by cursor; the single-server grid fills slots (Sodalite#86).
+    /// Only the merged grid and a cursor grid page here; the single-server grid fills slots (Sodalite#86).
     private func loadMore() async {
         defer { isLoadingMore = false }
+        if paging == .cursor {
+            await loadNextCursorPage()
+            return
+        }
         guard isMerged, smartProviderID == nil else { return }
         let generation = loadGeneration
         guard await mergedGrid.loadMore(filter: browsable),
@@ -1051,11 +1211,50 @@ struct FilteredGridView: View {
         didPaginate = true
     }
 
+    /// A server without offsets: the first page now, the rest as the grid scrolls. Nothing is
+    /// cached, and a reappear reads the list again from its start.
+    private func loadFirstCursorPage(query: MediaQuery, userID: String, generation: Int, refill: Int = 0) async {
+        // The seed init put into the store paints until the first page lands.
+        if items.isEmpty, !store.loadedItems.isEmpty { items = store.loadedItems }
+        guard let narrowed = menuNarrowed(query, serverID: serverKey) else {
+            cursorPager = nil
+            items = []
+            isLoading = false
+            return
+        }
+        let pager = CursorGridPager(library: session.backend.library, userID: userID, query: narrowed)
+        cursorPager = pager
+        do {
+            let first = try await pager.nextVisiblePage(filter: browsable)
+            var loaded = first
+            while loaded.count < refill, pager.hasMore, !Task.isCancelled {
+                loaded += try await pager.nextVisiblePage(filter: browsable)
+            }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            loadFailed = false
+            didPaginate = loaded.count > first.count
+            items = loaded
+        } catch {
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            if !ErrorText.isCancellation(error) { loadFailed = items.isEmpty }
+        }
+        isLoading = false
+    }
+
+    private func loadNextCursorPage() async {
+        guard let pager = cursorPager else { return }
+        let generation = loadGeneration
+        guard let next = try? await pager.nextVisiblePage(filter: browsable),
+              !Task.isCancelled, generation == loadGeneration, pager === cursorPager else { return }
+        items += next
+        didPaginate = true
+    }
+
     /// Refresh the TMDB watch-provider id list, re-resolve against the local map, cache the fresh ids. Stale entries drop out because the merged grid is rebuilt from scratch.
     private func refreshWatchProviderAugment(
         providerID: Int,
         region: String,
-        tmdbMap: [String: JellyfinItem],
+        tmdbMap: [String: MediaItem],
         generation: Int,
         isWatchFiltered: Bool
     ) async {
@@ -1090,7 +1289,7 @@ struct FilteredGridView: View {
         isLoading = false
 
         // Persist the resolved list so the next visit hydrates synchronously, no library fetch or watch-provider roundtrip. Unfiltered default only (phase-1 rationale).
-        if let scope = cacheScope, !isWatchFiltered, sort == .default {
+        if let scope = cacheScope, !isWatchFiltered, sort == defaultSort {
             FilterCache.shared.setHomeFilterItems(
                 merged, filterKey: scope.key, identity: scope.identity
             )
@@ -1113,8 +1312,8 @@ struct GridCardButtonStyle: ButtonStyle {
 private struct GridBadgeEnrichment: ViewModifier {
     let sparse: Bool
     let revision: Int
-    let sparseItems: () -> [JellyfinItem]
-    let items: [JellyfinItem]
+    let sparseItems: () -> [MediaItem]
+    let items: [MediaItem]
 
     func body(content: Content) -> some View {
         if sparse {

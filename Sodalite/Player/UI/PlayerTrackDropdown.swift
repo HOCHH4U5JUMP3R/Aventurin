@@ -23,6 +23,9 @@ struct DropdownItem {
     /// Pins this row as a fixed footer below the scroll list (subtitle "Search online...").
     var isPinnedFooter: Bool = false
     var separatorAbove: Bool = false
+    /// A row that cannot be picked right now (Fill (Auto) when it would change nothing): dimmed and
+    /// skipped by the highlight.
+    var isEnabled: Bool = true
     /// Pins this row as a fixed header above the scroll list (subtitle "Secondary: ...").
     var isPinnedHeader: Bool = false
     var separatorBelow: Bool = false
@@ -42,6 +45,9 @@ struct TransportTrackLabel: View {
     let icon: String
     let showsLabel: Bool
     let isFocused: Bool
+    /// On, or away from its usual state (`PlayerChipFace.isNoted`): the glyph takes the accent while the
+    /// chip rests, since a resting chip has no words to say so (Sodalite#279).
+    var isNoted: Bool = false
     /// Replaces the leading glyph with the autoplay countdown ring (Sodalite#103). Sized to the
     /// glyph it stands in for, so the chip keeps the height of every other chip in the row.
     var countdownProgress: Double? = nil
@@ -57,9 +63,8 @@ struct TransportTrackLabel: View {
     /// Focused, the chip is a filled accent pill, so its glyph and label take the accent's own
     /// paired foreground rather than white (Sodalite#124, the role pair Now Playing already uses).
     private var foreground: AnyShapeStyle {
-        isFocused
-            ? AnyShapeStyle(appearanceTheme.palette.foreground.color)
-            : AnyShapeStyle(.white.opacity(0.6))
+        if isFocused { return AnyShapeStyle(appearanceTheme.palette.foreground.color) }
+        return isNoted ? AnyShapeStyle(appearanceTheme.palette.control.color) : AnyShapeStyle(.white.opacity(0.6))
     }
 
     /// Collapsible trailing text, with the gap to the leading glyph baked into the measured width.
@@ -298,6 +303,7 @@ struct PlayerTrackDropdownList: View {
         .frame(height: rowHeight)
         .background(item.isHighlighted ? Color.white.opacity(0.25) : Color.clear)
         .foregroundStyle(item.isHighlighted ? .white : .white.opacity(0.8))
+        .opacity(item.isEnabled ? 1 : 0.4)
         // Glide the highlight between rows instead of snapping.
         .animation(.smooth(duration: 0.32), value: item.isHighlighted)
     }

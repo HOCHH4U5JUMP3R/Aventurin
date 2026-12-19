@@ -31,7 +31,7 @@ final class TrackSelectionMemory {
     }
 
     /// Episodes share their series' entry so a pick carries to the next episode. The user
-    /// id keeps two profiles on one server apart. Plain strings, not a JellyfinItem: the
+    /// id keeps two profiles on one server apart. Plain strings, not a MediaItem: the
     /// store has no business knowing the Jellyfin model.
     static func scopeKey(userID: String, itemID: String, seriesID: String?) -> String {
         if let seriesID, !seriesID.isEmpty {
@@ -67,6 +67,30 @@ final class TrackSelectionMemory {
         entry.subtitleOffset = seconds == 0 && entry.subtitleOffset == nil ? nil : seconds
         entry.updatedAt = now
         write(entry, for: key)
+    }
+
+    /// Marks a per-title audio setting that was set and then handed back to the device setting.
+    nonisolated static let followsDevice = "device"
+
+    /// nil hands the title back to the device setting.
+    func recordDialogueBoost(_ value: DialogueBoost?, for key: String, now: Date = Date()) {
+        var entry = entries[key] ?? TrackMemoryEntry(subtitle: nil, audio: nil, updatedAt: now)
+        entry.dialogueBoost = Self.overrideValue(value?.rawValue, was: entry.dialogueBoost)
+        entry.updatedAt = now
+        write(entry, for: key)
+    }
+
+    /// nil hands the title back to the device setting.
+    func recordNightMode(_ value: NightMode?, for key: String, now: Date = Date()) {
+        var entry = entries[key] ?? TrackMemoryEntry(subtitle: nil, audio: nil, updatedAt: now)
+        entry.nightMode = Self.overrideValue(value?.rawValue, was: entry.nightMode)
+        entry.updatedAt = now
+        write(entry, for: key)
+    }
+
+    private nonisolated static func overrideValue(_ value: String?, was old: String?) -> String? {
+        if let value { return value }
+        return old == nil ? nil : followsDevice
     }
 
     /// Cloud apply path: the merged set replaces the local one wholesale.
