@@ -35,6 +35,8 @@ struct MediaCard: View {
     @Environment(\.mediaCardEpisodeTitleInImage) private var episodeTitleInImage
     /// Latest rows: a title too long for the card runs past while the card has focus.
     @Environment(\.mediaCardMarqueeTitle) private var marqueeTitle
+    /// Library grids: title and year centred under the cover.
+    @Environment(\.mediaCardCentersInfo) private var centersInfo
 
     private var showsEpisodeTitleInImage: Bool {
         episodeTitleInImage && style == .landscape && item.kind == .episode
@@ -144,7 +146,12 @@ struct MediaCard: View {
         .overlay(alignment: .topLeading) {
             // Music cards are excluded: an album has no picture to describe (Sodalite#79).
             if style != .square {
-                PosterBadgeOverlay(item: item, fontSize: badgeFontSize)
+                PosterBadgeOverlay(
+                    item: item,
+                    fontSize: badgeFontSize,
+                    markSize: PosterBadgeMetrics.checkDiameter(posterWidth: tierPosterWidth, scale: scale),
+                    markInset: PosterBadgeMetrics.checkInset(posterWidth: tierPosterWidth, scale: scale)
+                )
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -215,17 +222,19 @@ struct MediaCard: View {
                     .lineLimit(1)
             }
         } else if marqueeTitle {
-            ZStack(alignment: .topLeading) {
-                Self.infoLines(title: " ", subtitle: " ", titleLines: titleLines, reservesSpace: true)
+            let alignment: Alignment = centersInfo ? .center : .leading
+            ZStack(alignment: centersInfo ? .top : .topLeading) {
+                Self.infoLines(title: " ", subtitle: " ", titleLines: 1, reservesSpace: true)
                     .hidden()
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    MarqueeText(text: displayTitle, isActive: isFocused)
+                VStack(alignment: centersInfo ? .center : .leading, spacing: 2) {
+                    MarqueeText(text: displayTitle, isActive: isFocused, alignment: alignment)
                         .font(.caption)
                     Text(verbatim: displaySubtitle ?? " ")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: alignment)
                 }
             }
         } else {
@@ -342,6 +351,18 @@ extension EnvironmentValues {
     @Entry var mediaCardEpisodeTitleInImage: Bool = false
     /// The Latest rows: a long title scrolls while its card has focus.
     @Entry var mediaCardMarqueeTitle: Bool = false
+    /// Library grids centre a card's title and year under it (with `mediaCardMarqueeTitle`).
+    @Entry var mediaCardCentersInfo: Bool = false
+}
+
+extension View {
+    /// A library grid's card text: one centred line, running past under focus when too long.
+    /// One modifier at the call site, which keeps that chain short for Xcode 26.2's type checker.
+    func libraryGridCardText() -> some View {
+        environment(\.mediaCardTitleLines, 1)
+            .environment(\.mediaCardMarqueeTitle, true)
+            .environment(\.mediaCardCentersInfo, true)
+    }
 }
 
 /// One line of text that, while `isActive` and only when it does not fit, runs left to show its
@@ -349,6 +370,8 @@ extension EnvironmentValues {
 struct MarqueeText: View {
     let text: String
     let isActive: Bool
+    /// Where the line sits while it fits; a running line always starts at the leading edge.
+    var alignment: Alignment = .leading
 
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
@@ -360,7 +383,7 @@ struct MarqueeText: View {
         Text(verbatim: text)
             .lineLimit(1)
             .opacity(scrolls ? 0 : 1)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: alignment)
             .background(alignment: .leading) {
                 Text(verbatim: text)
                     .lineLimit(1)

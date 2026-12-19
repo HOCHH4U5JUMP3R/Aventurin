@@ -8,6 +8,11 @@ struct PosterBadgePills: View {
     let fontSize: CGFloat
     /// The viewer's own rating, on top: it is about the viewer, the pills below about the copy.
     var rating: Double? = nil
+    /// Hackmanit: the watched check's diameter and corner inset. Given, the rating pill is exactly as
+    /// tall as the check and sits as far from the left edge as the check does from the right, so the
+    /// two corners mirror each other.
+    var markSize: CGFloat? = nil
+    var markInset: CGFloat? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: fontSize * 0.2) {
@@ -16,13 +21,27 @@ struct PosterBadgePills: View {
             }
             ForEach(pills, id: \.self) { pill(Text($0)) }
         }
-        .padding(fontSize * 0.35)
+        .padding(markInset ?? fontSize * 0.35)
     }
 
+    @ViewBuilder
     private func ratingPill(_ rating: Double) -> some View {
-        pill(Text("\(Text(Image(systemName: "star.fill")).foregroundStyle(.white)) \(Self.ratingText(rating))"))
-            .monospacedDigit()
-            .accessibilityLabel(Text(RatingPickerSheet.label(rating)))
+        let label = Text("\(Text(Image(systemName: "star.fill")).foregroundStyle(.white)) \(Self.ratingText(rating))")
+        if let markSize {
+            label
+                .font(.system(size: markSize * 0.56, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, markSize * 0.32)
+                .frame(height: markSize)
+                .background(Color.Theme.scrim, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.Theme.hairline, lineWidth: 1))
+                .accessibilityLabel(Text(RatingPickerSheet.label(rating)))
+        } else {
+            pill(label)
+                .monospacedDigit()
+                .accessibilityLabel(Text(RatingPickerSheet.label(rating)))
+        }
     }
 
     private func pill(_ text: Text) -> some View {
