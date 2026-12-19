@@ -62,6 +62,7 @@ struct TrailersAndExtrasRow: View {
                             YouTubeTrailerCard(trailer: trailer, isFocused: isFocused)
                         }
                         .modifier(OptionalCardFocus(binding: focusedID, id: trailer.id))
+                        .rowGated(id: trailer.id)
                         #if !os(tvOS)
                         .contextMenu {
                             Button("detail.trailer.openInYouTube", systemImage: "arrow.up.forward.app") {
@@ -90,6 +91,7 @@ struct TrailersAndExtrasRow: View {
             )
         }
         .modifier(OptionalCardFocus(binding: focusedID, id: item.originKey))
+        .rowGated(id: item.originKey)
         .mediaContextMenu(for: item) { onItemSelected($0) }
     }
 }
@@ -113,6 +115,8 @@ private struct OptionalCardFocus: ViewModifier {
 private struct YouTubeTrailerCard: View {
     let trailer: YouTubeTrailer
     let isFocused: Bool
+    @Environment(\.mediaCardMarqueeTitle) private var marqueeTitle
+    @Environment(\.mediaCardCentersInfo) private var centersInfo
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -149,14 +153,22 @@ private struct YouTubeTrailerCard: View {
             )
             .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(trailer.title ?? String(localized: "detail.trailer"))
-                    .font(.caption)
-                    .lineLimit(1)
+            VStack(alignment: centersInfo ? .center : .leading, spacing: 2) {
+                if marqueeTitle {
+                    MarqueeText(text: trailer.title ?? String(localized: "detail.trailer"),
+                                isActive: isFocused,
+                                alignment: centersInfo ? .center : .leading)
+                        .font(.caption)
+                } else {
+                    Text(trailer.title ?? String(localized: "detail.trailer"))
+                        .font(.caption)
+                        .lineLimit(1)
+                }
                 Text(verbatim: "YouTube")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: centersInfo ? .center : .leading)
             }
         }
         .frame(width: cardSize.width)
