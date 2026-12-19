@@ -226,6 +226,15 @@ struct AppearanceSettingsView: View {
                                set: { appearance.showCriticRating = $0 })
             )
 
+            // Hackmanit: the series page's season shelf, covers or names.
+            boolRow(
+                icon: "rectangle.stack",
+                title: "settings.appearance.seasonPosters",
+                subtitle: "settings.appearance.seasonPosters.subtitle",
+                value: Binding(get: { appearance.showSeasonPosters },
+                               set: { appearance.showSeasonPosters = $0 })
+            )
+
             // Sodalite#146 round 4. Next to the scores because it is the same kind of choice: a
             // line of scraped copy on a detail page that a viewer may not want there.
             boolRow(

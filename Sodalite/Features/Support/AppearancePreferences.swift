@@ -105,6 +105,7 @@ final class AppearancePreferences {
         static let showCriticRating = "appearance.showCriticRating"
         static let showIMDbRating = "appearance.showIMDbRating"
         static let showTMDBRating = "appearance.showTMDBRating"
+        static let showSeasonPosters = "appearance.showSeasonPosters"
         static let showTagline = "appearance.showTagline"
     }
 
@@ -228,6 +229,11 @@ final class AppearancePreferences {
     /// TVDB, whichever the server's metadata provider is).
     var showTMDBRating: Bool {
         didSet { store.set(showTMDBRating, forKey: Keys.showTMDBRating) }
+    }
+
+    /// Hackmanit: the series page's season shelf as covers (no names under them) or as names only.
+    var showSeasonPosters: Bool {
+        didSet { store.set(showSeasonPosters, forKey: Keys.showSeasonPosters) }
     }
 
     /// Sodalite#127. The Rotten Tomatoes tomatometer, wherever it is drawn.
@@ -383,6 +389,7 @@ final class AppearancePreferences {
         let communityDefault = store.object(forKey: Keys.showCommunityRating) as? Bool ?? true
         self.showIMDbRating = store.object(forKey: Keys.showIMDbRating) as? Bool ?? communityDefault
         self.showTMDBRating = store.object(forKey: Keys.showTMDBRating) as? Bool ?? communityDefault
+        self.showSeasonPosters = store.object(forKey: Keys.showSeasonPosters) as? Bool ?? true
         self.showTagline = store.object(forKey: Keys.showTagline) as? Bool ?? true
         self.navigationStyle = store.string(forKey: Keys.navigationStyle)
             .flatMap(NavigationStyle.init(rawValue:)) ?? .topBar

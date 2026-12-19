@@ -204539,6 +204539,42 @@
         }
       }
     },
+    "settings.appearance.seasonPosters" : {
+      "comment" : "Appearance toggle: season shelf as covers",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Staffeln als Cover"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seasons as covers"
+          }
+        }
+      }
+    },
+    "settings.appearance.seasonPosters.subtitle" : {
+      "comment" : "Subtitle of the season covers toggle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt die Staffeln auf der Serienseite als Cover ohne Text. Aus: nur die Staffelnamen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the seasons on the series page as covers without text. Off: season names only."
+          }
+        }
+      }
+    },
     "settings.appearance.section.cards" : {
       "extractionState" : "manual",
       "localizations" : {

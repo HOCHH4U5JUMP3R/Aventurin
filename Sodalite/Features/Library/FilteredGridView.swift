@@ -577,6 +577,13 @@ struct FilteredGridView: View {
         .onReceive(NotificationCenter.default.publisher(for: reloadsOn ?? Self.neverPosted)) { _ in
             externalReloads &+= 1
         }
+        .task {
+            // Hackmanit: a grid of shows works out every show's score from its episodes, so the
+            // covers carry one before the show's page was ever opened.
+            guard query.kinds?.contains(.series) == true, let userID = sessionUserID else { return }
+            await dependencies.derivedRatingStore.sweep(
+                userID: userID, library: session.backend.library, items: session.backend.items)
+        }
         .task(id: LoadTrigger(key: reloadKey, external: externalReloads)) {
             await loadItems()
             // No forced first-item focus: the Picker (always rendered) plus each state's own focusable anchor means back never closes the app. Nudging to item 0 was harmful: a Picker switch clears items, dropping focusedItemID to nil, and this keyed task would yank focus off the Picker mid-browse.
