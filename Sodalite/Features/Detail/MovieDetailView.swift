@@ -676,7 +676,7 @@ struct MovieDetailView: View {
     private func infusePrimary(vm: DetailViewModel) -> some View {
         VStack(alignment: .leading, spacing: 22) {
             InfuseHeaderText(
-                logo: { infuseLogo(vm: vm) },
+                title: vm.item.kind == .episode ? (vm.item.seriesName ?? vm.item.name) : vm.item.name,
                 subtitle: infuseSubtitle(vm: vm),
                 genres: vm.item.genres ?? [],
                 facts: { infuseFacts(vm: vm) },
@@ -724,43 +724,37 @@ struct MovieDetailView: View {
         if let length = vm.item.runtime, length > .zero { runtime = length.durationDisplay }
         let runtimeLabel = runtime
         let year = vm.item.productionYear.map { String($0) }
-        return InfuseFactsLine(
-            runtime: runtimeLabel,
-            date: year,
-            ageRating: vm.item.officialRating,
-            formats: formatBadgePills(vm: vm)
-        )
-    }
-
-    /// The film's clear logo; an episode opened on its own is titled by its show, as text.
-    @ViewBuilder
-    private func infuseLogo(vm: DetailViewModel) -> some View {
-        if vm.item.kind == .episode {
-            Text(verbatim: vm.item.seriesName ?? vm.item.name)
-        } else {
-            DetailHeroLogo(viewModel: vm)
+        let pills = formatBadgePills(vm: vm)
+        return HStack(spacing: 18) {
+            if let year {
+                Text(verbatim: year)
+            }
+            if let runtimeLabel {
+                Text(verbatim: runtimeLabel).textCase(.uppercase)
+            }
+            HStack(spacing: 8) {
+                if let ageRating = vm.item.officialRating {
+                    Text(verbatim: ageRating).metadataBox()
+                }
+                if !pills.isEmpty {
+                    FormatBadgeRow(pills: pills)
+                }
+            }
         }
+        .lineLimit(1)
     }
 
     /// Watched, rating, favourite and More as icons over Play and Trailer (or Restart), the grid the
     /// series page uses.
     private func infuseButtons(vm: DetailViewModel) -> some View {
-        VStack(alignment: .leading, spacing: InfuseMetrics.buttonSpacing) {
+        VStack(spacing: InfuseMetrics.buttonSpacing) {
             HStack(spacing: InfuseMetrics.buttonSpacing) {
                 InfuseActionButton(
-                    systemImage: vm.isPlayed ? "eye.fill" : "eye",
+                    systemImage: vm.isPlayed ? "checkmark.circle.fill" : "checkmark",
                     accessibilityTitle: vm.isPlayed ? "detail.markUnwatched" : "detail.markWatched",
                     action: { Task { await vm.togglePlayed() } }
                 )
                 .focused($focusedAction, equals: .watched)
-                if vm.item.kind != .episode, FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
-                    InfuseActionButton(
-                        systemImage: vm.isFavorite ? "heart.fill" : "heart",
-                        accessibilityTitle: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
-                        action: { Task { await vm.toggleFavorite() } }
-                    )
-                    .focused($focusedAction, equals: .favorite)
-                }
                 if dependencies.capabilities(for: vm.item).userRating {
                     InfuseActionButton(
                         systemImage: vm.rating == nil ? "star" : "star.fill",
@@ -768,6 +762,14 @@ struct MovieDetailView: View {
                         action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
                     )
                     .focused($focusedAction, equals: .rating)
+                }
+                if vm.item.kind != .episode, FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
+                    InfuseActionButton(
+                        systemImage: vm.isFavorite ? "heart.fill" : "heart",
+                        accessibilityTitle: vm.isFavorite ? "detail.unfavorite" : "detail.favorite",
+                        action: { Task { await vm.toggleFavorite() } }
+                    )
+                    .focused($focusedAction, equals: .favorite)
                 }
                 InfuseActionButton(systemImage: "ellipsis", accessibilityTitle: "detail.more") {
                     morePanel.open(infuseMoreActions(vm: vm))
