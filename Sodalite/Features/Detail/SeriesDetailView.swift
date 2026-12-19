@@ -68,6 +68,12 @@ struct SeriesDetailView: View {
     /// only land on Play (Sodalite#53, and #146 once the overview box that used to answer this went
     /// away). See `DetailAction`.
     @FocusState private var focusedAction: DetailAction?
+    /// Hackmanit: the teaser as a focus stop, the icon it returns to, and the text it opens.
+    @FocusState private var synopsisFocused: Bool
+    @State private var lastIconAction: DetailAction = .watched
+    @State private var synopsisOverlayText: String?
+    /// The trailer row's focused card, so the Trailer button can take focus there.
+    @FocusState private var focusedExtraID: String?
     @State private var isPresentingDeleteSheet: Bool = false
     @State private var metadataEditorTarget: MetadataEditorTarget?
     @State private var isPresentingMoreDetails = false
@@ -795,6 +801,7 @@ struct SeriesDetailView: View {
             heroTallImageURL: tallBackdropURL,
             portraitHero: true,
             infuseStyle: !isPhonePortrait,
+            scrollsOverBackdrop: !isPhonePortrait,
             hero: {
             // Series logo, both modes (episode has none); observes the VM so it appears once an episode deep-link's series stub loads its images, no scroll needed.
             DetailHeroLogo(viewModel: vm)
@@ -807,6 +814,8 @@ struct SeriesDetailView: View {
         }) {
             pageContent(vm: vm)
         }
+        // Row headings in the header's rounded face.
+        .environment(\.rowTitleDesign, isPhonePortrait ? nil : .rounded)
         .modifier(PageScrollProxyCapture(proxy: $pageScrollProxy))
         .transition(.opacity)
     }
@@ -914,8 +923,10 @@ struct SeriesDetailView: View {
                             onItemSelected: { playExtra($0) },
                             onYouTubeSelected: { trailer in
                                 youTubeTrailer = trailer
-                            }
+                            },
+                            focusedID: $focusedExtraID
                         )
+                        .libraryGridCardText()
                         .onFocusMoveUp(active: !seasonBlockIsFirst && !hasCast) { playButtonFocused = true }
                     }
 
@@ -927,6 +938,7 @@ struct SeriesDetailView: View {
                             onItemSelected: { navigateToItem = $0 },
                             cardStyle: .poster
                         )
+                        .libraryGridCardText()
                         .onFocusMoveUp(active: !seasonBlockIsFirst && !hasCast && !showsExtras) { playButtonFocused = true }
                     }
 
@@ -938,6 +950,7 @@ struct SeriesDetailView: View {
                             items: vm.catalogSimilar,
                             onItemSelected: { navigateToSeerrRequest = $0 }
                         )
+                        .libraryGridCardText()
                         .onFocusMoveUp(active: !seasonBlockIsFirst && !hasCast && !showsExtras && vm.similarItems.isEmpty) {
                             playButtonFocused = true
                         }
@@ -948,7 +961,7 @@ struct SeriesDetailView: View {
                     // for the same facts. It follows the episode on screen. On a page with no
                     // sections at all it moves into the first viewport, see `hasBelowFoldSections`.
                     if hasBelowFoldSections(vm: vm), let caption = techFacts().caption {
-                        DetailFileCaption(caption: caption)
+                        DetailFileCaption(caption: caption, trailing: !isPhonePortrait)
                             .animation(.easeInOut(duration: 0.3), value: selectedEpisode?.id)
                     }
                 }
@@ -1002,18 +1015,57 @@ struct SeriesDetailView: View {
                     externalRatings: vm.externalRatings,
                     awaitingExternalRatings: vm.isAwaitingExternalRatings,
                     userRating: userRating,
-                    ratingsOnly: true
+                    ratingsOnly: true,
+                    iconHeight: InfuseMetrics.metaSize * 1.15
                 )
             },
-            synopsis: {
-                DetailHeroSynopsis(
-                    text: infuseSynopsis(vm: vm, episode: episode),
-                    isPending: overviewMayStillLand,
-                    spoilerItem: episode ?? vm.item,
-                    onTap: openMoreDetails
-                )
-            }
+            synopsis: { infuseSynopsisButton(vm: vm, episode: episode) },
+            design: .rounded,
+            spacing: 20
         )
+    }
+
+    /// The teaser is a focus stop on the TV: a press opens the whole text over the page. While
+    /// spoilers veil it, or there is nothing to read yet, the press goes to More Details, as on the
+    /// film page.
+    private func infuseSynopsisButton(vm: DetailViewModel, episode: MediaItem?) -> some View {
+        let text = infuseSynopsis(vm: vm, episode: episode)
+        let spoilerItem = episode ?? vm.item
+        return Button {
+            let veiled = SpoilerReveal.isHidden(spoilerItem, dependencies: dependencies, appState: appState)
+            if veiled || (text ?? "").isEmpty {
+                openMoreDetails()
+            } else {
+                synopsisOverlayText = text
+            }
+        } label: {
+            DetailHeroSynopsis(
+                text: text,
+                isPending: overviewMayStillLand,
+                spoilerItem: spoilerItem
+            )
+        }
+        .buttonStyle(SynopsisButtonStyle())
+        .focused($synopsisFocused)
+        .fullScreenCoverCompat(isPresented: Binding(
+            get: { synopsisOverlayText != nil },
+            set: { if !$0 { synopsisOverlayText = nil } }
+        )) {
+            TextOverlay(text: synopsisOverlayText ?? "", isPresented: Binding(
+                get: { synopsisOverlayText != nil },
+                set: { if !$0 { synopsisOverlayText = nil } }
+            ))
+        }
+    }
+
+    /// "1 Std. 40 Min." in German, the system's own abbreviation elsewhere.
+    private func runtimeText(_ length: Duration) -> String {
+        guard Locale.current.language.languageCode == .german else { return length.durationDisplay }
+        let minutes = Int(length.components.seconds / 60)
+        let hours = minutes / 60
+        let rest = minutes % 60
+        if hours == 0 { return "\(rest) Min." }
+        return rest == 0 ? "\(hours) Std." : "\(hours) Std. \(rest) Min."
     }
 
     /// "S4 • E2 - Mailman", with the title left out while spoilers veil it.
@@ -1042,7 +1094,7 @@ struct SeriesDetailView: View {
     private func infuseFacts(vm: DetailViewModel, episode: MediaItem?) -> some View {
         var runtime: String? = nil
         if let length = episode?.runtime ?? vm.item.runtime, length > .zero {
-            runtime = length.durationDisplay
+            runtime = runtimeText(length)
         }
         let runtimeLabel = runtime
         let date: String? = episode.flatMap { EpisodeAirDate.label(for: $0.premiereDay, locale: .current) }
@@ -1051,17 +1103,18 @@ struct SeriesDetailView: View {
         let pills = infuseFormatPills(episode: episode)
         return HStack(spacing: 18) {
             if let runtimeLabel {
-                Text(verbatim: runtimeLabel).textCase(.uppercase)
+                Text(verbatim: runtimeLabel)
             }
             if let date {
                 Text(verbatim: date)
             }
-            HStack(spacing: 8) {
+            // Boxes in the line's own size; the age rating coloured by its band.
+            HStack(spacing: 10) {
                 if let ageRating {
-                    Text(verbatim: ageRating).metadataBox()
+                    InfuseFactBadge(text: ageRating, fill: AgeRatingTone.color(for: ageRating))
                 }
-                if !pills.isEmpty {
-                    FormatBadgeRow(pills: pills)
+                ForEach(pills, id: \.self) { pill in
+                    InfuseFactBadge(text: pill)
                 }
             }
         }
@@ -1094,11 +1147,12 @@ struct SeriesDetailView: View {
                     morePanel.open(infuseMoreActions(vm: vm))
                 }
                 .focused($focusedAction, equals: .more)
+                .focusSuppressed(iconSuppressed(.more))
             }
             HStack(spacing: InfuseMetrics.buttonSpacing) {
                 InfuseActionButton(
                     systemImage: "play.fill",
-                    title: playTitle(vm: vm),
+                    title: "detail.play",
                     isProminent: true,
                     isLoading: playTarget(vm: vm) == nil,
                     progress: playProgressFraction(vm: vm),
@@ -1106,10 +1160,22 @@ struct SeriesDetailView: View {
                 )
                 .focused($focusedAction, equals: .play)
                 .focused($playButtonFocused)
+                .focusSuppressed(synopsisFocused)
                 infuseSecondButton(vm: vm)
             }
         }
         .frame(maxWidth: InfuseMetrics.gridWidth)
+        .onChange(of: focusedAction) { _, action in
+            if let action, [.watched, .rating, .favorite, .more].contains(action) {
+                lastIconAction = action
+            }
+        }
+    }
+
+    /// While the teaser holds focus only the icon last used stays in the focus engine, so leaving
+    /// the text lands back where the viewer came from.
+    private func iconSuppressed(_ action: DetailAction) -> Bool {
+        synopsisFocused && lastIconAction != action
     }
 
     @ViewBuilder
@@ -1117,18 +1183,20 @@ struct SeriesDetailView: View {
         if let episode {
             let played = vm.isPlayed(episode)
             InfuseActionButton(
-                systemImage: played ? "checkmark.circle.fill" : "checkmark",
+                systemImage: played ? "checkmark" : "eye",
                 accessibilityTitle: played ? "detail.markUnwatched" : "detail.markWatched",
                 action: { Task { await vm.setEpisodePlayed(episode, isPlayed: !played) } }
             )
             .focused($focusedAction, equals: .watched)
+            .focusSuppressed(iconSuppressed(.watched))
         } else {
             InfuseActionButton(
-                systemImage: vm.isPlayed ? "checkmark.circle.fill" : "checkmark",
+                systemImage: vm.isPlayed ? "checkmark" : "eye",
                 accessibilityTitle: vm.isPlayed ? "detail.markUnwatched" : "detail.markWatched",
                 action: { isConfirmingPlayedChange = true }
             )
             .focused($focusedAction, equals: .watched)
+            .focusSuppressed(iconSuppressed(.watched))
         }
     }
 
@@ -1142,6 +1210,7 @@ struct SeriesDetailView: View {
                 action: { ratingPrompt = RatingPrompt(itemID: episode.id) }
             )
             .focused($focusedAction, equals: .rating)
+            .focusSuppressed(iconSuppressed(.rating))
         }
     }
 
@@ -1157,6 +1226,7 @@ struct SeriesDetailView: View {
                     action: { Task { await vm.setEpisodeFavorite(ep, isFavorite: !favorite) } }
                 )
                 .focused($focusedAction, equals: .favorite)
+                .focusSuppressed(iconSuppressed(.favorite))
             }
         } else if FavoritesAvailability.offersAction(dependencies.capabilities(for: vm.item)) {
             InfuseActionButton(
@@ -1165,6 +1235,7 @@ struct SeriesDetailView: View {
                 action: { Task { await vm.toggleFavorite() } }
             )
             .focused($focusedAction, equals: .favorite)
+            .focusSuppressed(iconSuppressed(.favorite))
         }
     }
 
@@ -1172,18 +1243,21 @@ struct SeriesDetailView: View {
     @ViewBuilder
     private func infuseSecondButton(vm: DetailViewModel) -> some View {
         if !isShowingEpisode && vm.hasTrailer {
-            InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { playTrailer(vm: vm) }
+            InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { jumpToTrailers(vm: vm) }
                 .focused($focusedAction, equals: .trailer)
+                .focusSuppressed(synopsisFocused)
         } else if let target = playTarget(vm: vm), vm.effectiveState(of: target).position > .zero {
             InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
                 requestPlay(target, fromBeginning: true, fromPlayButton: true)
             }
             .focused($focusedAction, equals: .replay)
+            .focusSuppressed(synopsisFocused)
         } else if !isShowingEpisode {
             InfuseActionButton(systemImage: "shuffle", title: "action.shuffle", isLoading: isShuffleLoading) {
                 shuffleSeries(vm: vm)
             }
             .focused($focusedAction, equals: .shuffle)
+            .focusSuppressed(synopsisFocused)
         } else {
             Color.clear
                 .frame(maxWidth: .infinity)
@@ -1196,6 +1270,20 @@ struct SeriesDetailView: View {
             requestPlay(ep, fromBeginning: false, fromPlayButton: true)
         } else {
             pendingPlayRequest = true
+        }
+    }
+
+    /// Trailer takes focus to the show's trailer row under the fold, as on the film page. Before
+    /// the row has its cards, the single trailer plays as before.
+    private func jumpToTrailers(vm: DetailViewModel) {
+        if vm.hasTrailersOrExtras, let first = TrailersAndExtrasRow.firstCardID(
+            localTrailers: vm.localTrailers,
+            youTubeTrailers: vm.remoteTrailers,
+            extras: vm.specialFeatures
+        ) {
+            focusedExtraID = first
+        } else {
+            playTrailer(vm: vm)
         }
     }
 

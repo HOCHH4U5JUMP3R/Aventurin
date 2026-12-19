@@ -901,6 +901,7 @@ struct FilteredGridView: View {
         Text(title)
             .font(.title3)
             .fontWeight(.semibold)
+            .fontDesign(.rounded)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
