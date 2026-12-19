@@ -27,6 +27,9 @@ struct ItemMetadataRow: View {
     /// The viewer's own score, after the public ones, the way Infuse lines them up: an episode's or a
     /// film's as rated, a show's derived from its seasons (`RatingAggregate`).
     var userRating: Double? = nil
+    /// Only the scores, for the Infuse header's own ratings line; year, runtime and age rating sit
+    /// on the facts line above it there.
+    var ratingsOnly: Bool = false
 
     @Environment(\.dependencies) private var dependencies
 
@@ -61,17 +64,17 @@ struct ItemMetadataRow: View {
     private var segments: [Segment] {
         var out: [Segment] = []
 
-        if let year = item.productionYear {
+        if !ratingsOnly, let year = item.productionYear {
             out.append(Segment(view: AnyView(Text(String(year)))))
         }
 
         // `> 0` and not just non-nil. A file the server could not probe reports a runtime of 0, and
         // "0 Min." is a measurement nobody made (Sodalite#146 round 2, seen on a test file).
-        if showRuntime, let runtime = item.runtime, runtime > .zero {
+        if !ratingsOnly, showRuntime, let runtime = item.runtime, runtime > .zero {
             out.append(Segment(view: AnyView(Text(runtime.durationDisplay))))
         }
 
-        if let rating = item.officialRating {
+        if !ratingsOnly, let rating = item.officialRating {
             out.append(Segment(
                 view: AnyView(
                     Text(rating)
@@ -107,6 +110,7 @@ struct ItemMetadataRow: View {
             out.append(Segment(view: AnyView(UserRatingLabel(rating: userRating))))
         }
 
+        guard !ratingsOnly else { return out }
         out.append(contentsOf: extras.map { Segment(view: $0) })
         out.append(contentsOf: badges.map { Segment(view: $0, isBordered: true) })
 
