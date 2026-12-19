@@ -5,6 +5,9 @@ import UIKit
 
 struct TabRootView: View {
     @State private var selectedTab: ShellTab = .home
+    /// Hackmanit: bumped when Home's configuration changes, so a library tab re-reads its
+    /// collection grouping (stored outside SwiftUI's observation).
+    @State private var homeConfigRevision = 0
     @State private var availableTabs: [AppTab] = AppTab.baseTabs
     /// Participants with Live TV, from the last tab probe (Sodalite#85).
     @State private var liveTVServerIDs: [String] = []
@@ -763,6 +766,7 @@ struct TabRootView: View {
     private func libraryTabContent(_ pin: PinnedLibraryTab) -> some View {
         let library = pin.library
         let session = dependencies.sessionRegistry.session(forServerID: pin.serverID)
+        let _ = homeConfigRevision
         let grouping = HomeRowConfig.collectionGrouping(scope: appState.profileKey?.storageScope ?? "")
         let identity = session.isActive
             ? appState.cacheIdentity ?? CacheIdentity(serverID: "", userID: "")
@@ -781,8 +785,13 @@ struct TabRootView: View {
                 hidesAudioPlaylists: MyMediaLibraries.hidesAudioPlaylists(library.type),
                 isTabRoot: true
             )
+            // A new grouping is a new query: rebuild the grid rather than keep the old items.
+            .id(grouping)
         }
         .environment(\.serverSession, session.isActive ? nil : session)
+        .onReceive(NotificationCenter.default.publisher(for: .homeConfigDidChange)) { _ in
+            homeConfigRevision += 1
+        }
     }
     #endif
 

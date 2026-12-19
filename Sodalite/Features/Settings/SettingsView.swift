@@ -106,7 +106,7 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 // Mirror the badge's width on the leading side so the name stays optically centered
                 // while the visible badge sits just to its right, never shifting the name off-center.
-                if dependencies.storeKitService.isSupporter {
+                if dependencies.storeKitService.ownsSupporterPack {
                     premiumBadge.hidden()
                 }
 
@@ -115,7 +115,7 @@ struct SettingsView: View {
                     .fontWeight(.semibold)
                     .multilineTextAlignment(.center)
 
-                if dependencies.storeKitService.isSupporter {
+                if dependencies.storeKitService.ownsSupporterPack {
                     premiumBadge
                 }
             }
@@ -302,16 +302,8 @@ struct SettingsView: View {
                 ChangelogListView()
             }
 
-            // Gated: Support hosts the IAP purchase flow, off-limits to a kid on a protected profile.
-            GatedSettingsTile(
-                icon: "heart",
-                title: "settings.support.title",
-                subtitle: "settings.support.subtitle",
-                reason: .openParentalSettings,
-                requiresPIN: { dependencies.parentalGateRequiredForSessionAction() }
-            ) {
-                SupportDevelopmentView()
-            }
+            // Hackmanit is free for now: no purchase screen (the Support tile and its Supporter
+            // Pack are gone; `StoreKitService.isSupporter` unlocks every feature).
 
             SettingsTile(
                 icon: "doc.text",
@@ -418,7 +410,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var footerLogo: some View {
-        if dependencies.storeKitService.isSupporter {
+        if dependencies.storeKitService.ownsSupporterPack {
             Image("PremiumLogo_Small")
                 .resizable()
                 .opacity(0.85)

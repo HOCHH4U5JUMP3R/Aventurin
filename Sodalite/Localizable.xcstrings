@@ -202397,6 +202397,42 @@
         }
       }
     },
+    "settings.appearance.imdbRating" : {
+      "comment" : "Appearance toggle: show the IMDb score",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IMDb-Wertung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IMDb rating"
+          }
+        }
+      }
+    },
+    "settings.appearance.imdbRating.subtitle" : {
+      "comment" : "Subtitle of the IMDb score toggle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt die IMDb-Wertung auf Detailseiten und im Katalog, wenn Jellyseerr verbunden ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the IMDb score on detail pages and in the catalog when Jellyseerr is connected."
+          }
+        }
+      }
+    },
     "settings.appearance.largeCards" : {
       "comment" : "Appearance toggle: render Home cards larger",
       "extractionState" : "manual",
@@ -208222,6 +208258,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "外觀"
+          }
+        }
+      }
+    },
+    "settings.appearance.tmdbRating" : {
+      "comment" : "Appearance toggle: show the TMDB / TVDB score",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TMDB/TVDB-Wertung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TMDB/TVDB rating"
+          }
+        }
+      }
+    },
+    "settings.appearance.tmdbRating.subtitle" : {
+      "comment" : "Subtitle of the TMDB / TVDB score toggle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt die TMDB-Wertung oder, ohne Jellyseerr, die Sternewertung deines Servers (TMDB oder TVDB)."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the TMDB score or, without Jellyseerr, your server's star score (TMDB or TVDB)."
           }
         }
       }

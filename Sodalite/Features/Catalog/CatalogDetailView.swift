@@ -978,7 +978,7 @@ struct CatalogDetailView: View {
     private func loadRatings() async {
         // Nothing to draw, nothing to ask for (Sodalite#127). IMDb counts as a community score.
         let prefs = dependencies.appearancePreferences
-        let wantsIMDb = prefs.showCommunityRating && media.mediaType == .movie
+        let wantsIMDb = prefs.showIMDbRating && media.mediaType == .movie
         guard prefs.showCriticRating || wantsIMDb else { return }
         // Best-effort: the endpoint 404s when Seerr found neither score, leave the badges absent then.
         guard let ratings = try? await dependencies.seerrMediaService.ratings(
