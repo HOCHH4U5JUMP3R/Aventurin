@@ -32,6 +32,8 @@ struct SeasonTab: View {
     }
 
     private var size: CGSize { Self.posterSize(hSizeClass) }
+    /// The check and the star a size under the library's, for the smaller season covers.
+    private static let badgeScale: CGFloat = 0.8
     private var tierPosterWidth: CGFloat { LayoutMetrics.current(hSizeClass).posterSize.width }
 
     var body: some View {
@@ -94,15 +96,15 @@ struct SeasonTab: View {
                 // As tall and as far in as the check opposite, its mirror image.
                 PosterBadgePills(
                     pills: [],
-                    fontSize: PosterBadgeMetrics.fontSize(posterWidth: tierPosterWidth, scale: 1),
+                    fontSize: PosterBadgeMetrics.fontSize(posterWidth: tierPosterWidth, scale: Self.badgeScale),
                     rating: rating,
-                    markSize: PosterBadgeMetrics.checkDiameter(posterWidth: tierPosterWidth, scale: 1),
-                    markInset: PosterBadgeMetrics.checkInset(posterWidth: tierPosterWidth, scale: 1)
+                    markSize: PosterBadgeMetrics.checkDiameter(posterWidth: tierPosterWidth, scale: Self.badgeScale),
+                    markInset: PosterBadgeMetrics.checkInset(posterWidth: tierPosterWidth, scale: Self.badgeScale)
                 )
             }
         }
         .overlay(alignment: .topTrailing) {
-            ArtworkStateBadges(isPlayed: isPlayed, posterWidth: tierPosterWidth)
+            ArtworkStateBadges(isPlayed: isPlayed, posterWidth: tierPosterWidth, scale: Self.badgeScale)
         }
         // The season on screen keeps a white edge, so the shelf says which season the episodes
         // below belong to even while focus is elsewhere; focus draws the app's own ring over it.
