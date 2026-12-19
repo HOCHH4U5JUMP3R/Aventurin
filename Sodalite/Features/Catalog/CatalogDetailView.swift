@@ -36,6 +36,9 @@ struct CatalogDetailView: View {
     @State private var titlePresence: JellyfinPresence = .unknown
     /// Per-season episode-file presence in Jellyfin (seasonNumber -> hasFiles); nil until the reconcile runs for a present series. A Seerr-available season absent here (or false) was deleted server-side.
     @State private var jellyfinSeasonHasFiles: [Int: Bool]?
+    /// Hackmanit: which episodes of each season the library holds (seasonNumber -> episode numbers),
+    /// so a partly available show says which episodes are there and which are still on their way.
+    @State private var libraryEpisodeNumbers: [Int: Set<Int>]?
 
     /// Recommendations (falling back to similar), loaded in parallel with the detail so the screen paints first.
     @State private var recommendations: [SeerrMedia] = []
@@ -587,6 +590,16 @@ struct CatalogDetailView: View {
                         .font(.caption)
                         .foregroundStyle(status.color)
                 }
+                // How many of the season's episodes the library holds, "8 / 10".
+                if let have = libraryEpisodeNumbers?[n]?.count, let total = episodes?.count, total > 0 {
+                    Label {
+                        Text(verbatim: "\(min(have, total)) / \(total)")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 4)
@@ -615,7 +628,8 @@ struct CatalogDetailView: View {
                     LazyHStack(alignment: .top, spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
                         ForEach(episodes) { ep in
                             FocusableCard(action: {}) { focused in
-                                SeerrEpisodeCard(episode: ep, isFocused: focused)
+                                SeerrEpisodeCard(episode: ep, isFocused: focused,
+                                                 libraryState: episodeState(ep, season: season))
                             }
                             .id("\(n)-\(ep.episodeNumber)")
                         }
@@ -928,11 +942,38 @@ struct CatalogDetailView: View {
                     hasFiles[n] = (season.childCount ?? 0) > 0
                 }
                 jellyfinSeasonHasFiles = hasFiles
+                libraryEpisodeNumbers = await loadLibraryEpisodeNumbers(seriesID: series.id, userID: userID)
             } catch {
                 titlePresence = .unknown
             }
         case .person, .unknown:
             break
+        }
+    }
+
+    /// Every real episode file of the show in the library, by season. nil when the server does not answer.
+    private func loadLibraryEpisodeNumbers(seriesID: String, userID: String) async -> [Int: Set<Int>]? {
+        let query = MediaQuery(parent: seriesID, kinds: [.episode], isMissing: false, fields: .minimal)
+        guard let page = try? await dependencies.activeLibrary.getItems(userID: userID, query: query) else { return nil }
+        var numbers: [Int: Set<Int>] = [:]
+        for episode in page.items where !episode.isVirtual {
+            guard let season = episode.parentIndexNumber, let number = episode.indexNumber else { continue }
+            numbers[season, default: []].insert(number)
+        }
+        return numbers
+    }
+
+    /// The mark on a catalog episode: in the library, or requested and still on its way.
+    private func episodeState(_ episode: SeerrEpisode, season: SeerrSeason) -> CatalogStateMark.Kind? {
+        let status = seasonStatus(season)
+        if let numbers = libraryEpisodeNumbers {
+            if numbers[season.seasonNumber]?.contains(episode.episodeNumber) == true { return .available }
+        } else if status == .available {
+            return .available
+        }
+        switch status {
+        case .pending, .processing, .partiallyAvailable: return .requested
+        default: return nil
         }
     }
 

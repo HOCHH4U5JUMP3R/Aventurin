@@ -104,7 +104,8 @@ struct SeasonTab: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            ArtworkStateBadges(isPlayed: isPlayed, posterWidth: tierPosterWidth, scale: Self.badgeScale)
+            // A hair under the star: the round check reads a touch larger at the same height.
+            ArtworkStateBadges(isPlayed: isPlayed, posterWidth: tierPosterWidth, scale: Self.badgeScale * 0.99)
         }
         // The season on screen keeps a white edge, so the shelf says which season the episodes
         // below belong to even while focus is elsewhere; focus draws the app's own ring over it.
@@ -215,6 +216,10 @@ struct EpisodeLandscapeCard: View {
     /// The episode the page's Play button acts on, resolved by the page's own playTarget so the ring and the button cannot claim different cards.
     var isPlayTarget: Bool = false
 
+    /// Hackmanit: the card the row returns to, marked with the white edge the season shelf uses
+    /// while focus is elsewhere.
+    var isMarked: Bool = false
+
     /// Passed explicitly (focusedEpisodeID == episode.id): @Environment(\.isFocused) in a Button label is unreliable on tvOS.
     var isFocused: Bool = false
 
@@ -289,6 +294,12 @@ struct EpisodeLandscapeCard: View {
                         .padding(-strokeWidth)
                         .animation(.easeInOut(duration: 0.2), value: isFocused)
                 )
+                .overlay {
+                    if isMarked && !isFocused {
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(Color.white.opacity(0.85), lineWidth: 2)
+                    }
+                }
 
                 if captionOverlay {
                     overlayCaption

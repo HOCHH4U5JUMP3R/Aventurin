@@ -4,6 +4,9 @@ import SwiftUI
 struct SeerrEpisodeCard: View {
     let episode: SeerrEpisode
     let isFocused: Bool
+    /// Hackmanit: whether this episode is in the library (green check) or requested and still on
+    /// its way (blue arrows). nil draws no mark.
+    var libraryState: CatalogStateMark.Kind? = nil
 
     @Environment(\.dependencies) private var dependencies
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -76,6 +79,14 @@ struct SeerrEpisodeCard: View {
             }
             .frame(width: width, height: imageHeight)
             .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+            .overlay(alignment: .topTrailing) {
+                if let libraryState {
+                    let posterWidth = LayoutMetrics.current(hSizeClass).posterSize.width
+                    CatalogStateMark(kind: libraryState,
+                                     diameter: PosterBadgeMetrics.checkDiameter(posterWidth: posterWidth, scale: 1))
+                        .padding(PosterBadgeMetrics.checkInset(posterWidth: posterWidth, scale: 1))
+                }
+            }
             // Bounded for the same reason as MediaCard's poster: a fill-scaled image overflows its
             // frame, and the clip above is visual only, so the invisible part stays tappable and
             // covers the neighbour drawn before it (discussion #98).

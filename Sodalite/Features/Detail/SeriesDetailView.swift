@@ -979,7 +979,7 @@ struct SeriesDetailView: View {
                     // file actually is, in place of the strip that cost a third of a screen
                     // for the same facts. It follows the episode on screen. On a page with no
                     // sections at all it moves into the first viewport, see `hasBelowFoldSections`.
-                    if hasBelowFoldSections(vm: vm), let caption = techFacts().caption {
+                    if hasBelowFoldSections(vm: vm), let caption = captionFacts(vm: vm).caption {
                         DetailFileCaption(caption: caption, trailing: !isPhonePortrait)
                             .animation(.easeInOut(duration: 0.3), value: selectedEpisode?.id)
                     }
@@ -1029,6 +1029,9 @@ struct SeriesDetailView: View {
                 seasonSectionSkeleton(vm: vm)
                     .id("episodeRow")
                     .padding(.top, 6)
+            }
+            if !hasBelowFoldSections(vm: vm), let caption = captionFacts(vm: vm).caption {
+                DetailFileCaption(caption: caption, trailing: true)
             }
         }
     }
@@ -1632,6 +1635,14 @@ struct SeriesDetailView: View {
             || (!isShowingEpisode && vm.hasTrailersOrExtras)
             || !vm.similarItems.isEmpty
             || !vm.catalogSimilar.isEmpty
+    }
+
+    /// The closing media line: on the TV the episode the header speaks about, since the show itself
+    /// has no file to describe.
+    private func captionFacts(vm: DetailViewModel) -> TechFacts {
+        guard !isPhonePortrait, let episode = headerEpisode(vm: vm) else { return techFacts() }
+        let target = mediaDetail(for: episode)
+        return TechFacts.resolve(item: target, sourceID: versionSelection.preferredSourceID(for: target))
     }
 
     private func techFacts() -> TechFacts {
@@ -2347,12 +2358,13 @@ struct SeriesDetailView: View {
     }
 
     /// One card, built once, so the row and the long-press preview cannot drift apart.
-    private func episodeCard(_ episode: MediaItem, vm: DetailViewModel, playTargetID: String?) -> some View {
+    private func episodeCard(_ episode: MediaItem, vm: DetailViewModel, playTargetID: String?, isMarked: Bool = false) -> some View {
         EpisodeLandscapeCard(
             episode: episode,
             imageURL: dependencies.artworkService.episodeThumbnailURL(for: episode),
             // The Infuse layout marks no card: focus is the only ring there.
             isPlayTarget: isPhonePortrait && playTargetID == episode.id,
+            isMarked: isMarked,
             isFocused: focusedEpisodeID == episode.id,
             isPlayed: vm.isPlayed(episode),
             isFavorite: vm.isFavorite(episode),
@@ -2620,7 +2632,8 @@ struct SeriesDetailView: View {
                                     Button {
                                         requestPlay(episode, fromBeginning: false, fromPlayButton: false)
                                     } label: {
-                                        episodeCard(episode, vm: vm, playTargetID: playTargetID)
+                                        episodeCard(episode, vm: vm, playTargetID: playTargetID,
+                                                    isMarked: !isPhonePortrait && focusedEpisodeID == nil && episode.id == entryID)
                                     }
                                     .buttonStyle(EpisodeCardButtonStyle())
                                     .focused($focusedEpisodeID, equals: episode.id)

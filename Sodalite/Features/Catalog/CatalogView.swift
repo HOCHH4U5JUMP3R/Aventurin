@@ -60,13 +60,16 @@ struct CatalogView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .catalogTypography()
             .reservesShellChrome()
             // Present details as a full-screen cover (over the tab bar) instead of a push, so the bar is never hidden/removed and thus never re-templated gray on return (the tvOS 26 system bug). See detailCover.
             .detailCover(item: $selectedMedia) { media in
                 CatalogDetailView(media: media)
+                    .catalogTypography()
             }
             .detailCover(item: $selectedFilter) { filter in
                 CatalogFilteredGridView(filter: filter, cacheIdentity: appState.cacheIdentity)
+                    .catalogTypography()
             }
         }
         .onAppear(perform: bootstrap)
