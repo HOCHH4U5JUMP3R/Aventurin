@@ -121,9 +121,10 @@ struct ResumeProgressBar: View {
 
     var body: some View {
         row
-            // The same inset as the watched badge opposite, so the two overlays line up on the
-            // card's margin instead of each keeping their own.
-            .padding(inset)
+            // The same side inset as the watched badge, so the two line up on the card's margin;
+            // Hackmanit: closer to the bottom edge, out of the artwork's way.
+            .padding(.horizontal, inset)
+            .padding(.bottom, inset * 0.4)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 

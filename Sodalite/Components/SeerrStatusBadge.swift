@@ -260,3 +260,46 @@ struct SeerrEffectiveRequestBadge: View {
         }
     }
 }
+
+/// Hackmanit: the catalog's marks on a cover or still, sized and placed like the library's watched
+/// check: green with a check when the title is in the library, blue with the two circling arrows
+/// while it is requested and on its way, half-filled while only part of it is there.
+struct CatalogStateMark: View {
+    enum Kind { case available, requested, partial }
+    let kind: Kind
+    let diameter: CGFloat
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: diameter * 0.5, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: diameter, height: diameter)
+            .background(color, in: Circle())
+            .shadow(color: .black.opacity(0.45), radius: diameter * 0.12, y: diameter * 0.05)
+    }
+
+    private var symbol: String {
+        switch kind {
+        case .available: "checkmark"
+        case .requested: "arrow.triangle.2.circlepath"
+        case .partial: "circle.lefthalf.filled"
+        }
+    }
+
+    private var color: Color {
+        switch kind {
+        case .available: .green
+        case .requested: .blue
+        case .partial: .teal
+        }
+    }
+
+    static func kind(for status: SeerrMediaStatus) -> Kind? {
+        switch status {
+        case .available: .available
+        case .pending, .processing: .requested
+        case .partiallyAvailable: .partial
+        default: nil
+        }
+    }
+}
