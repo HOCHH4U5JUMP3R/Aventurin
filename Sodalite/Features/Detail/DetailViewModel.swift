@@ -24,6 +24,10 @@ final class DetailViewModel {
     var favoriteOverrides: [String: Bool] = [:]
     /// Rating overrides keyed by episode ID, for the same reason; an inner nil is a cleared rating.
     var ratingOverrides: [String: Double?] = [:]
+    /// The derived season and series ratings this page last wrote back to the server, keyed by item
+    /// ID, so an unchanged value is not written again while the server snapshot still shows the old one.
+    @ObservationIgnored private var mirroredRatings: [String: Double?] = [:]
+    @ObservationIgnored private var ratingMirrorTask: Task<Void, Never>?
     var seasons: [MediaItem] = [] {
         didSet {
             loadSelectedSeasonExtras()
@@ -799,6 +803,7 @@ final class DetailViewModel {
         if let cached = episodesCache[seasonID] {
             episodes = cached
             isLoadingEpisodes = false
+            mirrorComputedRatings()
             // Keep warming, re-anchored on the season now on screen.
             startSeasonPrefetch()
             return
@@ -818,6 +823,7 @@ final class DetailViewModel {
             guard selectedSeasonID == seasonID else { return }
             episodes = response.items
             isLoadingEpisodes = false
+            mirrorComputedRatings()
         } catch {
             guard selectedSeasonID == seasonID else { return }
             isLoadingEpisodes = false
@@ -863,6 +869,7 @@ final class DetailViewModel {
             if Task.isCancelled { return }
             episodesCache[seasonID] = response.items
         }
+        mirrorComputedRatings()
     }
 
     /// Full episode detail (MediaStreams/MediaSources) for an episode opened into episode mode; the slim list lacks it. Cached per episode, falls back to the slim item on fetch failure.
@@ -989,8 +996,60 @@ final class DetailViewModel {
         do {
             try await itemService.setRating(userID: userID, itemID: episode.id, rating: newValue)
             trakt?.ratingChanged(for: episode, rating: newValue)
+            mirrorComputedRatings()
         } catch {
             ratingOverrides[episode.id] = oldValue
+        }
+    }
+
+    // MARK: - Derived season and series ratings
+
+    /// A season's rating, derived from its episodes (`RatingAggregate`). Until its episodes are
+    /// loaded it is what the app last wrote back to the server for it.
+    func seasonRating(_ season: MediaItem) -> Double? {
+        if let list = episodesCache[season.id] {
+            return RatingAggregate.average(list.map { rating(of: $0) })
+        }
+        if let mirrored = mirroredRatings[season.id] { return mirrored }
+        return season.userState?.rating
+    }
+
+    /// The show's rating: the mean of its rated seasons, specials left out.
+    var seriesRating: Double? {
+        guard item.kind == .series else { return rating }
+        let regular = seasons.filter { ($0.indexNumber ?? 1) != 0 }
+        return RatingAggregate.average((regular.isEmpty ? seasons : regular).map { seasonRating($0) })
+    }
+
+    /// Writes the derived ratings into the season's and the show's own user data on the server, so
+    /// the library grid, Home and every other device read them like any rating, and they follow the
+    /// episodes when those are rated somewhere else. A season is written once its episodes are
+    /// loaded, the show once every season's are. Best effort: a refused write only means the grid
+    /// shows the old value until the next visit.
+    func mirrorComputedRatings() {
+        guard item.kind == .series, !seasons.isEmpty else { return }
+        var writes: [(id: String, value: Double?)] = []
+        for season in seasons where episodesCache[season.id] != nil {
+            let value = seasonRating(season)
+            let stored = mirroredRatings[season.id] ?? season.userState?.rating
+            if !RatingAggregate.same(value, stored) { writes.append((season.id, value)) }
+        }
+        if seasons.allSatisfy({ episodesCache[$0.id] != nil }) {
+            let value = seriesRating
+            let stored = mirroredRatings[item.id] ?? item.userState?.rating
+            if !RatingAggregate.same(value, stored) { writes.append((item.id, value)) }
+            rating = value
+        }
+        guard !writes.isEmpty else { return }
+        for write in writes { mirroredRatings[write.id] = .some(write.value) }
+        let service = itemService
+        let uid = userID
+        let previous = ratingMirrorTask
+        ratingMirrorTask = Task {
+            await previous?.value
+            for write in writes {
+                try? await service.setRating(userID: uid, itemID: write.id, rating: write.value)
+            }
         }
     }
 

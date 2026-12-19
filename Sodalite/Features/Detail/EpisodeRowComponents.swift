@@ -10,50 +10,89 @@ struct SeasonTab: View {
     let isSelected: Bool
     /// A season only Seerr knows; marked so the bar says it holds nothing to play.
     var isAnnounced: Bool = false
+    /// The season's own poster. nil draws a placeholder with the season's glyph.
+    var imageURL: URL? = nil
+    /// The season's derived rating (`RatingAggregate`), drawn as the star pill in the top-left corner.
+    var rating: Double? = nil
+    /// Every episode watched: the check in the top-right corner, as on every other poster.
+    var isPlayed: Bool = false
     var focusedID: FocusState<String?>.Binding
     let action: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var hSizeClass
     private var isFocused: Bool { focusedID.wrappedValue == id }
+
+    /// Infuse's season shelf: posters a size under the library's, so a whole season run fits one
+    /// screen width above the episodes.
+    static func posterSize(_ hSizeClass: UserInterfaceSizeClass?) -> CGSize {
+        let base = LayoutMetrics.current(hSizeClass).posterSize
+        return CGSize(width: (base.width * 0.7).rounded(), height: (base.height * 0.7).rounded())
+    }
+
+    private var size: CGSize { Self.posterSize(hSizeClass) }
+    private var tierPosterWidth: CGFloat { LayoutMetrics.current(hSizeClass).posterSize.width }
 
     var body: some View {
         Button { action() } label: {
-            HStack(spacing: 8) {
-                if isAnnounced {
-                    Image(systemName: "calendar")
-                        .font(.caption)
-                }
-                Text(name)
-            }
-                .font(.subheadline)
-                .fontWeight(isSelected ? .bold : .regular)
-                .foregroundStyle(isSelected ? .primary : .secondary)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 14)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(tabBackground)
-                )
-                // A resting edge on the selected tab, so the bar says which season is showing even
-                // where its fill is too quiet to draw its own shape (Sodalite#146 round 4). The
-                // QUIET edge, not the pills' `hairline`: those float over whatever the scraper
-                // found, this sits below the fold on a ground the app draws itself. The fill stays
-                // `restFill` for the same reason it always was, the focus lift here goes to white
-                // rather than to the tint.
-                .overlay {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(Color.Theme.panelEdge, lineWidth: 1)
+            VStack(spacing: 10) {
+                poster
+                HStack(spacing: 6) {
+                    if isAnnounced {
+                        Image(systemName: "calendar")
+                            .font(.caption2)
                     }
+                    Text(name)
+                        .lineLimit(1)
                 }
+                .font(.caption)
+                .fontWeight(isSelected ? .semibold : .regular)
+                .foregroundStyle(isSelected || isFocused ? .primary : .secondary)
+                .frame(width: size.width)
+            }
         }
         .buttonStyle(SeasonTabButtonStyle())
         .focused(focusedID, equals: id)
+        .accessibilityValue(rating.map { RatingPickerSheet.label($0) } ?? "")
     }
 
-    private var tabBackground: Color {
-        if isFocused { return Color.Theme.focusFill }
-        if isSelected { return Color.Theme.restFill }
-        return .clear
+    private var poster: some View {
+        AsyncCachedImage(url: imageURL) { image in
+            image
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+        } placeholder: {
+            ZStack {
+                Rectangle().fill(Color.Theme.surface)
+                Image(systemName: isAnnounced ? "calendar" : "tv")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .opacity(isAnnounced ? 0.5 : 1)
+        .clipShape(RoundedRectangle(cornerRadius: ArtworkCorner.radius))
+        .overlay(alignment: .topLeading) {
+            if let rating {
+                PosterBadgePills(
+                    pills: [],
+                    fontSize: PosterBadgeMetrics.fontSize(posterWidth: tierPosterWidth, scale: 1),
+                    rating: rating
+                )
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            ArtworkStateBadges(isPlayed: isPlayed, posterWidth: tierPosterWidth)
+        }
+        // The season on screen keeps a white edge, so the shelf says which season the episodes
+        // below belong to even while focus is elsewhere; focus draws the app's own ring over it.
+        .overlay {
+            if isSelected && !isFocused {
+                RoundedRectangle(cornerRadius: ArtworkCorner.radius)
+                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 2)
+            }
+        }
+        .overlay(MediaFocusRing(cornerRadius: ArtworkCorner.radius, isFocused: isFocused))
+        .focusTilt(isFocused: isFocused, cornerRadius: ArtworkCorner.radius)
     }
 }
 
@@ -73,22 +112,10 @@ struct SeasonTabButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
 
     func makeBody(configuration: Configuration) -> some View {
-        // Asymmetric stroke: 50ms fade-in delay, 0 fade-out. A residual wrong-tab transition slipping past the onMoveCommand prime never shows the stroke, the 50ms window lets the DispatchQueue fallback land focus on the right tab first. 50ms is sub-perceptual.
+        // The ring is drawn by SeasonTab around the poster only, so the name under it stays outside
+        // the ring, the same as the episode cards next door.
         configuration.label
-            // Not `.focusStroke`: this stroke carries its own asymmetric timing, which the shared
-            // modifier has no place for. The width is the same 3.
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(.tint, lineWidth: FocusStroke.width)
-                    .opacity(isFocused ? 1 : 0)
-                    .animation(
-                        isFocused
-                            ? .easeIn(duration: 0.15).delay(0.05)
-                            : .easeOut(duration: 0.1),
-                        value: isFocused
-                    )
-            )
-            .focusResponse(.chip, isFocused: isFocused)
+            .focusResponse(.card, isFocused: isFocused)
     }
 }
 
@@ -178,6 +205,10 @@ struct EpisodeLandscapeCard: View {
     /// `isPlayed` and the only one that may hide the resume indicator (`DetailViewModel.wasMarkedPlayedInSession`).
     var justMarkedPlayed: Bool = false
 
+    /// The viewer's own rating with this session's change applied, the star pill top left as on
+    /// the posters (Infuse's episode shelf).
+    var rating: Double? = nil
+
     /// Set for an episode only Seerr knows: the artwork dims and a label says why it cannot play.
     var seerrBadge: SeerrEpisodeBadge?
 
@@ -245,6 +276,16 @@ struct EpisodeLandscapeCard: View {
                     posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+
+                if seerrBadge == nil, let rating {
+                    PosterBadgePills(
+                        pills: [],
+                        fontSize: PosterBadgeMetrics.fontSize(
+                            posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width, scale: 1),
+                        rating: rating
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
 
                 if let seerrBadge {
                     Label(seerrBadge.title, systemImage: seerrBadge.systemImage)

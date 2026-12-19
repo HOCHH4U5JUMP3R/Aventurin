@@ -24,6 +24,9 @@ struct ItemMetadataRow: View {
     var externalRatings: ExternalRatings? = nil
     /// A Jellyseerr ratings fetch is still out, so the star waits for it.
     var awaitingExternalRatings: Bool = false
+    /// The viewer's own score, after the public ones, the way Infuse lines them up: an episode's or a
+    /// film's as rated, a show's derived from its seasons (`RatingAggregate`).
+    var userRating: Double? = nil
 
     @Environment(\.dependencies) private var dependencies
 
@@ -100,6 +103,10 @@ struct ItemMetadataRow: View {
             out.append(Segment(view: AnyView(RottenTomatoesLabel(score: critic))))
         }
 
+        if let userRating {
+            out.append(Segment(view: AnyView(UserRatingLabel(rating: userRating))))
+        }
+
         out.append(contentsOf: extras.map { Segment(view: $0) })
         out.append(contentsOf: badges.map { Segment(view: $0, isBordered: true) })
 
@@ -122,5 +129,22 @@ extension View {
                 RoundedRectangle(cornerRadius: 4)
                     .stroke(.foreground, lineWidth: 1)
             )
+    }
+}
+
+/// The viewer's own score on a detail page: a filled star in the accent and the number, so it
+/// cannot be mistaken for the community's outlined star beside it.
+struct UserRatingLabel: View {
+    let rating: Double
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "star.fill")
+                .foregroundStyle(.tint)
+            Text(verbatim: PosterBadgePills.ratingText(rating))
+                .monospacedDigit()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(RatingPickerSheet.label(rating)))
     }
 }
