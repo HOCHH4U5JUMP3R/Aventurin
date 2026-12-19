@@ -53,3 +53,27 @@ extension UserState {
         lastPlayed: nil, rating: nil
     )
 }
+
+/// Hackmanit's own season and series ratings. Jellyfin's UI offers the viewer no score of their own
+/// for a season or a show, so the app derives one from the episodes: a season is the mean of its
+/// rated episodes, a show the mean of its rated seasons (specials left out). Unrated children do not
+/// count, and a container with nothing rated has no rating. One decimal, like a fractional score
+/// another client wrote.
+nonisolated enum RatingAggregate {
+    static func average(_ ratings: [Double?]) -> Double? {
+        let rated = ratings.compactMap { $0 }
+        guard !rated.isEmpty else { return nil }
+        let mean = rated.reduce(0, +) / Double(rated.count)
+        return (mean * 10).rounded() / 10
+    }
+
+    /// Whether two stored values say the same thing, so a mirror that already holds the derived
+    /// value is not written again.
+    static func same(_ lhs: Double?, _ rhs: Double?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (l?, r?): abs(l - r) < 0.05
+        default: false
+        }
+    }
+}

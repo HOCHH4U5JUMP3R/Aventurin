@@ -961,7 +961,8 @@ struct SeriesDetailView: View {
                         showRuntime: false,
                         extras: seasonCount(vm: vm),
                         externalRatings: vm.externalRatings,
-                        awaitingExternalRatings: vm.isAwaitingExternalRatings
+                        awaitingExternalRatings: vm.isAwaitingExternalRatings,
+                        userRating: vm.seriesRating
                     )
                 }
             }
@@ -971,15 +972,11 @@ struct SeriesDetailView: View {
             // The upright iPhone has it under the buttons instead.
             if !isPhonePortrait { heroSynopsis }
         }
+        // Hackmanit follows Infuse here: no glass plate, the text stands on the backdrop's scrim in
+        // a column on the left half, so the artwork keeps the right half to itself.
+        .frame(maxWidth: isPhonePortrait ? CGFloat.infinity : DetailTextColumn.maxWidth,
+               alignment: isPhonePortrait ? .center : .leading)
         .frame(maxWidth: .infinity, alignment: isPhonePortrait ? .center : .leading)
-        // The movie page's numbers: no panel on the upright iPhone (Blexbi), 30 everywhere else.
-        .padding(isPhonePortrait ? 0 : 30)
-        .background {
-            if !isPhonePortrait {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(.ultraThinMaterial)
-            }
-        }
     }
 
     private var heroSynopsis: some View {
@@ -1002,11 +999,19 @@ struct SeriesDetailView: View {
 
     @ViewBuilder
     private func episodeLine(vm: DetailViewModel) -> some View {
-        if let line = episodeMetadataLine(vm: vm) {
-            Text(line)
-                .font(.subheadline)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
+        let userRating = selectedEpisode.flatMap { vm.rating(of: $0) }
+        if episodeMetadataLine(vm: vm) != nil || userRating != nil {
+            HStack(spacing: 12) {
+                if let line = episodeMetadataLine(vm: vm) {
+                    Text(line)
+                        .lineLimit(1)
+                }
+                if let userRating {
+                    UserRatingLabel(rating: userRating)
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.primary)
         }
     }
 
@@ -1363,6 +1368,21 @@ struct SeriesDetailView: View {
                 #endif
             }
 
+            // Hackmanit: rating sits in the row, one press from Play, as in Infuse. On the show page
+            // it rates the episode Play would start, since the show's and the seasons' own ratings
+            // are derived from the episodes (`RatingAggregate`) and have nothing to set by hand.
+            if let ratingTarget = isShowingEpisode ? selectedEpisode : playTarget(vm: vm),
+               dependencies.capabilities(for: ratingTarget).userRating {
+                let value = vm.rating(of: ratingTarget)
+                GlassActionButton(
+                    title: value == nil ? "detail.rate" : "detail.rating",
+                    systemImage: value == nil ? "star" : "star.fill",
+                    subtitle: ratingButtonSubtitle(target: ratingTarget, value: value),
+                    action: { ratingPrompt = RatingPrompt(itemID: ratingTarget.id) }
+                )
+                .focused($focusedAction, equals: .rating)
+            }
+
             if !isShowingEpisode,
                appState.isSeerrConnected,
                let tmdbID = vm.item.tmdbID,
@@ -1380,35 +1400,24 @@ struct SeriesDetailView: View {
             DetailMoreButton(actions: moreActions(vm: vm), focus: $focusedAction, panel: morePanel)
     }
 
+    /// The rating button's second line: the score, and on the show page also which episode it rates.
+    private func ratingButtonSubtitle(target: MediaItem, value: Double?) -> String? {
+        let score: String? = value.map { RatingPickerSheet.label($0) }
+        guard !isShowingEpisode else { return score }
+        var parts: [String] = []
+        let shorthand = episodeShorthand(for: target)
+        if !shorthand.isEmpty { parts.append(shorthand) }
+        if let score { parts.append(score) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// The actions behind More, in panel order, for the show or the open episode. A row of a dozen
     /// icon-only pills could not be told apart without focusing each one, so what a viewer reaches
     /// for rarely sits here, labelled.
     private func moreActions(vm: DetailViewModel) -> [DetailMoreAction] {
         var actions: [DetailMoreAction] = []
 
-        // Sodalite#48: Jellyfin keeps a rating per item, the series' own as well as each episode's.
-        if !isShowingEpisode, dependencies.capabilities(for: vm.item).userRating {
-            let label = vm.rating.map(RatingPickerSheet.label)
-            actions.append(DetailMoreAction(
-                id: .rating,
-                title: vm.rating == nil ? "detail.rate" : "detail.rating",
-                systemImage: vm.rating == nil ? "star" : "star.fill",
-                trailing: label,
-                pillSubtitle: label,
-                perform: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
-            ))
-        }
-        if isShowingEpisode, let ep = selectedEpisode, dependencies.capabilities(for: ep).userRating {
-            let label = vm.rating(of: ep).map(RatingPickerSheet.label)
-            actions.append(DetailMoreAction(
-                id: .rating,
-                title: vm.rating(of: ep) == nil ? "detail.rate" : "detail.rating",
-                systemImage: vm.rating(of: ep) == nil ? "star" : "star.fill",
-                trailing: label,
-                pillSubtitle: label,
-                perform: { ratingPrompt = RatingPrompt(itemID: ep.id) }
-            ))
-        }
+        // Ratings left this panel for the action row (Hackmanit), see `secondaryActionButtons`.
 
         if !isShowingEpisode, vm.item.kind == .series, dependencies.trakt.isConnected {
             actions.append(.traktWatchlist(item: vm.item, trakt: dependencies.trakt))
@@ -1477,6 +1486,7 @@ struct SeriesDetailView: View {
 
     private func ratedEpisode(for prompt: RatingPrompt, vm: DetailViewModel) -> MediaItem? {
         if let ep = selectedEpisode, ep.id == prompt.itemID { return ep }
+        if let target = playTarget(vm: vm), target.id == prompt.itemID { return target }
         return vm.episodes.first { $0.id == prompt.itemID }
     }
 
@@ -1788,7 +1798,8 @@ struct SeriesDetailView: View {
             isFocused: focusedEpisodeID == episode.id,
             isPlayed: vm.isPlayed(episode),
             isFavorite: vm.isFavorite(episode),
-            justMarkedPlayed: vm.wasMarkedPlayedInSession(episode)
+            justMarkedPlayed: vm.wasMarkedPlayedInSession(episode),
+            rating: vm.rating(of: episode)
         )
     }
 
@@ -1887,13 +1898,17 @@ struct SeriesDetailView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
                             ForEach(vm.seasonTabs) { tab in
                                 SeasonTab(
                                     id: tab.id,
                                     name: tab.name,
                                     isSelected: vm.selectedSeasonID == tab.id,
                                     isAnnounced: tab.isAnnounced,
+                                    imageURL: tab.librarySeason.flatMap { vm.posterURL(for: $0) }
+                                        ?? vm.posterURL(for: vm.item),
+                                    rating: tab.librarySeason.flatMap { vm.seasonRating($0) },
+                                    isPlayed: tab.librarySeason.map { vm.isPlayed($0) } ?? false,
                                     focusedID: $focusedSeasonID,
                                     action: {
                                         // A press on the season already shown opens its synopsis, which
@@ -1923,9 +1938,9 @@ struct SeriesDetailView: View {
                                 }
                             }
                         }
-                        // Focus scale 1.05 needs vertical slack or the halo clips against the scroll-view edges.
+                        // Focus lift and tilt need vertical slack or the halo clips against the scroll-view edges.
                         .padding(.horizontal, metrics.rowInset)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 20)
                     }
                     .onChange(of: focusedSeasonID) { oldID, newID in
                         // Force focus back to the current season on entry from above (oldID nil), return from the episode row (episodesHadFocus), or fall-through.
@@ -2228,15 +2243,16 @@ struct SeriesDetailView: View {
             // clipped on both edges until the seasons land, roughly a second later. The action row
             // stops wrapping too, since it suddenly has 710pt to fill.
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: hSizeClass == .compact ? metrics.itemSpacing : 24) {
                     ForEach(0..<6, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 12)
+                        let size = SeasonTab.posterSize(hSizeClass)
+                        RoundedRectangle(cornerRadius: ArtworkCorner.radius)
                             .fill(Color.Theme.surface)
-                            .frame(width: 110, height: 52)
+                            .frame(width: size.width, height: size.height)
                     }
                 }
                 .padding(.horizontal, metrics.rowInset)
-                .padding(.vertical, 12)
+                .padding(.vertical, 20)
             }
 
             episodeSkeletonRow(vm: vm)

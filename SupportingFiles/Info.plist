@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- The name under the icon. The target, bundle id and module stay "Sodalite" so signing,
+	     the iCloud container and existing installs carry over unchanged. -->
+	<key>CFBundleDisplayName</key>
+	<string>Hackmanit</string>
 	<!-- One key, and it has to stay alone. NSAllowsArbitraryLoads is IGNORED the moment any of
 	     NSAllowsLocalNetworking / NSAllowsArbitraryLoadsInWebContent / NSAllowsArbitraryLoadsInMedia
 	     sits beside it (iOS and tvOS 10 and later), and the plain default takes over instead:
@@ -18,7 +22,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Sodalite finds and reaches your Jellyfin, Emby, Silo and Plex servers on your local network. Required for direct play of media from a server in your home.</string>
+	<string>Hackmanit finds and reaches your Jellyfin, Emby, Silo and Plex servers on your local network. Required for direct play of media from a server in your home.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_silo._tcp</string>

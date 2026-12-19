@@ -577,7 +577,7 @@ struct MovieDetailView: View {
                 // dragged the studios line out with it (measured on the iPhone, 2026-09-14).
                 if isPhonePortrait {
                     VStack(spacing: 8) {
-                        ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings)
+                        ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings, userRating: vm.rating)
                         let pills = formatBadgePills(vm: vm)
                         if !pills.isEmpty {
                             FormatBadgeRow(pills: pills)
@@ -592,10 +592,11 @@ struct MovieDetailView: View {
                             item: vm.item,
                             badges: formatBadges(vm: vm),
                             externalRatings: vm.externalRatings,
-                            awaitingExternalRatings: vm.isAwaitingExternalRatings
+                            awaitingExternalRatings: vm.isAwaitingExternalRatings,
+                            userRating: vm.rating
                         )
                         VStack(alignment: .leading, spacing: 8) {
-                            ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings)
+                            ItemMetadataRow(item: vm.item, externalRatings: vm.externalRatings, awaitingExternalRatings: vm.isAwaitingExternalRatings, userRating: vm.rating)
                             let pills = formatBadgePills(vm: vm)
                             if !pills.isEmpty {
                                 FormatBadgeRow(pills: pills)
@@ -610,16 +611,11 @@ struct MovieDetailView: View {
             // scroll to it. The upright iPhone has it under the buttons instead.
             if !isPhonePortrait { heroSynopsis(vm: vm) }
         }
+        // Hackmanit follows Infuse here: no glass plate, the text stands on the backdrop's scrim in
+        // a column on the left half, so the artwork keeps the right half to itself.
+        .frame(maxWidth: isPhonePortrait ? CGFloat.infinity : DetailTextColumn.maxWidth,
+               alignment: isPhonePortrait ? .center : .leading)
         .frame(maxWidth: .infinity, alignment: isPhonePortrait ? .center : .leading)
-        // The upright iPhone draws no panel (Blexbi): its column sits on the page's own ground
-        // under the poster, not over the backdrop, so the glass only boxed the text in.
-        .padding(isPhonePortrait ? 0 : 30)
-        .background {
-            if !isPhonePortrait {
-                RoundedRectangle(cornerRadius: 20)
-                    .fill(.ultraThinMaterial)
-            }
-        }
     }
 
     private func heroSynopsis(vm: DetailViewModel) -> some View {
@@ -913,6 +909,18 @@ struct MovieDetailView: View {
             )
             .focused($focusedAction, equals: .watched)
 
+            // Hackmanit: the viewer's own score one press from Play, as in Infuse, rather than
+            // behind More. Jellyfin's UserData.Rating, so every client and Scrob see it.
+            if dependencies.capabilities(for: vm.item).userRating {
+                GlassActionButton(
+                    title: vm.rating == nil ? "detail.rate" : "detail.rating",
+                    systemImage: vm.rating == nil ? "star" : "star.fill",
+                    subtitle: vm.rating.map(RatingPickerSheet.label),
+                    action: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
+                )
+                .focused($focusedAction, equals: .rating)
+            }
+
             #if os(iOS)
             DownloadActionButton(item: vm.item, sourceID: versionSelection.preferredSourceID(for: vm.item), target: $downloadTarget)
             #endif
@@ -925,18 +933,7 @@ struct MovieDetailView: View {
     private func moreActions(vm: DetailViewModel) -> [DetailMoreAction] {
         var actions: [DetailMoreAction] = []
 
-        // Sodalite#48: the viewer's own score, Jellyfin's UserData.Rating, so Scrob and the like see it.
-        if dependencies.capabilities(for: vm.item).userRating {
-            let label = vm.rating.map(RatingPickerSheet.label)
-            actions.append(DetailMoreAction(
-                id: .rating,
-                title: vm.rating == nil ? "detail.rate" : "detail.rating",
-                systemImage: vm.rating == nil ? "star" : "star.fill",
-                trailing: label,
-                pillSubtitle: label,
-                perform: { ratingPrompt = RatingPrompt(itemID: vm.item.id) }
-            ))
-        }
+        // The rating left this panel for the action row (Hackmanit), see `secondaryActionButtons`.
 
         if vm.item.kind == .movie, dependencies.trakt.isConnected {
             actions.append(.traktWatchlist(item: vm.item, trakt: dependencies.trakt))

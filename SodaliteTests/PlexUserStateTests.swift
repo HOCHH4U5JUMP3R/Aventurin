@@ -171,3 +171,27 @@ struct PlexUserStateTests {
         #expect(FavoritesAvailability.stateFilters(offered: false) == [.continueWatching])
     }
 }
+
+/// Hackmanit's derived season and series ratings (`RatingAggregate`).
+@Suite("Rating aggregate")
+struct RatingAggregateTests {
+    @Test func unratedChildrenDoNotCount() {
+        #expect(RatingAggregate.average([7, nil, 8, nil]) == 7.5)
+    }
+
+    @Test func nothingRatedHasNoRating() {
+        #expect(RatingAggregate.average([nil, nil]) == nil)
+        #expect(RatingAggregate.average([]) == nil)
+    }
+
+    @Test func roundsToOneDecimal() {
+        #expect(RatingAggregate.average([7, 7, 8]) == 7.3)
+    }
+
+    @Test func sameToleratesRounding() {
+        #expect(RatingAggregate.same(7.3, 7.31))
+        #expect(!RatingAggregate.same(7.3, 7.4))
+        #expect(!RatingAggregate.same(7, nil))
+        #expect(RatingAggregate.same(nil, nil))
+    }
+}

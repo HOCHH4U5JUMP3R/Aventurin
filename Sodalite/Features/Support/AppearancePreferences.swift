@@ -195,16 +195,16 @@ final class AppearancePreferences {
     }
 
     /// Sodalite#136. Draws the resume capsule on poster and album cards too, not only on the episode
-    /// card. Off by default: a poster is a title rather than the thing being watched, and on a row
-    /// where most series are partly watched a capsule under every one of them is noise with nothing
-    /// to resume. A container still draws nothing even when this is on, because its percentage
+    /// card. On by default in Hackmanit, as in Infuse's library grid, where the bar under a show says
+    /// how far into it the viewer is. A container still draws nothing even when this is on, because its percentage
     /// counts children watched and there is no resume point behind it (Sodalite#135).
     var showPosterProgress: Bool {
         didSet { store.set(showPosterProgress, forKey: Keys.showPosterProgress) }
     }
 
-    /// The viewer's own rating (Sodalite#48) as a star pill at the top of the poster corner. Off by
-    /// default: most cards carry none, and the corner belongs to the copy's facts first. Costs no
+    /// The viewer's own rating (Sodalite#48) as a star pill at the top of the poster corner. On by
+    /// default in Hackmanit: the ratings are the point of the Infuse-style grid, and a show or
+    /// season carries the one the app derives from its episodes (`RatingAggregate`). Costs no
     /// request, the rating rides in the UserData every card query already fetches.
     var showPosterRating: Bool {
         didSet { store.set(showPosterRating, forKey: Keys.showPosterRating) }
@@ -362,8 +362,8 @@ final class AppearancePreferences {
         self.showPosterBadges = store.object(forKey: Keys.showPosterBadges) as? Bool ?? false
         self.showDetailBadges = store.object(forKey: Keys.showDetailBadges) as? Bool ?? true
         self.showLibraryNames = store.object(forKey: Keys.showLibraryNames) as? Bool ?? false
-        self.showPosterProgress = store.object(forKey: Keys.showPosterProgress) as? Bool ?? false
-        self.showPosterRating = store.object(forKey: Keys.showPosterRating) as? Bool ?? false
+        self.showPosterProgress = store.object(forKey: Keys.showPosterProgress) as? Bool ?? true
+        self.showPosterRating = store.object(forKey: Keys.showPosterRating) as? Bool ?? true
         self.showCommunityRating = store.object(forKey: Keys.showCommunityRating) as? Bool ?? true
         self.showCriticRating = store.object(forKey: Keys.showCriticRating) as? Bool ?? true
         self.showTagline = store.object(forKey: Keys.showTagline) as? Bool ?? true
