@@ -26,6 +26,12 @@ struct MacPlayerScreen: View {
     private var titleLines: PlayerTitleLines { PlayerTitleLines(item: viewModel.item, spoilerPolicy: viewModel.spoilerPolicy) }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage4(bodyStage3(bodyStage2(bodyStage1)))
+    }
+
+    private var bodyStage1: some View {
         ZStack {
             Color.black
             AetherPlayerSurface(engine: viewModel.player)
@@ -88,6 +94,10 @@ struct MacPlayerScreen: View {
         .frame(minWidth: 720, minHeight: 405)
         .frame(idealWidth: 1280, idealHeight: 720)
         .preferredColorScheme(.dark)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .animation(.easeInOut(duration: 0.25), value: viewModel.showStatsOverlay)
         .animation(.easeInOut(duration: 0.25), value: viewModel.subtitleSearchVisible)
         // The other platforms' delete prompt is a remote cursor; a pointer gets the system dialog.
@@ -116,6 +126,10 @@ struct MacPlayerScreen: View {
             Button(String(localized: "common.ok", defaultValue: "OK")) { viewModel.subtitleDeletePromptDismiss() }
         }
         .tint(theme.palette.control.color)
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .onChange(of: viewModel.isLoading) { _, loading in
             if !loading { fitWindow(to: viewModel.videoSize) }
         }
@@ -138,6 +152,10 @@ struct MacPlayerScreen: View {
             menuOpen = true
             hideTask?.cancel()
         }
+    }
+
+    private func bodyStage4(_ content: some View) -> some View {
+        content
         .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
             guard menuOpen else { return }
             menuOpen = false

@@ -36,6 +36,12 @@ struct TopBarItem: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 0) {
             icon
             title
@@ -55,6 +61,10 @@ struct TopBarItem: View {
         // Always present and only recoloured: one pill handed between items by matched geometry
         // jumped to the new item a frame early and dragged the title's position with it (measured).
         .background(Capsule().fill(state.fill))
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .contentShape(Capsule())
         // Only the selected tab takes focus while the bar is cold, so an up-press from the content
         // lands on it rather than on whichever icon happens to sit above (the sidebar's rule).
@@ -64,6 +74,10 @@ struct TopBarItem: View {
             onClick()
         }
         .accessibilityLabel(accessibilityTitle)
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

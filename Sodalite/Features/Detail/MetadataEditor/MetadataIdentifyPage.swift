@@ -130,6 +130,12 @@ private struct MetadataMatchRow: View {
     private var posterWidth: CGFloat { hSizeClass == .compact ? 54 : 92 }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(alignment: .top, spacing: 20) {
             AsyncCachedImage(url: match.imageURL) { image in
                 image.resizable().aspectRatio(contentMode: .fill)
@@ -180,6 +186,10 @@ private struct MetadataMatchRow: View {
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .focusStroke(cornerRadius: 16, isFocused: focused)
         .focusResponse(.inline.withShadow(opacity: 0.25, radius: 10, y: 5), isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusableSurface(isEnabled)
         .focused($focused)
         .opacity(isEnabled || isApplying ? 1 : 0.5)

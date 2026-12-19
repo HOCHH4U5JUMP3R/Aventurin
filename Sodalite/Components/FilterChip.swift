@@ -10,6 +10,12 @@ struct FilterChip: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 6) {
             Text(title)
                 .font(.callout)
@@ -32,6 +38,10 @@ struct FilterChip: View {
                 : AnyShapeStyle(Color.Theme.restFill))
         )
         .focusStroke(Capsule(), isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusResponse(.chip, isFocused: focused)
         .focusableSurface(true)
         .focused($focused)

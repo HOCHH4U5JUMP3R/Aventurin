@@ -45,6 +45,12 @@ struct CollectionDetailView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         Group {
             if let vm = viewModel {
                 contentView(vm: vm)
@@ -87,6 +93,10 @@ struct CollectionDetailView: View {
                 await viewModel?.handlePlaybackStop(itemID: itemID, position: position)
             }
         }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .onReceive(NotificationCenter.default.publisher(for: .libraryItemDidReplace)) { note in
             guard let staleID = note.userInfo?[LibraryItemReplacementKey.staleID] as? String,
                   let replacement = note.userInfo?[LibraryItemReplacementKey.item] as? MediaItem else { return }

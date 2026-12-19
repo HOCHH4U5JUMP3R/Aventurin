@@ -142,6 +142,12 @@ struct AppRouter: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage5(bodyStage4(bodyStage3(bodyStage2(bodyStage1))))
+    }
+
+    private var bodyStage1: some View {
         ZStack {
             if appState.isAuthenticated {
                 TabRootView()
@@ -205,10 +211,16 @@ struct AppRouter: View {
                 dependencies.pendingRequestsMonitor.reset()
             }
         }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        let chainHead = content
         .myRequestsPresentation(profileLocked: profileLocked)
         .onReceive(NotificationCenter.default.publisher(for: .seerrPendingRequestsShouldRefresh)) { _ in
             Task { await refreshPending() }
         }
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        return chainHead
         .onReceive(NotificationCenter.default.publisher(for: .seerrRequestsDidChange)) { _ in
             Task { await refreshPending() }
         }
@@ -253,6 +265,10 @@ struct AppRouter: View {
             await restoreSession()
             if !didRunForegroundWork, launchIsInForeground { runForegroundWork() }
         }
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .task {
             // The change callback re-resolves the route on a Wi-Fi handoff, which a phone or a Mac
             // has and an Apple TV does not, and takes back what the old network proved (audit
@@ -301,6 +317,10 @@ struct AppRouter: View {
                 launchPickerServer = server
             }
         }
+    }
+
+    private func bodyStage4(_ content: some View) -> some View {
+        content
         .task(id: appState.serverDidSwitch) {
             guard appState.serverDidSwitch > 0 else { return }
             guard appState.serverDidSwitch != lastHandledServerSwitch else { return }
@@ -397,6 +417,10 @@ struct AppRouter: View {
         // The router hosts the PIN cover for everything that lives at its own level. A surface
         // presented above it (the iOS Settings sheet) registers with the gate and hosts its own,
         // because a cover cannot stack on a sheet from the same hosting controller.
+    }
+
+    private func bodyStage5(_ content: some View) -> some View {
+        content
         .fullScreenCoverCompat(item: Binding(
             get: { routerOwnsTheGate ? dependencies.parentalGate.activeRequest : nil },
             set: { if $0 == nil { dependencies.parentalGate.resolve(false) } }

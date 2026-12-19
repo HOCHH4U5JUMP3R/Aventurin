@@ -78,6 +78,12 @@ struct CatalogDetailView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         ZStack {
             DetailBackdrop(
                 imageURL: SeerrImageURL.backdrop(path: backdropPath),
@@ -99,6 +105,10 @@ struct CatalogDetailView: View {
             PersonDetailView(personID: member.personID, personName: member.name)
                 .detailCoverPush()
         }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .navigationDestination(item: $navigateToCollection) { collection in
             // Hand over the Radarr options this screen already resolved: re-deriving them there is two more round
             // trips against a live Radarr, and the request button is the first focused element on that page, so its
@@ -136,6 +146,10 @@ struct CatalogDetailView: View {
             }
         }
         .task { await load() }
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .task(id: isLiveRefreshing) {
             guard isLiveRefreshing else { return }
             await liveRefreshLoop()

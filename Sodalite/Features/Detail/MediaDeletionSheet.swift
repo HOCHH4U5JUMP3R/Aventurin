@@ -300,6 +300,12 @@ private struct BoolPillRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 16) {
             Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                 .font(.title3)
@@ -320,11 +326,19 @@ private struct BoolPillRow: View {
         )
         .focusStroke(cornerRadius: 16, isFocused: focused)
         .focusResponse(.inline.withShadow(opacity: 0.25, radius: 10, y: 5), isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusableSurface(!disabled)
         .focused($focused)
         .disabled(disabled)
         .opacity(disabled ? 0.4 : 1.0)
         .animation(.easeInOut(duration: 0.15), value: isOn)
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .stableTap(isFocused: focused) {
             if !disabled { isOn.toggle() }
         }

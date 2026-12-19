@@ -874,6 +874,12 @@ struct RowToggleButton: View {
     private var isCompact: Bool { hSizeClass == .compact }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 8) {
             Image(systemName: isOn ? "eye.fill" : "eye.slash")
                 .font(.body)
@@ -891,11 +897,19 @@ struct RowToggleButton: View {
         .background(
             Capsule().fill(background)
         )
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusStroke(Capsule(), isFocused: focused)
         .focusResponse(.chip, isFocused: focused)
         .animation(.easeInOut(duration: 0.15), value: isOn)
         .focusableSurface()
         .focused($focused)
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .stableTap(isFocused: focused) { action() }
     }
 

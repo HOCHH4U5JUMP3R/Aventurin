@@ -348,6 +348,12 @@ private struct ServerManagementRow: View {
     @Environment(\.dependencies) private var dependencies
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 24) {
             VStack(alignment: .leading, spacing: 6) {
                 #if os(iOS)
@@ -427,6 +433,10 @@ private struct ServerManagementRow: View {
         .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusResponse(.row, isFocused: focused)
         .focusableSurface(true)
         .focused($focused)
@@ -555,6 +565,12 @@ private struct PlexAccountSettingsRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 16) {
             Image(systemName: "person.crop.circle")
                 .font(.title2)
@@ -576,6 +592,10 @@ private struct PlexAccountSettingsRow: View {
         .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusResponse(.row, isFocused: focused)
         .focusableSurface(true)
         .focused($focused)
@@ -588,6 +608,12 @@ private struct AddServerSettingsRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 16) {
             Image(systemName: "plus.circle.fill")
                 .font(.title2)
@@ -601,6 +627,10 @@ private struct AddServerSettingsRow: View {
         .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusResponse(.row, isFocused: focused)
         .focusableSurface(true)
         .focused($focused)

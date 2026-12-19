@@ -40,7 +40,7 @@ struct ActiveUserBadge: View {
     // MARK: - Content
 
     private func content(for user: UserProfile) -> some View {
-        HStack(spacing: 8) {
+        let chainHead = HStack(spacing: 8) {
             Text(user.name)
                 .font(.callout)
                 .fontWeight(.medium)
@@ -59,6 +59,8 @@ struct ActiveUserBadge: View {
         .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
         // The tap belongs to the pill, not to the 360 pt slot below. Shaped after the frame, the
         // empty slot caught taps meant for the iPad bar's pinned Settings gear in portrait.
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        return chainHead
         .contentShape(Capsule())
         .onTapGesture { onTap?() }
         .allowsHitTesting(onTap != nil)

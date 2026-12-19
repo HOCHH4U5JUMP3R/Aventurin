@@ -211,7 +211,7 @@ struct VersionPickerSheet: View {
     private func row(_ row: Row) -> some View {
         let isFocused = focusedID == row.id
         let isSelected = selectedKey == row.id
-        return HStack {
+        let chainHead = HStack {
             Text(row.source.versionLabel)
                 .font(.body)
                 .fontWeight(.medium)
@@ -229,6 +229,8 @@ struct VersionPickerSheet: View {
         .padding(.horizontal, isCompact ? 18 : 32)
         .padding(.vertical, isCompact ? 14 : 22)
         .frame(maxWidth: .infinity)
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        return chainHead
         .background(
             RoundedRectangle(cornerRadius: 14)
                 .fill(isFocused ? tintColor : Color.Theme.surface)
