@@ -107,6 +107,12 @@ struct MovieDetailView: View {
     }
 
     var body: some View {
+        // Split into stages: one modifier chain this long is past what Xcode 26.2's type checker
+        // solves in reasonable time.
+        dialogModifiers(navigationModifiers(playerReturnModifiers(sheetModifiers(playbackModifiers(pageCore)))))
+    }
+
+    private var pageCore: some View {
         ZStack {
             // Solid black under the loading state (contentView paints its own backdrop), see SeriesDetailView.
             Color.black.ignoresSafeArea()
@@ -131,6 +137,10 @@ struct MovieDetailView: View {
         // bar; the backdrop keeps its own .ignoresSafeArea() to stay full-bleed. tvOS/iPad full-bleed.
         .ignoresSafeArea(when: !isPhonePortrait)
         .hidesToolbarBackground()
+    }
+
+    private func playbackModifiers(_ content: some View) -> some View {
+        content
         .downloadRungDialog(target: $downloadTarget)
         .onChange(of: showPlayer) { _, isShowing in
             guard !isShowing else { return }
@@ -204,6 +214,10 @@ struct MovieDetailView: View {
                 item: item,
                 sourceID: versionSelection.preferredSourceID(for: item))
         }
+    }
+
+    private func sheetModifiers(_ content: some View) -> some View {
+        content
         .youTubeTrailerPresentation($youTubeTrailer)
         .task(id: twinLookupKey) {
             guard let item = viewModel?.item, viewModel?.hasFullDetail == true else { return }
@@ -236,6 +250,10 @@ struct MovieDetailView: View {
                 versionChoice = nil
             }
         }
+    }
+
+    private func playerReturnModifiers(_ content: some View) -> some View {
+        content
         .onChange(of: showExtra) { _, isPlaying in
             if !isPlaying {
                 extraItem = nil
@@ -296,6 +314,10 @@ struct MovieDetailView: View {
         // It also explains why the defect came and went. A push racing the first focus evaluation is
         // either redundant or a move, depending on which lands first, and that is decided by how fast
         // the detail fetch returns.
+    }
+
+    private func navigationModifiers(_ content: some View) -> some View {
+        content
         .defaultFocus($playButtonFocused, true)
         .navigationDestination(item: $navigateToSeerrRequest) { media in
             CatalogDetailView(media: media)
@@ -344,6 +366,10 @@ struct MovieDetailView: View {
             // Open the animation gate once the cover's present transition has settled.
             deferOnMain(by: 0.35) { didSettleIn = true }
         }
+    }
+
+    private func dialogModifiers(_ content: some View) -> some View {
+        content
         .detailMorePanel(morePanel)
         .onChange(of: focusedAction) { _, action in
             morePanel.rowFocusChanged(inRow: action != nil)
