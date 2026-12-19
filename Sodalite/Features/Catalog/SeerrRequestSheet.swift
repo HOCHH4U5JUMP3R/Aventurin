@@ -54,7 +54,7 @@ struct SeerrRequestSheet: View {
     private var gutter: CGFloat { isCompact ? 20 : 48 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: isCompact ? 18 : 24) {
+        let chainHead = VStack(alignment: .leading, spacing: isCompact ? 18 : 24) {
             header
                 .padding(.horizontal, gutter)
 
@@ -82,6 +82,8 @@ struct SeerrRequestSheet: View {
         }
         .padding(.vertical, gutter)
         .frame(maxWidth: 800)
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        chainHead
         .frame(maxWidth: .infinity)
         #if os(tvOS)
         .background(.ultraThinMaterial)

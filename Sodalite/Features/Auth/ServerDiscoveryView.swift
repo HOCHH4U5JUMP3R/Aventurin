@@ -434,6 +434,12 @@ private struct DiscoveredServerRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 16) {
             Image(systemName: "server.rack")
                 .font(.title2)
@@ -456,6 +462,10 @@ private struct DiscoveredServerRow: View {
         .background(focused ? Color.Theme.focusFill : Color.Theme.restFillFaint)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusResponse(.row, isFocused: focused)
         .focusableSurface(true)
         .focused($focused)

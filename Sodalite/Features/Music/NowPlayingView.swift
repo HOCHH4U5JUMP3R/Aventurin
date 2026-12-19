@@ -52,6 +52,12 @@ private struct NowPlayingContent: View {
     private static let focusOverhang: CGFloat = 20
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         layoutHost
         // Foreground, the Siri Remote play/pause arrives as a UIPress on the responder chain, NOT via
         // MPRemoteCommandCenter (that fires only from Control Center / background). Handle it here.
@@ -74,6 +80,10 @@ private struct NowPlayingContent: View {
         // Activity from the chrome's own controls: these keep the countdown alive while it is up, they
         // do NOT wake it. Waking is `NowPlayingWakeSink`'s job, for the reason its own doc gives.
         .onChange(of: transportFocus) { _, _ in noteChromeInteraction() }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .onChange(of: queueFocus) { _, _ in noteChromeInteraction() }
         // Scrub focus catches ENTRY only; scrubProgress keeps a pan that continues on an already
         // focused scrubber counting for its whole duration.

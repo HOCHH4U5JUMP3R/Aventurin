@@ -31,6 +31,12 @@ struct LibraryFilterSheet: View {
     private var isCompact: Bool { hSizeClass == .compact }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         VStack(spacing: isCompact ? 20 : 36) {
             header
             if openGroup != nil && isSearchable {
@@ -75,6 +81,10 @@ struct LibraryFilterSheet: View {
         }
         // The way out from a checklist without two Menu presses. Closing applies the draft.
         .onPlayPauseCommandCompat { dismiss() }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .onChange(of: searchText) { _, _ in narrowOptions() }
         // Facets are written once today; this keeps an open checklist honest if that changes.
         .onChange(of: facets) { _, _ in

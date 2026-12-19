@@ -101,6 +101,12 @@ private struct ServerRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(server.name)
@@ -122,6 +128,10 @@ private struct ServerRow: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.Theme.panelEdge, lineWidth: 1)
         )
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
         .focusableSurface(true)
         .focused($focused)
@@ -134,6 +144,12 @@ private struct AddServerRow: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 20) {
             Image(systemName: "plus.circle.fill")
                 .font(.title2)
@@ -150,6 +166,10 @@ private struct AddServerRow: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.Theme.panelEdge, lineWidth: 1)
         )
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusStroke(RoundedRectangle(cornerRadius: 14, style: .continuous), isFocused: focused)
         .focusableSurface(true)
         .focused($focused)

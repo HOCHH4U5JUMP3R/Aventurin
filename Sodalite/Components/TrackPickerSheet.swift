@@ -156,7 +156,7 @@ struct TrackPickerSheet: View {
 
     private func row(_ row: Row) -> some View {
         let isFocused = focusedID == row.id
-        return HStack {
+        let chainHead = HStack {
             Text(row.title)
                 .font(.body)
                 .fontWeight(.medium)
@@ -174,6 +174,8 @@ struct TrackPickerSheet: View {
         .padding(.horizontal, isCompact ? 18 : 32)
         .padding(.vertical, isCompact ? 14 : 22)
         .frame(maxWidth: .infinity)
+        // Two statements, not one chain: Xcode 26.2's type checker times out on the whole.
+        return chainHead
         .background(
             RoundedRectangle(cornerRadius: 14)
                 .fill(isFocused ? tintColor : Color.Theme.surface)

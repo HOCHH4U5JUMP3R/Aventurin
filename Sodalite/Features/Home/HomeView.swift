@@ -106,6 +106,12 @@ struct HomeView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage4(bodyStage3(bodyStage2(bodyStage1)))
+    }
+
+    private var bodyStage1: some View {
         ThemeNavigationStack {
             Group {
                 if let vm = viewModel {
@@ -203,6 +209,10 @@ struct HomeView: View {
             Task { await viewModel?.refreshIfStale(trigger: .coverDismissed) }
         }
         .modifier(PlayerCoverTracker(isUp: $playerCoverUp))
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .onReceive(NotificationCenter.default.publisher(for: .homeConfigDidChange)) { _ in
             viewModel?.reloadConfig()
             if homeIsHidden {
@@ -272,6 +282,10 @@ struct HomeView: View {
                 }
             }
         }
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .onReceive(Self.itemsChanged) { _ in
             // Reload so a deleted item drops out, and an edited one shows its new title, at once
             // instead of with the next stale refresh.
@@ -334,6 +348,10 @@ struct HomeView: View {
             if let vm = viewModel { prefetchHomePosters(vm) }
         }
         // The fix for an off-network server, offered where the failure is (Sodalite#122).
+    }
+
+    private func bodyStage4(_ content: some View) -> some View {
+        content
         .addExternalAddressSheet(isPresented: $showAddURLSheet)
         .alert(
             "home.removeShowHistory.confirm.title",

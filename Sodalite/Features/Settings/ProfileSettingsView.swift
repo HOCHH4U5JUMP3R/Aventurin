@@ -23,6 +23,12 @@ struct ProfileSettingsView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         ScrollView {
             VStack(spacing: 40) {
                 Text(String(localized: "settings.profile.title",
@@ -97,6 +103,10 @@ struct ProfileSettingsView: View {
         } message: { message in
             Text(message)
         }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .confirmsForgettingDownloads($pendingForget, message: { user in
             dependencies.messageWithDownloadWarning(
                 "", scope: .profile(serverID: user.serverID, userID: user.id))

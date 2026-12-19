@@ -128,6 +128,12 @@ struct StatsOverlayView: View {
     @StateObject private var refreshMonitor = DisplayRefreshMonitor()
 
     private var panel: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        panelStage2(panelStage1)
+    }
+
+    private var panelStage1: some View {
         ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
@@ -189,6 +195,10 @@ struct StatsOverlayView: View {
         .background(.ultraThinMaterial)
         .environment(\.colorScheme, .dark)
         .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func panelStage2(_ content: some View) -> some View {
+        content
         .overlay(
             RoundedRectangle(cornerRadius: 18)
                 .strokeBorder(Color.Theme.panelEdge, lineWidth: 1)

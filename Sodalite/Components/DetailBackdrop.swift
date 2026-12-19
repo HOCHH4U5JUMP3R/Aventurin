@@ -223,6 +223,12 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
     /// tvOS, iPad and iPhone landscape: the first page is one viewport tall with hero + panel +
     /// buttons bottom-aligned over the full-bleed backdrop, and every block carries its own scrim.
     private var standardBody: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        standardBodyStage2(standardBodyStage1)
+    }
+
+    private var standardBodyStage1: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 if Primary.self == EmptyView.self {
@@ -334,6 +340,10 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         .onAppear { refreshWindowInsets() }
         // Hold the hint back through the cover's present transition, so a viewer who immediately
         // presses down never sees it appear.
+    }
+
+    private func standardBodyStage2(_ content: some View) -> some View {
+        content
         .task {
             try? await Task.sleep(for: .milliseconds(800))
             hintSettled = true

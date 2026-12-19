@@ -57,6 +57,12 @@ private struct MacAboutView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage2(bodyStage1)
+    }
+
+    private var bodyStage1: some View {
         VStack(spacing: 0) {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
@@ -109,6 +115,10 @@ private struct MacAboutView: View {
         .padding(.bottom, 24)
         .frame(width: 400)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .containerBackground(.thickMaterial, for: .window)
         // Dark like every other window of the app, whatever the system appearance.
         .preferredColorScheme(.dark)

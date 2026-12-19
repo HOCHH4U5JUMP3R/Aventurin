@@ -303,6 +303,12 @@ struct MetadataChoiceRow: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         HStack(spacing: 20) {
             Group {
                 if isLoading {
@@ -334,6 +340,10 @@ struct MetadataChoiceRow: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 16))
         .focusStroke(cornerRadius: 16, isFocused: focused)
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .focusResponse(.inline.withShadow(opacity: 0.25, radius: 10, y: 5), isFocused: focused)
         .focusableSurface(isEnabled)
         .focused($focused)
@@ -341,6 +351,10 @@ struct MetadataChoiceRow: View {
         .stableTap(isFocused: focused) {
             if isEnabled { action() }
         }
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .accessibilityAddTraits(.isButton)
     }
 }

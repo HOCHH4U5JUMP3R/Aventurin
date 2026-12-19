@@ -73,6 +73,12 @@ struct SidebarShell<Content: View>: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         ZStack {
             ForEach(tabs.filter { builtTabs.contains($0) }, id: \.self) { tab in
                 page(for: tab)
@@ -120,6 +126,10 @@ struct SidebarShell<Content: View>: View {
             builtTabs.insert(selectedTab)
             shownTab = selectedTab
         }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .onChange(of: selectedTab) { old, tab in
             switchDirection = ShellPageSwitch.direction(from: old, to: tab, in: tabs)
             withAnimation(ShellPageSwitch.fadeIn) {
@@ -157,6 +167,10 @@ struct SidebarShell<Content: View>: View {
                 break
             }
         }
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .focusScope(shellFocus)
     }
 

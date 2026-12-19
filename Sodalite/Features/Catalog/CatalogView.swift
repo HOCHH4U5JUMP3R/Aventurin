@@ -18,6 +18,12 @@ struct CatalogView: View {
     }
 
     var body: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        bodyStage3(bodyStage2(bodyStage1))
+    }
+
+    private var bodyStage1: some View {
         ThemeNavigationStack {
             Group {
                 if !appState.isSeerrConnected {
@@ -102,6 +108,10 @@ struct CatalogView: View {
         }
         // A kept tvOS tab page gets no second onAppear (BRW-204), a background round trip neither (Sodalite#117).
         .onChange(of: pageIsShown) { _, _ in refreshDiscoverStatusesIfDue() }
+    }
+
+    private func bodyStage2(_ content: some View) -> some View {
+        content
         .onReceive(NotificationCenter.default.publisher(for: AppActivity.didBecomeActive)) { _ in
             refreshDiscoverStatusesIfDue()
         }
@@ -115,6 +125,10 @@ struct CatalogView: View {
             guard let media = note.object as? SeerrMedia else { return }
             viewModel?.applyMediaInfo(of: media)
         }
+    }
+
+    private func bodyStage3(_ content: some View) -> some View {
+        content
         .onChange(of: appState.activeUser?.id) { _, _ in
             // Profile switch: cached Seerr state (permission-scoped discover, prior-user My Requests) is stale; reset so bootstrap() rebuilds once Seerr reconnects.
             viewModel = nil

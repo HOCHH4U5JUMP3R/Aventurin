@@ -89,6 +89,12 @@ struct MediaCard: View {
     }
 
     private var posterImage: some View {
+        // Split into stages for Xcode 26.2's type checker, which times out on one
+        // modifier chain this long.
+        posterImageStage2(posterImageStage1)
+    }
+
+    private var posterImageStage1: some View {
         AsyncCachedImage(url: imageURL, fallbackURL: fallbackURL) { image in
             image
                 .resizable()
@@ -118,6 +124,10 @@ struct MediaCard: View {
         .overlay(alignment: .bottom) {
             progressOverlay
         }
+    }
+
+    private func posterImageStage2(_ content: some View) -> some View {
+        content
         .overlay(alignment: .topLeading) {
             // Music cards are excluded: an album has no picture to describe (Sodalite#79).
             if style != .square {
