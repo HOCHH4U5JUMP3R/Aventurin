@@ -209,9 +209,9 @@ struct EpisodeLandscapeCard: View {
     /// the posters (Infuse's episode shelf).
     var rating: Double? = nil
 
-    /// Infuse's episode shelf: one line "2. Mailman" under the still, an orange corner on an
-    /// episode not yet seen, no watched check.
-    var infuseCaption: Bool = false
+    /// Infuse's episode shelf: "2 · Mailman" over a shade at the bottom of the still, nothing
+    /// under the card.
+    var captionOverlay: Bool = false
 
     /// Set for an episode only Seerr knows: the artwork dims and a label says why it cannot play.
     var seerrBadge: SeerrEpisodeBadge?
@@ -267,10 +267,8 @@ struct EpisodeLandscapeCard: View {
                         .animation(.easeInOut(duration: 0.2), value: isFocused)
                 )
 
-                if infuseCaption, !isPlayed, resumeFraction == nil, seerrBadge == nil {
-                    UnwatchedCorner(size: artworkSize.width * 0.1)
-                        .frame(width: artworkSize.width, height: artworkSize.height)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                if captionOverlay {
+                    overlayCaption
                 }
 
                 if let fraction = resumeFraction {
@@ -282,7 +280,7 @@ struct EpisodeLandscapeCard: View {
 
                 ArtworkStateBadges(
                     isFavorite: isFavorite,
-                    isPlayed: isPlayed && !infuseCaption,
+                    isPlayed: isPlayed,
                     posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -312,14 +310,7 @@ struct EpisodeLandscapeCard: View {
             // The ring's room, inside the card rather than outside it.
             .padding(EpisodeCardStroke.ringMargin)
 
-            if infuseCaption {
-                Text(verbatim: infuseCaptionText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: artworkSize.width, alignment: .leading)
-                    .padding(.horizontal, EpisodeCardStroke.ringMargin)
-            } else {
+            if !captionOverlay {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     // No separator glyph: the accent colour is what sets the token off the title here.
@@ -363,13 +354,23 @@ struct EpisodeLandscapeCard: View {
         }
     }
 
-    /// "2. Mailman", Infuse's caption. A veiled title leaves the number alone.
-    private var infuseCaptionText: String {
-        let title = spoilerPolicy.visibleTitle(of: episode)
-        guard let number = episode.indexNumber else {
-            return title ?? spoilerPolicy.displayName(of: episode)
+    /// "2 · Mailman" on a shade along the still's bottom edge, above the resume bar.
+    private var overlayCaption: some View {
+        let number = episode.indexNumber.map { "\($0) · " } ?? ""
+        let title = spoilerPolicy.visibleTitle(of: episode) ?? (number.isEmpty ? spoilerPolicy.displayName(of: episode) : "")
+        return ZStack(alignment: .bottom) {
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+            Text(verbatim: number + title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                .padding(.horizontal, 12)
+                .padding(.bottom, resumeFraction == nil ? 12 : 26)
         }
-        return title.map { "\(number). \($0)" } ?? "\(number)."
+        .frame(width: artworkSize.width, height: artworkSize.height)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .allowsHitTesting(false)
     }
 
     /// Capsule and label go together, and both read the session's own mark-watched rather than
@@ -594,23 +595,4 @@ enum EpisodeCardStroke: CaseIterable {
     /// the card, and reserving it CONSTANTLY, rather than per state, is what stops the artwork
     /// resizing when a card takes focus.
     static var ringMargin: CGFloat { allCases.map(\.lineWidth).max() ?? 0 }
-}
-
-
-/// Infuse's mark for an episode not seen yet: an orange triangle folded into the top-right corner.
-struct UnwatchedCorner: View {
-    let size: CGFloat
-
-    var body: some View {
-        Path { path in
-            path.move(to: .zero)
-            path.addLine(to: CGPoint(x: size, y: 0))
-            path.addLine(to: CGPoint(x: size, y: size))
-            path.closeSubpath()
-        }
-        .fill(Color.orange)
-        .frame(width: size, height: size)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .allowsHitTesting(false)
-    }
 }
