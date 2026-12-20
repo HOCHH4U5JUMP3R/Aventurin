@@ -268,6 +268,7 @@ final class DerivedRatingStore {
 
     private func fetchAll(_ kind: MediaKind, userID: String, library: LibraryBackend) async -> [MediaItem]? {
         var all: [MediaItem] = []
+        var offset = 0
         // Small pages with a yield between them: each page is turned into items on the main actor,
         // and a thousand at once was a visible hitch.
         let pageSize = 300
@@ -275,12 +276,21 @@ final class DerivedRatingStore {
             await Task.yield()
             if Task.isCancelled { return nil }
             let query = MediaQuery(kinds: [kind],
-                                   page: .offset(start: all.count, limit: pageSize),
+                                   page: .offset(start: offset, limit: pageSize),
                                    fields: .minimal)
             guard let page = try? await library.getItems(userID: userID, query: query) else { return nil }
             all.append(contentsOf: page.items)
-            if page.items.count < pageSize { return all }
-            if let total = page.total, all.count >= total { return all }
+            offset += pageSize
+            // Hackmanit: a short page is not the end. The server filters some items after paging
+            // (parental rating, missing files), so a page can come back short with more behind it,
+            // and stopping there left every show past it without a score. Only the total or an
+            // empty page ends the walk.
+            if page.items.isEmpty { return all }
+            if let total = page.total {
+                if offset >= total { return all }
+            } else if page.items.count < pageSize {
+                return all
+            }
         }
     }
 

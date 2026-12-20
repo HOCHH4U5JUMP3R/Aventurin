@@ -91,7 +91,10 @@ struct MediaCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             posterImage
-            itemInfo
+            // Hackmanit: covers of films and shows may go without their title and year.
+            if style != .poster || dependencies.appearancePreferences.showCoverTitles {
+                itemInfo
+            }
         }
         .frame(width: cardWidth)
         .accessibilityElement(children: .combine)
