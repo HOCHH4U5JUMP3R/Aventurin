@@ -2,10 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The name under the icon. The target, bundle id and module stay "Sodalite" so signing,
-	     the iCloud container and existing installs carry over unchanged. -->
+	<!-- The name under the icon. Targets, module and product are "Aventurin"; the bundle id,
+	     iCloud container, app group and keychain groups keep their registered
+	     de.superuser404.Sodalite identifiers so signing and existing installs carry over. -->
 	<key>CFBundleDisplayName</key>
-	<string>Hackmanit</string>
+	<string>Aventurin</string>
 	<!-- Kept alone for the same reason as in Info.plist: any sibling exception key disables it. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
@@ -13,7 +14,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Hackmanit finds and reaches your Jellyfin, Emby, Silo and Plex servers on your local network. Required for direct play of media from a server in your home.</string>
+	<string>Aventurin finds and reaches your Jellyfin, Emby, Silo and Plex servers on your local network. Required for direct play of media from a server in your home.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_silo._tcp</string>
@@ -31,7 +32,7 @@
 			<string>de.superuser404.Sodalite</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>sodalite</string>
+				<string>aventurin</string>
 			</array>
 		</dict>
 	</array>

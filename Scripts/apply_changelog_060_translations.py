@@ -3,7 +3,7 @@
 # 26-locale translated entries, preserving Xcode's exact formatting (surgical block swap).
 import json, sys
 
-XCSTRINGS = 'Sodalite/Localizable.xcstrings'
+XCSTRINGS = 'Aventurin/Localizable.xcstrings'
 PROOF = sys.argv[1]  # path to the proofread workflow output json
 
 final = json.load(open(PROOF))['result']['final']

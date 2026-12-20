@@ -1,0 +1,57 @@
+import Foundation
+import Testing
+@testable import Aventurin
+
+@MainActor
+struct HomeSourceRowTests {
+    final class RecordingLibrary: LibraryBackend, @unchecked Sendable {
+        var userIDs: [String] = []
+        var latest: [MediaItem] = []
+        var fail: Error?
+        func getLatestMedia(userID: String, parentID: String?, kinds: [MediaKind]?, limit: Int) async throws -> [MediaItem] {
+            userIDs.append(userID)
+            if let fail { throw fail }
+            return latest
+        }
+        func getLibraries(userID: String) async throws -> [MediaLibrary] { [] }
+        func getItems(userID: String, query: MediaQuery) async throws -> Page<MediaItem> { .init(items: [], total: 0) }
+        func getResumeItems(userID: String, mediaType: String, limit: Int) async throws -> Page<MediaItem> { .init(items: [], total: 0) }
+        func getNextUp(userID: String, seriesID: String?, limit: Int, rewatching: Bool) async throws -> Page<MediaItem> { .init(items: [], total: 0) }
+        func getGenres(userID: String) async throws -> [NamedItem] { [] }
+    }
+
+    private func model(active: RecordingLibrary) -> HomeViewModel {
+        HomeViewModel(
+            libraryService: active,
+            imageService: ArtworkService(baseURLProvider: { URL(string: "http://a.lan") }),
+            userID: "u-a", serverID: "srv-a-\(UUID().uuidString)")
+    }
+
+    @Test func aRowLoadsThroughTheGivenSourceAndItsUser() async throws {
+        let active = RecordingLibrary()
+        let other = RecordingLibrary()
+        let vm = model(active: active)
+        let source = HomeSource(serverID: "srv-b", serverName: "B", userID: "u-b", libraryService: other, isActive: false)
+        _ = try await vm.loadRow(config: HomeRowConfig(type: .latestMovies, isEnabled: true, sortOrder: 0), source: source)
+        #expect(other.userIDs == ["u-b"])
+        #expect(active.userIDs.isEmpty)
+    }
+
+    @Test func theThrowingVariantSurfacesTheError() async {
+        let other = RecordingLibrary()
+        other.fail = APIError.unauthorized(message: nil)
+        let vm = model(active: RecordingLibrary())
+        let source = HomeSource(serverID: "srv-b", serverName: "B", userID: "u-b", libraryService: other, isActive: false)
+        await #expect(throws: APIError.self) {
+            _ = try await vm.loadRow(config: HomeRowConfig(type: .latestMovies, isEnabled: true, sortOrder: 0), source: source)
+        }
+    }
+
+    @Test func theOldEntryPointStillUsesTheActiveServer() async {
+        let active = RecordingLibrary()
+        let vm = model(active: active)
+        _ = await vm.loadRow(config: HomeRowConfig(type: .latestMovies, isEnabled: true, sortOrder: 0))
+        #expect(active.userIDs == ["u-a"])
+        #expect(vm.sources.count == 1)
+    }
+}

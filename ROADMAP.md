@@ -1,6 +1,6 @@
 # Roadmap
 
-What is being built next, and nothing else. There are no dates on this page. Sodalite is built by
+What is being built next, and nothing else. There are no dates on this page. Aventurin is built by
 one person in his spare time, and a date here would be a guess wearing the costume of a promise.
 
 The buckets, once they have content:
@@ -31,7 +31,7 @@ the browse screen goes into the empty space under its keyboard.
 
 ### Pinning a Silo server's certificate
 
-Sodalite remembers the TLS key a Silo server showed the first time and refuses a different one
+Aventurin remembers the TLS key a Silo server showed the first time and refuses a different one
 later. Today a Silo, like a Jellyfin, proves itself by answering with its own server id before it
 gets your sign-in. That keeps a stranger on another Wi-Fi out, but it cannot tell a real
 certificate from one a machine in the middle presents.
@@ -44,7 +44,7 @@ start a page at a letter, and the rail would use exactly that.
 
 ### Silo box sets from the movie page
 
-A movie that belongs to a Silo box set links to it from its page. Sodalite can already open a Silo
+A movie that belongs to a Silo box set links to it from its page. Aventurin can already open a Silo
 box set and list its films, but nothing leads there yet. Silo's library grids never show box sets,
 and Jellyfin's movie pages have no such link either, so it needs a small piece of new UI.
 
@@ -56,7 +56,7 @@ Jellyfin can say what changed instead of being asked. The server keeps a socket 
 it, and Home could follow that live: a row moves while you are looking at it, and how old the shelf
 is stops being a question at all.
 
-Today Home refetches at moments Sodalite can recognise: coming back to the tab, the app coming back
+Today Home refetches at moments Aventurin can recognise: coming back to the tab, the app coming back
 to the foreground, and anything you changed yourself. That covers what it can see, and it will
 always be a guess about what it cannot. Start a film on a laptop in another room and it appears in
 Continue Watching the next time one of those moments comes round, rather than the moment it
