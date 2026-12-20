@@ -183,8 +183,8 @@ struct ResumeProgressBar: View {
 
     private func label(_ text: String) -> some View {
         badgeText(text)
-            .foregroundStyle(appearanceTheme.palette.foreground.color)
-            .background(appearanceTheme.palette.control.color, in: Capsule())
+            // Hackmanit: plain white number, no accent bubble behind it.
+            .foregroundStyle(.white)
             // The same edge the track wears, for the badge itself, when the accent and the still
             // share a colour. Flattened first: a shadow on an uncomposited view is applied to each
             // child, so the number cast its own shadow onto the badge (seen on the TV, 2026-10-03).
