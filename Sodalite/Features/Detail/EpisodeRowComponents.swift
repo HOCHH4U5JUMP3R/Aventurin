@@ -308,7 +308,8 @@ struct EpisodeLandscapeCard: View {
                 if let fraction = resumeFraction {
                     ResumeProgressBar(fraction: fraction,
                                       remaining: remainingLabel,
-                                      posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width)
+                                      posterWidth: LayoutMetrics.current(hSizeClass).posterSize.width,
+                                      labelScale: 0.5)
                         .frame(width: artworkSize.width, height: artworkSize.height)
                 }
 
