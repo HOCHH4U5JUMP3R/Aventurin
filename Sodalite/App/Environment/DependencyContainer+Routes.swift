@@ -427,6 +427,13 @@ extension DependencyContainer {
         // A bad answer starts the watch, a good one lets it fall out on its own next check. Started
         // here rather than at the failure site because this is the one place the verdict changes.
         if verdict.isFailure { startReachabilityWatch() }
+        // Hackmanit: a server that sleeps when idle is woken, if the viewer gave its MAC address.
+        if verdict.isFailure, verdict != .noNetwork { wakeServerIfConfigured(server, host: url.host()) }
+        if verdict == .reachable {
+            wakeOnLANTask?.cancel()
+            wakeOnLANTask = nil
+            appState.isWakingServer = false
+        }
     }
 
     /// A request just went unserved, which is the only evidence about the SERVER that exists in
@@ -692,5 +699,130 @@ final class SignInClientEntry {
     init(connection: any BackendConnection, server: JellyfinServer) {
         self.connection = connection
         self.server = server
+    }
+}
+
+// MARK: - Wake-on-LAN (Hackmanit)
+
+/// The per-server Wake-on-LAN setting: a switch and the server's MAC address.
+enum WakeOnLANSettings {
+    private static func key(_ serverID: String, _ field: String) -> String { "hackmanit.wol.\(serverID).\(field)" }
+
+    static func isEnabled(serverID: String) -> Bool {
+        UserDefaults.standard.bool(forKey: key(serverID, "enabled"))
+    }
+
+    static func setEnabled(_ enabled: Bool, serverID: String) {
+        UserDefaults.standard.set(enabled, forKey: key(serverID, "enabled"))
+    }
+
+    static func macAddress(serverID: String) -> String {
+        UserDefaults.standard.string(forKey: key(serverID, "mac")) ?? ""
+    }
+
+    static func setMACAddress(_ mac: String, serverID: String) {
+        UserDefaults.standard.set(mac.trimmingCharacters(in: .whitespaces), forKey: key(serverID, "mac"))
+    }
+
+    /// The six bytes of "AA:BB:CC:DD:EE:FF", "AA-BB-…" or "AABBCCDDEEFF"; nil for anything else.
+    static func parseMAC(_ text: String) -> [UInt8]? {
+        let hex = text.filter { $0.isHexDigit }
+        guard hex.count == 12, text.allSatisfy({ $0.isHexDigit || $0 == ":" || $0 == "-" || $0 == " " || $0 == "." })
+        else { return nil }
+        var bytes: [UInt8] = []
+        var index = hex.startIndex
+        for _ in 0..<6 {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
+    }
+}
+
+/// Sends the magic packet: six 0xFF bytes and the MAC sixteen times, over UDP to ports 9 and 7.
+///
+/// It goes three ways, because each one fails somewhere: the all-hosts broadcast, the broadcast of
+/// the server's own /24, and straight to the server's address (which still reaches a sleeping
+/// host while the router remembers it). On an iPhone or iPad the two broadcasts need Apple's
+/// multicast entitlement and are refused without it; the direct packet needs none. tvOS has no such
+/// restriction.
+nonisolated enum WakeOnLAN {
+    static func packet(mac: [UInt8]) -> [UInt8] {
+        [UInt8](repeating: 0xFF, count: 6) + Array([[UInt8]](repeating: mac, count: 16).joined())
+    }
+
+    static func send(mac: [UInt8], serverHost: String?) {
+        let payload = packet(mac: mac)
+        var targets = ["255.255.255.255"]
+        if let host = serverHost, let octets = ipv4Octets(host) {
+            targets.append("\(octets[0]).\(octets[1]).\(octets[2]).255")
+            targets.append(host)
+        }
+        for target in targets {
+            for port: UInt16 in [9, 7] { sendDatagram(payload, to: target, port: port) }
+        }
+    }
+
+    private static func ipv4Octets(_ host: String) -> [Int]? {
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return nil }
+        return parts
+    }
+
+    private static func sendDatagram(_ payload: [UInt8], to address: String, port: UInt16) {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, socklen_t(MemoryLayout<Int32>.size))
+        var target = sockaddr_in()
+        target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        target.sin_family = sa_family_t(AF_INET)
+        target.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, address, &target.sin_addr) == 1 else { return }
+        let sent = payload.withUnsafeBytes { bytes in
+            withUnsafePointer(to: &target) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        if sent < 0 {
+            LogTap.shared.note("[WoL] send to \(address):\(port) failed errno=\(errno)")
+        }
+    }
+}
+
+extension DependencyContainer {
+    /// Wakes a server that does not answer, when its Wake-on-LAN switch is on and a MAC address is
+    /// set: three packets a second apart, then a fresh probe at 5, 10, 20, 35 and 60 seconds until
+    /// it answers. At most once a minute, so a server that stays down is not flooded.
+    func wakeServerIfConfigured(_ server: JellyfinServer, host: String?) {
+        guard WakeOnLANSettings.isEnabled(serverID: server.id),
+              let mac = WakeOnLANSettings.parseMAC(WakeOnLANSettings.macAddress(serverID: server.id)),
+              wakeOnLANTask == nil else { return }
+        if let last = lastWakeOnLAN, ContinuousClock.now - last < .seconds(60) { return }
+        lastWakeOnLAN = .now
+        appState?.isWakingServer = true
+        LogTap.shared.note("[WoL] \(server.name) unreachable, sending magic packet")
+        wakeOnLANTask = Task { [weak self] in
+            for _ in 0..<3 {
+                await Task.detached { WakeOnLAN.send(mac: mac, serverHost: host) }.value
+                try? await Task.sleep(for: .seconds(1))
+            }
+            var waited = 3
+            for checkpoint in [5, 10, 20, 35, 60] {
+                try? await Task.sleep(for: .seconds(checkpoint - min(waited, checkpoint)))
+                waited = checkpoint
+                guard let self, !Task.isCancelled else { return }
+                if self.appState?.serverReachability == .reachable { break }
+                await self.retryAfterFailure()
+                if self.appState?.serverReachability == .reachable { break }
+            }
+            self?.appState?.isWakingServer = false
+            self?.wakeOnLANTask = nil
+        }
     }
 }

@@ -17,6 +17,8 @@ struct ServerManagementView: View {
     @State private var combineTick = 0
     /// Redraws the per-server "Preload Video" rows after a switch (Sodalite#277).
     @State private var preloadTick = 0
+    /// Hackmanit: redraws the Wake-on-LAN rows after a change.
+    @State private var wakeTick = 0
     #if os(iOS)
     @State private var editingURLsFor: JellyfinServer?
     #endif
@@ -60,6 +62,8 @@ struct ServerManagementView: View {
                 }
 
                 streamPreloadSection
+
+                wakeOnLANSection
 
                 if !plexAccounts.isEmpty {
                     plexAccountsSection
@@ -202,6 +206,45 @@ struct ServerManagementView: View {
                 .foregroundStyle(.secondary)
                 .padding(.top, 4)
         }
+    }
+
+    /// Hackmanit: per server, wake it with a magic packet when it does not answer. The MAC address
+    /// is the server's network card's; Wake-on-LAN cannot work without it.
+    @ViewBuilder
+    private var wakeOnLANSection: some View {
+        Text("settings.wol.section", bundle: .main)
+            .font(.title3)
+            .fontWeight(.semibold)
+            .foregroundStyle(.secondary)
+            .padding(.top, 24)
+            .padding(.bottom, 4)
+
+        ForEach(servers) { server in
+            ValuePickerRow(
+                icon: "power",
+                title: "settings.wol.toggle",
+                subtitle: "settings.wol.toggle.subtitle",
+                verbatimTitle: server.name,
+                options: [false, true],
+                selection: Binding(
+                    get: { WakeOnLANSettings.isEnabled(serverID: server.id) },
+                    set: { newValue in
+                        WakeOnLANSettings.setEnabled(newValue, serverID: server.id)
+                        wakeTick &+= 1
+                    }
+                ),
+                label: onOffLabel
+            )
+            if WakeOnLANSettings.isEnabled(serverID: server.id) {
+                WakeOnLANMACField(serverID: server.id)
+            }
+        }
+        .id(wakeTick)
+
+        Text("settings.wol.footer", bundle: .main)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.top, 4)
     }
 
     /// One switch per server that warms before Play (Sodalite#277). Off, the detail page and the
@@ -635,5 +678,33 @@ private struct AddServerSettingsRow: View {
         .focusableSurface(true)
         .focused($focused)
         .stableTap(isFocused: focused, perform: onTap)
+    }
+}
+
+/// Hackmanit: the MAC address of one server, saved as typed and checked as it goes.
+private struct WakeOnLANMACField: View {
+    let serverID: String
+    @State private var text: String = ""
+
+    private var isValid: Bool { WakeOnLANSettings.parseMAC(text) != nil }
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "network")
+                .foregroundStyle(.secondary)
+            TextField(String(localized: "settings.wol.mac.placeholder", defaultValue: "MAC address, e.g. AA:BB:CC:DD:EE:FF"),
+                      text: $text)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.characters)
+                #endif
+                .onSubmit { WakeOnLANSettings.setMACAddress(text, serverID: serverID) }
+                .onChange(of: text) { _, now in WakeOnLANSettings.setMACAddress(now, serverID: serverID) }
+            if !text.isEmpty {
+                Image(systemName: isValid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(isValid ? Color.green : Color.orange)
+            }
+        }
+        .onAppear { text = WakeOnLANSettings.macAddress(serverID: serverID) }
     }
 }
