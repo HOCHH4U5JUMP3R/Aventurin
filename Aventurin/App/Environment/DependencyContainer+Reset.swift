@@ -102,5 +102,5 @@ extension DependencyContainer {
     }
 
     /// Shared with the TopShelf extension; see TopShelfCachePolicy.appGroup.
-    static var appGroupSuiteName: String { "group.de.superuser404.Sodalite" }
+    static var appGroupSuiteName: String { "group.de.superuser404.Aventurin" }
 }

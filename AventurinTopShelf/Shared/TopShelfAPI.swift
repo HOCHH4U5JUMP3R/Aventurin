@@ -21,7 +21,7 @@ nonisolated enum ShelfAPIs {
     /// The extension's own install id (App Group defaults, distinct from the main app's) so shelf
     /// refreshes don't fill Jellyfin's session list with one-off rows.
     static let extensionDeviceID: String = {
-        let defaults = UserDefaults(suiteName: "group.de.superuser404.Sodalite")
+        let defaults = UserDefaults(suiteName: "group.de.superuser404.Aventurin")
         let key = "topShelf.deviceID"
         if let existing = defaults?.string(forKey: key) { return existing }
         let new = UUID().uuidString

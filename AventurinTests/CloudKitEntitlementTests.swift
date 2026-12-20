@@ -4,7 +4,7 @@ import Testing
 
 @Suite("CloudKit entitlement from the embedded provisioning profile")
 struct CloudKitEntitlementTests {
-    private let container = "iCloud.de.superuser404.Sodalite"
+    private let container = "iCloud.de.superuser404.Aventurin"
 
     /// A provisioning profile as it sits on disk: the XML plist wrapped in CMS bytes, which
     /// are not valid UTF-8 and may contain `<` on their own.
@@ -17,7 +17,7 @@ struct CloudKitEntitlementTests {
             <key>AppIDName</key><string>Aventurin</string>
             <key>Entitlements</key>
             <dict>
-                <key>application-identifier</key><string>ABCDE12345.de.superuser404.Sodalite</string>
+                <key>application-identifier</key><string>ABCDE12345.de.superuser404.Aventurin</string>
                 \(entitlements)
             </dict>
             <key>TeamName</key><string>Personal Team</string>
@@ -29,7 +29,7 @@ struct CloudKitEntitlementTests {
 
     private let iCloudEntitlements = """
     <key>com.apple.developer.icloud-container-identifiers</key>
-    <array><string>iCloud.de.superuser404.Sodalite</string></array>
+    <array><string>iCloud.de.superuser404.Aventurin</string></array>
     """
 
     @Test("a profile that lists the container grants it")
@@ -107,7 +107,7 @@ struct CloudKitEntitlementTests {
     @Test("the entitlements are cut out of the CMS envelope")
     func entitlementsAreExtracted() throws {
         let entitlements = try #require(CloudKitEntitlement.entitlements(inProfile: profile(entitlements: iCloudEntitlements)))
-        #expect(entitlements["application-identifier"] as? String == "ABCDE12345.de.superuser404.Sodalite")
+        #expect(entitlements["application-identifier"] as? String == "ABCDE12345.de.superuser404.Aventurin")
         #expect(entitlements[CloudKitEntitlement.containersKey] as? [String] == [container])
     }
 }

@@ -34,7 +34,7 @@ nonisolated struct DownloadTaskTag: Hashable, Sendable {
     let itemID: String
     let fileExtension: String
 
-    var encoded: String { ["sodalite-dl", serverID, userID, itemID, fileExtension].joined(separator: "|") }
+    var encoded: String { ["aventurin-dl", serverID, userID, itemID, fileExtension].joined(separator: "|") }
 
     init(serverID: String, userID: String, itemID: String, fileExtension: String) {
         self.serverID = serverID
@@ -45,7 +45,7 @@ nonisolated struct DownloadTaskTag: Hashable, Sendable {
 
     init?(encoded: String) {
         let parts = encoded.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 5, parts[0] == "sodalite-dl" else { return nil }
+        guard parts.count == 5, parts[0] == "aventurin-dl" else { return nil }
         self.init(serverID: parts[1], userID: parts[2], itemID: parts[3], fileExtension: parts[4])
     }
 }
