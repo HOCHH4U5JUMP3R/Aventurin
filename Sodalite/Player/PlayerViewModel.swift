@@ -607,6 +607,11 @@ final class PlayerViewModel {
 
     var nextEpisode: MediaItem?
     var showNextEpisodeOverlay = false
+    /// Hackmanit: the star prompt after an episode, shown before the next one starts or the
+    /// player closes. See `PlayerViewModel+NextEpisode`.
+    var episodeRatingPrompt: EpisodeRatingPrompt?
+    /// Episodes already asked about in this player session, so a skip is not asked again.
+    @ObservationIgnored var episodeRatingAsked: Set<String> = []
     var nextEpisodeCountdown = 10
     /// What the countdown started FROM, so the ring can draw a fraction. Not the fixed default: the
     /// user sets the length (Sodalite#67) and the no-outro fallback passes the real remaining
@@ -2475,6 +2480,8 @@ final class PlayerViewModel {
                         self.showNextEpisodeOverlay = true
                         self.startNextEpisodeCountdown(from: seconds)
                     case .dismissPlayer:
+                        // Hackmanit: the last episode asks for its stars before the player closes.
+                        if self.presentEpisodeRatingIfDue(then: .dismiss) { break }
                         // Real end-of-content (movie / last episode), or an advance the user rejected:
                         // `.ended` is terminal in the engine (seek and play are no-ops), so an open
                         // player here would be a dead screen.

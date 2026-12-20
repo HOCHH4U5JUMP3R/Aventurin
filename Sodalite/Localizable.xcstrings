@@ -385,6 +385,24 @@
         }
       }
     },
+    "player.rating.hint" : {
+      "comment" : "Hint under the in-player rating prompt",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Links/Rechts wählen · Klick speichern · Menü überspringen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left/Right to choose · Click to save · Menu to skip"
+          }
+        }
+      }
+    },
     "server.waking.body" : {
       "comment" : "Wake-on-LAN: status body",
       "extractionState" : "manual",
@@ -453,6 +471,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the title and year under film and show covers. Off shows the covers alone."
+          }
+        }
+      }
+    },
+    "settings.playback.askForRatingEpisode" : {
+      "comment" : "Playback toggle: ask for a rating after an episode",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach jeder Episode nach Bewertung fragen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask for a rating after each episode"
+          }
+        }
+      }
+    },
+    "settings.playback.askForRatingEpisode.subtitle" : {
+      "comment" : "Subtitle of the episode rating toggle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fragt nach einer unbewerteten Episode nach deinen Sternen, wenn sie zu Ende ist oder der Abspann übersprungen wird, bevor die nächste startet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asks for your stars after an unrated episode when it ends or its credits are skipped, before the next one starts."
           }
         }
       }
