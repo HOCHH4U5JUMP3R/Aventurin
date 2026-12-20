@@ -6,8 +6,10 @@ import SwiftUI
 enum ShellPageSwitch {
     /// The leaving page clears out quickly and the arriving one starts only once it is nearly gone:
     /// on one shared curve both pages stood half visible over each other mid-switch (seen on device).
-    static let fadeOut = Animation.easeOut(duration: 0.15)
-    static let fadeIn = Animation.easeOut(duration: 0.25).delay(0.1)
+    /// Hackmanit: short and without the slide, which moved two whole pages of artwork every frame
+    /// and dropped frames on the Apple TV.
+    static let fadeOut = Animation.easeOut(duration: 0.1)
+    static let fadeIn = Animation.easeOut(duration: 0.16).delay(0.04)
 
     /// Fade and slide of one page, keyed on whether it is the shown one.
     static func animation(isShown: Bool) -> Animation {

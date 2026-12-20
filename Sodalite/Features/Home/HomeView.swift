@@ -206,7 +206,12 @@ struct HomeView: View {
         .onChange(of: homeIsHidden) { _, hidden in
             viewModel?.isHidden = hidden
             guard !hidden else { return }
-            Task { await viewModel?.refreshIfStale(trigger: .coverDismissed) }
+            // Hackmanit: after the page switch has settled, not during its fade.
+            Task {
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !homeIsHidden else { return }
+                await viewModel?.refreshIfStale(trigger: .coverDismissed)
+            }
         }
         .modifier(PlayerCoverTracker(isUp: $playerCoverUp))
     }
