@@ -612,6 +612,8 @@ final class PlayerViewModel {
     var episodeRatingPrompt: EpisodeRatingPrompt?
     /// Episodes already asked about in this player session, so a skip is not asked again.
     @ObservationIgnored var episodeRatingAsked: Set<String> = []
+    /// Aventurin: what a manual close does once the rating prompt it opened is answered.
+    @ObservationIgnored var onEpisodeRatingClose: (() -> Void)?
     var nextEpisodeCountdown = 10
     /// What the countdown started FROM, so the ring can draw a fraction. Not the fixed default: the
     /// user sets the length (upstream#67) and the no-outro fallback passes the real remaining
