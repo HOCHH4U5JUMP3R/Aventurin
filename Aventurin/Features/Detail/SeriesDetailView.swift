@@ -253,8 +253,13 @@ struct SeriesDetailView: View {
         selectedEpisode ?? viewModel?.item ?? item
     }
 
+    /// Aventurin: on the TV there is one series page, whichever way it was reached (the library, an
+    /// episode on Home, the way back from the player). An episode it was opened on, or that the
+    /// player moved on to, only becomes what Play starts and where the header and the row begin;
+    /// it no longer turns the page into a separate episode page with other buttons. The upright
+    /// iPhone keeps its episode panel.
     private var isShowingEpisode: Bool {
-        selectedEpisode != nil
+        isPhonePortrait && selectedEpisode != nil
     }
 
     /// Synopsis overview. Slim-sourced episodes (Home/search) lack Overview until the detail fetch backfills it (seconds late on slow CDNs), so fall back to the matching episode-list entry (carries Overview) and the synopsis paints with the episode row (upstream#15).
@@ -1521,7 +1526,7 @@ struct SeriesDetailView: View {
                 perform: { shuffleSeries(vm: vm) }
             ))
         }
-        if isShowingEpisode || playTarget(vm: vm) != nil {
+        if isPhonePortrait, isShowingEpisode || playTarget(vm: vm) != nil {
             actions.append(DetailMoreAction(
                 id: .goToShow,
                 title: isShowingEpisode ? "detail.showSeries" : "detail.showEpisode",
