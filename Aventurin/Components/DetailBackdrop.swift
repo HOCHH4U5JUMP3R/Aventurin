@@ -106,6 +106,9 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
     /// Aventurin, the film page: everything scrolls over the backdrop, which stays in sight under a
     /// fixed shade, instead of the content dissolving into the artwork's colour below the fold.
     var scrollsOverBackdrop: Bool = false
+    /// Aventurin: focus is on the first page, which fits the screen, so the page stays at its top
+    /// instead of following the focus engine's small nudge when a card near the fold lifts.
+    var pinsFirstPage: Bool = false
     @ViewBuilder let hero: () -> Hero
     @ViewBuilder let primary: () -> Primary
     @ViewBuilder let content: () -> Content
@@ -113,6 +116,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
     /// Scroll-driven dim and fold-marker state. Held in an object that only the two small layers
     /// below read, so a scroll frame does not run this body and rebuild the page (audit CMP-203).
     @State private var scroll = DetailScrollState()
+    @State private var pagePosition = ScrollPosition(edge: .top)
     /// iPhone portrait: whether the band has mostly left the top, so the system's soft top edge may
     /// blur what scrolls under the Dynamic Island and the close button (as on Home and the genre
     /// pages). Only there: landscape and iPad have no island for rows to run under.
@@ -223,6 +227,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         portraitHero: Bool = false,
         infuseStyle: Bool = false,
         scrollsOverBackdrop: Bool = false,
+        pinsFirstPage: Bool = false,
         @ViewBuilder hero: @escaping () -> Hero = { EmptyView() },
         @ViewBuilder primary: @escaping () -> Primary,
         @ViewBuilder content: @escaping () -> Content
@@ -233,6 +238,7 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
         self.portraitHero = portraitHero
         self.infuseStyle = infuseStyle
         self.scrollsOverBackdrop = scrollsOverBackdrop
+        self.pinsFirstPage = pinsFirstPage
         self.hero = hero
         self.primary = primary
         self.content = content
@@ -357,11 +363,24 @@ struct DetailContentOverlay<Hero: View, Primary: View, Content: View>: View {
                 ScrollDimLayer(scroll: scroll)
             }
         }
+        .scrollPosition($pagePosition)
         .onScrollGeometryChange(for: Double.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, offset in
             scroll.update(offset: offset, heroWindow: heroWindow)
+            #if os(tvOS)
+            if pinsFirstPage, offset > 0.5 {
+                pagePosition.scrollTo(edge: .top)
+            }
+            #endif
         }
+        #if os(tvOS)
+        .onChange(of: pinsFirstPage) { _, pinned in
+            if pinned, scroll.offset > 0.5 {
+                withAnimation(.easeInOut(duration: 0.3)) { pagePosition.scrollTo(edge: .top) }
+            }
+        }
+        #endif
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.containerSize.height
         } action: { _, height in

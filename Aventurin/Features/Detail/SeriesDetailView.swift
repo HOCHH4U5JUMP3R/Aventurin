@@ -49,6 +49,9 @@ struct SeriesDetailView: View {
     /// list and carries no files. Read for versions and tracks only: its user data is as old as the
     /// fetch, so progress and resume still come from the list entry.
     @State private var playTargetDetail: MediaItem?
+    /// Aventurin: full details of episodes the header showed under focus, so their format pills and
+    /// scores follow the card instead of staying on the Play target's.
+    @State private var headerEpisodeDetails: [String: MediaItem] = [:]
     /// Play launched from the glass-panel Play button vs an episode card; player-dismiss restores focus to the right control (else Down jumped past the seasons row to cast).
     @State private var playOriginatedFromPlayButton = false
     @State private var isShuffleLoading = false
@@ -396,6 +399,17 @@ struct SeriesDetailView: View {
                 playTargetDetail = detail
             }
         }
+        // Aventurin: the episode the header follows under focus gets its details too, a beat after
+        // focus rests on it, so walking the row does not fire a request per card.
+        .task(id: viewModel.flatMap { headerEpisode(vm: $0)?.id }) {
+            guard let vm = viewModel, let target = headerEpisode(vm: vm),
+                  headerEpisodeDetails[target.id] == nil, playTargetDetail?.id != target.id else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let detail = await vm.enrichedEpisode(for: target)
+            guard detail.id == target.id else { return }
+            headerEpisodeDetails[detail.id] = detail
+        }
         // AE#579, see hdr10PlusProbeKey: asked for the episode on screen, once per version.
         .task(id: hdr10PlusProbeKey) {
             guard isShowingEpisode else { return }
@@ -467,9 +481,15 @@ struct SeriesDetailView: View {
                     // to come back to is the successor, the one Play now starts.
                     let targetID = episodeAdvance.flatMap { $0.from == ep.id ? $0.to : nil } ?? ep.id
                     // Scroll back to the episode row first, else modal-dismiss restoration + the nil-flicker transition leave the outer ScrollView pinned at the top.
+                    // Aventurin: on the TV the row sits on the first page, so the page goes to its top
+                    // instead of parking the row (and losing the title) at the top edge.
                     if let proxy = episodeRowScrollProxy {
                         withAnimation(.easeInOut(duration: 0.3)) {
-                            proxy.scrollTo("episodeRow", anchor: .top)
+                            if isPhonePortrait {
+                                proxy.scrollTo("episodeRow", anchor: .top)
+                            } else {
+                                proxy.scrollTo(Self.pageTopAnchor, anchor: .top)
+                            }
                         }
                     }
                     // The session may have walked several episodes past the card it was started
@@ -856,6 +876,7 @@ struct SeriesDetailView: View {
             portraitHero: true,
             infuseStyle: !isPhonePortrait,
             scrollsOverBackdrop: !isPhonePortrait,
+            pinsFirstPage: !isPhonePortrait && (shelvesHaveFocus || focusedAction != nil || synopsisFocused || playButtonFocused),
             hero: {
             // Series logo, both modes (episode has none); observes the VM so it appears once an episode deep-link's series stub loads its images, no scroll needed.
             DetailHeroLogo(viewModel: vm)
@@ -1117,6 +1138,12 @@ struct SeriesDetailView: View {
     private func infuseHeader(vm: DetailViewModel) -> some View {
         let episode = headerEpisode(vm: vm)
         let userRating: Double? = episode.flatMap { vm.rating(of: $0) } ?? vm.seriesRating
+        // Aventurin: the episode's own TMDB score (the server's community rating) where it has one,
+        // else the show's.
+        let episodeScore = episode.flatMap { ep in
+            ep.communityRating ?? headerEpisodeDetails[ep.id]?.communityRating
+                ?? (playTargetDetail?.id == ep.id ? playTargetDetail?.communityRating : nil)
+        }
         return InfuseHeaderText(
             title: vm.item.name,
             subtitle: episode.map { infuseEpisodeLine($0) },
@@ -1125,8 +1152,10 @@ struct SeriesDetailView: View {
             ratings: {
                 ItemMetadataRow(
                     item: vm.item,
-                    externalRatings: vm.externalRatings,
-                    awaitingExternalRatings: vm.isAwaitingExternalRatings,
+                    externalRatings: episodeScore.map {
+                        ExternalRatings(tmdb: $0, imdb: nil, rottenTomatoes: nil)
+                    } ?? vm.externalRatings,
+                    awaitingExternalRatings: episodeScore == nil && vm.isAwaitingExternalRatings,
                     userRating: userRating,
                     ratingsOnly: true,
                     iconHeight: InfuseMetrics.metaSize * 1.15
@@ -2188,8 +2217,9 @@ struct SeriesDetailView: View {
     /// `episode` with its files: the fetched detail of the show page's play target when that is the
     /// episode asked about, the episode itself otherwise. For versions and tracks only.
     private func mediaDetail(for episode: MediaItem) -> MediaItem {
-        guard episode.awaitsMediaDetail, let detail = playTargetDetail, detail.id == episode.id else { return episode }
-        return detail
+        guard episode.awaitsMediaDetail else { return episode }
+        if let detail = playTargetDetail, detail.id == episode.id { return detail }
+        return headerEpisodeDetails[episode.id] ?? episode
     }
 
     /// Single source of truth for which episode the play button acts on (playTitle/subtitle/progress + action all read this). Order: tapped selectedEpisode, currentEpisodeID match, getNextUp (lands before the full list), first loaded episode.
