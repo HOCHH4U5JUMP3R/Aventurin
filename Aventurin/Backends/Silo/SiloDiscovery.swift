@@ -146,7 +146,7 @@ nonisolated final class BonjourSiloBrowser: SiloAdvertBrowsing {
 
 /// Every field is touched on `queue` only.
 private nonisolated final class BrowseSession: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "de.superuser404.Sodalite.silo-browse")
+    private let queue = DispatchQueue(label: "de.superuser404.Aventurin.silo-browse")
     private let continuation: AsyncStream<SiloAdvert>.Continuation
     private let scanDuration: TimeInterval
     private let resolveTimeout: TimeInterval

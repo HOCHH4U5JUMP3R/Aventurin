@@ -8,7 +8,7 @@ import Foundation
 struct KeychainServiceCacheTests {
 
     private func makeService() -> KeychainService {
-        KeychainService(service: "de.superuser404.Sodalite.tests.\(UUID().uuidString)")
+        KeychainService(service: "de.superuser404.Aventurin.tests.\(UUID().uuidString)")
     }
 
     @Test func aSaveIsReadBack() throws {
@@ -33,7 +33,7 @@ struct KeychainServiceCacheTests {
 
     /// The container and the certificate-pin store each build their own instance.
     @Test func twoInstancesOnOneServiceSeeEachOthersWrites() throws {
-        let service = "de.superuser404.Sodalite.tests.\(UUID().uuidString)"
+        let service = "de.superuser404.Aventurin.tests.\(UUID().uuidString)"
         let first = KeychainService(service: service)
         let second = KeychainService(service: service)
         defer { try? first.deleteAll() }

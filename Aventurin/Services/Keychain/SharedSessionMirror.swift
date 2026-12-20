@@ -4,7 +4,7 @@ import Security
 
 /// Mirrors the active credentials into the shared keychain access group the TopShelf extension reads. One JSON `Payload` in a single slot, re-mirrored on every login/profile-switch/logout; the keychain itself is per tvOS user under the user-management entitlement. Own service bucket (`…Aventurin.shared`) to keep it separate from the app's primary entries.
 enum SharedSessionMirror {
-    static let service = "de.superuser404.Sodalite.shared"
+    static let service = "de.superuser404.Aventurin.shared"
 
     /// JSON shape per slot; keep in sync with the decoder in `AventurinTopShelf/SharedSession.swift`.
     struct Payload: Codable {
@@ -160,7 +160,7 @@ enum SharedSessionMirror {
         SecItemDelete(query as CFDictionary)
     }
 
-    /// Materializes `<TeamID>.de.superuser404.Sodalite.shared` at runtime ($(AppIdentifierPrefix) expands only at codesign). Cribs the team prefix off any visible keychain item, and on an empty keychain off a throwaway item added to the default group. Without that second step a fresh install wrote the mirror with no access group, which lands it in the FIRST entitled group (the app's private one) where the extension cannot see it. Caches only a successful probe.
+    /// Materializes `<TeamID>.de.superuser404.Aventurin.shared` at runtime ($(AppIdentifierPrefix) expands only at codesign). Cribs the team prefix off any visible keychain item, and on an empty keychain off a throwaway item added to the default group. Without that second step a fresh install wrote the mirror with no access group, which lands it in the FIRST entitled group (the app's private one) where the extension cannot see it. Caches only a successful probe.
     private static var cachedAccessGroup: String?
     private static var resolvedAccessGroup: String? {
         if let cachedAccessGroup { return cachedAccessGroup }
@@ -168,7 +168,7 @@ enum SharedSessionMirror {
             log.notice("SharedSessionMirror could not probe team prefix; falling back to default group")
             return nil
         }
-        let resolved = prefix + "de.superuser404.Sodalite.shared"
+        let resolved = prefix + "de.superuser404.Aventurin.shared"
         cachedAccessGroup = resolved
         return resolved
     }
@@ -207,5 +207,5 @@ enum SharedSessionMirror {
         return String(group[..<group.index(after: dot)])
     }
 
-    private static let log = Logger(subsystem: "de.superuser404.Sodalite", category: "TopShelfMirror")
+    private static let log = Logger(subsystem: "de.superuser404.Aventurin", category: "TopShelfMirror")
 }

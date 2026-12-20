@@ -52,7 +52,7 @@ settingGroups:
     INFOPLIST_FILE: SupportingFiles/Info.plist
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
-    PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite
+    PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Aventurin
     PRODUCT_NAME: Aventurin
     CODE_SIGN_ENTITLEMENTS: SupportingFiles/Aventurin.entitlements
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -173,7 +173,7 @@ targets:
         INFOPLIST_FILE: SupportingFiles/AventurinTopShelf-Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_OUTPUT_FORMAT: binary
-        PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite.TopShelf
+        PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Aventurin.TopShelf
         PRODUCT_NAME: AventurinTopShelf
         CODE_SIGN_ENTITLEMENTS: SupportingFiles/AventurinTopShelf.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated

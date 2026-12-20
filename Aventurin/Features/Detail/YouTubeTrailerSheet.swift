@@ -70,7 +70,7 @@ private struct YouTubeEmbedView {
     let onFailure: @MainActor () -> Void
     let openExternally: @MainActor (URL) -> Void
 
-    static let origin: String = "https://\((Bundle.main.bundleIdentifier ?? "de.superuser404.Sodalite").lowercased())"
+    static let origin: String = "https://\((Bundle.main.bundleIdentifier ?? "de.superuser404.Aventurin").lowercased())"
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onFailure: onFailure, openExternally: openExternally)

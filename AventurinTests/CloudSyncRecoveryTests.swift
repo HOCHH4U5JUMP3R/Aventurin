@@ -6,7 +6,7 @@ import Testing
 @Suite("CloudSync failure recovery policy")
 struct CloudSyncRecoveryTests {
 
-    private static let zoneID = CKRecordZone.ID(zoneName: "SodaliteSync", ownerName: CKCurrentUserDefaultName)
+    private static let zoneID = CKRecordZone.ID(zoneName: "AventurinSync", ownerName: CKCurrentUserDefaultName)
 
     private static func recordID(_ name: String) -> CKRecord.ID {
         CKRecord.ID(recordName: name, zoneID: zoneID)

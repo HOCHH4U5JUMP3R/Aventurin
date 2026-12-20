@@ -61,8 +61,8 @@ protocol CloudSyncServiceProtocol: AnyObject {
 /// MainActor (project default isolation); the async delegate requirements hop here.
 @Observable
 final class CloudSyncService: CloudSyncServiceProtocol {
-    static let containerID = "iCloud.de.superuser404.Sodalite"
-    static let zoneName = "SodaliteSync"
+    static let containerID = "iCloud.de.superuser404.Aventurin"
+    static let zoneName = "AventurinSync"
     static let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
     private static let payloadKey = "payload"
 

@@ -2,9 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The name under the icon. Targets, module and product are "Aventurin"; the bundle id,
-	     iCloud container, app group and keychain groups keep their registered
-	     de.superuser404.Sodalite identifiers so signing and existing installs carry over. -->
+	<!-- The name under the icon. Targets, module, product and identifiers are all "Aventurin". -->
 	<key>CFBundleDisplayName</key>
 	<string>Aventurin</string>
 	<!-- Kept alone for the same reason as in Info.plist: any sibling exception key disables it. -->
@@ -29,7 +27,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>de.superuser404.Sodalite</string>
+			<string>de.superuser404.Aventurin</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>aventurin</string>
