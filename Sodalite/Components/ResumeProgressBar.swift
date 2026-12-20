@@ -109,8 +109,8 @@ struct ResumeProgressBar: View {
     /// The tier's poster width, not this card's width.
     let posterWidth: CGFloat
     var scale: CGFloat = 1
-    /// Hackmanit: the remaining-time pill alone, smaller on the series page's episode stills.
-    var labelScale: CGFloat = 1
+    /// Hackmanit: the remaining-time pill at half its old size, on every card.
+    var labelScale: CGFloat = 0.5
 
     /// The badge needs the accent's ROLES, fill and what is legible on it, which the environment
     /// `.tint` cannot hand out: it is an opaque ShapeStyle.
