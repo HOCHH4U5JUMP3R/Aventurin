@@ -61,6 +61,8 @@ struct IntroSkipperSegmentDTO: Decodable, Sendable {
 
     nonisolated var range: Range<Duration>? {
         guard valid != false, let introStart, let introEnd, introEnd > introStart else { return nil }
-        return .milliseconds(Int64(introStart * 1000))..<.milliseconds(Int64(introEnd * 1000))
+        let start = Duration.milliseconds(Int64(introStart * 1000))
+        let end = Duration.milliseconds(Int64(introEnd * 1000))
+        return start..<end
     }
 }
