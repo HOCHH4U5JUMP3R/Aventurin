@@ -1293,10 +1293,17 @@ struct SeriesDetailView: View {
         shelvesHaveFocus || (synopsisFocused && lastIconAction != action)
     }
 
+    /// Hackmanit: a started episode (resume point, even on a rewatch) is not finished, so the
+    /// Watched button marks it watched instead of clearing its played flag.
+    static func episodeCountsWatched(_ episode: MediaItem, vm: DetailViewModel) -> Bool {
+        let state = vm.effectiveState(of: episode)
+        return state.isPlayed && state.position <= .zero
+    }
+
     @ViewBuilder
     private func infuseWatchedButton(vm: DetailViewModel, episode: MediaItem?) -> some View {
         if let episode {
-            let played = vm.isPlayed(episode)
+            let played = Self.episodeCountsWatched(episode, vm: vm)
             InfuseActionButton(
                 systemImage: played ? "checkmark" : "eye",
                 accessibilityTitle: played ? "detail.markUnwatched" : "detail.markWatched",
@@ -1354,7 +1361,7 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// Trailer where the show has one, else Shuffle. A started episode asks on Play instead of
+    /// Trailer, inert where the show has none. A started episode asks on Play instead of
     /// trading this button for Restart (Hackmanit).
     @ViewBuilder
     private func infuseSecondButton(vm: DetailViewModel) -> some View {
@@ -1363,11 +1370,10 @@ struct SeriesDetailView: View {
                 .focused($focusedAction, equals: .trailer)
                 .focusSuppressed(synopsisFocused || shelvesHaveFocus)
         } else if !isShowingEpisode {
-            InfuseActionButton(systemImage: "shuffle", title: "action.shuffle", isLoading: isShuffleLoading) {
-                shuffleSeries(vm: vm)
-            }
-            .focused($focusedAction, equals: .shuffle)
-            .focusSuppressed(synopsisFocused || shelvesHaveFocus)
+            // Hackmanit: the Trailer button stays in place without a trailer, it just does nothing.
+            InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") {}
+                .focused($focusedAction, equals: .trailer)
+                .focusSuppressed(synopsisFocused || shelvesHaveFocus)
         } else {
             Color.clear
                 .frame(maxWidth: .infinity)
@@ -1977,10 +1983,10 @@ struct SeriesDetailView: View {
 
             if isShowingEpisode, let ep = selectedEpisode {
                 GlassActionButton(
-                    title: vm.isPlayed(ep) ? "detail.markUnwatched" : "detail.markWatched",
-                    systemImage: vm.isPlayed(ep) ? "checkmark.circle.fill" : "checkmark.circle",
+                    title: Self.episodeCountsWatched(ep, vm: vm) ? "detail.markUnwatched" : "detail.markWatched",
+                    systemImage: Self.episodeCountsWatched(ep, vm: vm) ? "checkmark.circle.fill" : "checkmark.circle",
                     action: {
-                        let target = !vm.isPlayed(ep)
+                        let target = !Self.episodeCountsWatched(ep, vm: vm)
                         Task { await vm.setEpisodePlayed(ep, isPlayed: target) }
                     }
                 )
