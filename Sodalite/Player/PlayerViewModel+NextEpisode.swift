@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 import AetherEngine
 
 extension PlayerViewModel {
@@ -225,6 +228,8 @@ extension PlayerViewModel {
             LogTap.shared.note("[NextEp] playNextEpisode: bailing, session is tearing down")
             return
         }
+        // Hackmanit: the episode that just ran asks for its stars first, once, if it has none.
+        if presentEpisodeRatingIfDue(then: .next) { return }
         LogTap.shared.note("[NextEp] playNextEpisode enter: from=\(item.id) to=\(next.id)")
         // Queue: advance the cursor so the next resolveNextEpisode seeds from the entry after the one we're loading. resetSessionState deliberately leaves playQueue/queueIndex untouched.
         if isQueuePlayback {
@@ -461,5 +466,81 @@ extension PlayerViewModel.SessionResetScope {
     var isItemSwitch: Bool {
         if case .itemSwitch = self { return true }
         return false
+    }
+}
+
+// MARK: - Rating after an episode (Hackmanit)
+
+/// The in-player star prompt: ten stars like the rating sheet, moved with left and right, Select
+/// saves, Menu skips. What follows it is decided when it opens.
+struct EpisodeRatingPrompt: Equatable {
+    enum Then: Equatable { case next, dismiss }
+    let itemID: String
+    let title: String
+    var stars: Int
+    let then: Then
+}
+
+extension PlayerViewModel {
+    /// Opens the prompt when it is due and answers true, so the caller stops and leaves the
+    /// advance (or the close) to `finishEpisodeRating`.
+    func presentEpisodeRatingIfDue(then: EpisodeRatingPrompt.Then) -> Bool {
+        guard episodeRatingPrompt == nil,
+              preferences.askForRatingAfterEpisode,
+              item.kind == .episode, !isLiveSession, !isMultiviewTile,
+              item.userState?.rating == nil,
+              !episodeRatingAsked.contains(item.id),
+              !player.pictureInPictureActive,
+              itemService != nil,
+              DependencyContainer.shared.capabilities(for: item).userRating
+        else { return false }
+        #if os(tvOS)
+        guard UIApplication.shared.applicationState == .active else { return false }
+        #else
+        // The prompt is answered with the remote's presses; the touch layouts have no surface for it.
+        return false
+        #endif
+        episodeRatingAsked.insert(item.id)
+        nextEpisodeTimer?.cancel()
+        nextEpisodeTimer = nil
+        isCountdownActive = false
+        showNextEpisodeOverlay = false
+        hideControls()
+        player.pause()
+        let title = PlayerTitleLines(item: item, spoilerPolicy: spoilerPolicy)
+        episodeRatingPrompt = EpisodeRatingPrompt(
+            itemID: item.id, title: title.subtitle ?? title.header, stars: 7, then: then)
+        LogTap.shared.note("[Rating] asking for \(item.id) before \(then == .next ? "the next episode" : "closing")")
+        return true
+    }
+
+    func stepEpisodeRating(by delta: Int) {
+        guard var prompt = episodeRatingPrompt else { return }
+        prompt.stars = max(1, min(10, prompt.stars + delta))
+        episodeRatingPrompt = prompt
+    }
+
+    /// `save` false is a skip: no rating is written.
+    func finishEpisodeRating(save: Bool) {
+        guard let prompt = episodeRatingPrompt else { return }
+        episodeRatingPrompt = nil
+        if save, let itemService {
+            let value = Double(prompt.stars)
+            let uid = userID
+            let itemID = prompt.itemID
+            if item.id == itemID { item.userState?.rating = value }
+            Task {
+                try? await itemService.setRating(userID: uid, itemID: itemID, rating: value)
+                NotificationCenter.default.post(name: .playbackProgressDidChange, object: nil)
+            }
+        }
+        switch prompt.then {
+        case .next:
+            Task { @MainActor [weak self] in await self?.playNextEpisode() }
+        case .dismiss:
+            NotificationCenter.default.post(name: .playbackDidReachEnd, object: nil,
+                                            userInfo: [PlaybackEndKey.itemID: item.id])
+            onPlaybackReachedEnd?()
+        }
     }
 }

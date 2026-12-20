@@ -15,6 +15,7 @@ final class PlaybackPreferences {
         static let autoplayCountdown = "playback.autoplayCountdown"
         static let showNextEpisodeCard = "playback.showNextEpisodeCard"
         static let askForRatingAfterMovie = "playback.askForRatingAfterMovie"
+        static let askForRatingAfterEpisode = "playback.askForRatingAfterEpisode"
         static let nextEpisodeCountdownSeconds = "playback.nextEpisodeCountdownSeconds"
         static let nextEpisodeCountdownAnchor = "playback.nextEpisodeCountdownAnchor"
         static let skipForwardSeconds = "playback.skipForwardSeconds"
@@ -337,6 +338,12 @@ final class PlaybackPreferences {
     /// Sodalite#48: a film played to its end, unrated, asks for the viewer's rating once the player closes.
     var askForRatingAfterMovie: Bool {
         didSet { store.set(askForRatingAfterMovie, forKey: Keys.askForRatingAfterMovie) }
+    }
+
+    /// Hackmanit: an unrated episode asks for its stars when it ends or its credits are skipped,
+    /// before the next one starts.
+    var askForRatingAfterEpisode: Bool {
+        didSet { store.set(askForRatingAfterEpisode, forKey: Keys.askForRatingAfterEpisode) }
     }
 
     /// Sodalite#219: detail pages play the server's theme song. Off by default, it is sound nobody asked for.
@@ -817,6 +824,7 @@ final class PlaybackPreferences {
         self.autoplayCountdown = store.object(forKey: Keys.autoplayCountdown) as? Bool ?? true
         self.showNextEpisodeCard = store.object(forKey: Keys.showNextEpisodeCard) as? Bool ?? true
         self.askForRatingAfterMovie = store.object(forKey: Keys.askForRatingAfterMovie) as? Bool ?? true
+        self.askForRatingAfterEpisode = store.object(forKey: Keys.askForRatingAfterEpisode) as? Bool ?? true
         self.playThemeSongs = store.object(forKey: Keys.playThemeSongs) as? Bool ?? false
         self.themeSongVolume = store.string(forKey: Keys.themeSongVolume)
             .flatMap(ThemeSongVolume.init(rawValue:)) ?? .loud

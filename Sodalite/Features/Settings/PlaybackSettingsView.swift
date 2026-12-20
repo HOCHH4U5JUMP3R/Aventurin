@@ -220,6 +220,17 @@ struct PlaybackSettingsView: View {
                     )
                 )
 
+                // Hackmanit: the same question after every episode, before the next one starts.
+                boolRow(
+                    icon: "star.leadinghalf.filled",
+                    title: "settings.playback.askForRatingEpisode",
+                    subtitle: "settings.playback.askForRatingEpisode.subtitle",
+                    value: Binding(
+                        get: { prefs.askForRatingAfterEpisode },
+                        set: { prefs.askForRatingAfterEpisode = $0 }
+                    )
+                )
+
                 sectionHeader("settings.playback.section.controls")
 
                 ValuePickerRow(
