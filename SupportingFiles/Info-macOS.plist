@@ -27,7 +27,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>de.superuser404.Aventurin</string>
+			<string>de.sirphil.Aventurin</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>aventurin</string>

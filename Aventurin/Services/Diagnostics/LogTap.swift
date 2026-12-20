@@ -112,10 +112,10 @@ final class LogTap: ObservableObject {
     /// "the app produced no logs". Pull it with:
     ///
     ///     xcrun devicectl device copy from --device <uuid> \
-    ///       --domain-type appDataContainer --domain-identifier de.superuser404.Aventurin \
+    ///       --domain-type appDataContainer --domain-identifier de.sirphil.Aventurin \
     ///       --user mobile --source Library/Caches/aventurin-log.txt --destination pulled.txt
     private nonisolated static let fileQueue =
-        DispatchQueue(label: "de.superuser404.aventurin.logfile")
+        DispatchQueue(label: "de.sirphil.aventurin.logfile")
     nonisolated static let fileCapBytes = 32 * 1024 * 1024
     nonisolated static let fileSegmentBytes = fileCapBytes / 2
 

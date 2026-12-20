@@ -5,7 +5,7 @@ import Foundation
 /// hand-rolls the container path. `nonisolated` throughout: the app targets default to
 /// MainActor isolation, the extension does not.
 enum TopShelfCachePolicy {
-    nonisolated static let appGroup = "group.de.superuser404.Aventurin"
+    nonisolated static let appGroup = "group.de.sirphil.Aventurin"
     nonisolated static let fileName = "topshelf-cache.json"
 
     /// tvOS only lets an app write under `Library/Caches` and `Library/Preferences`; the root of

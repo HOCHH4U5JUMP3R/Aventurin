@@ -24,7 +24,7 @@ nonisolated final class FilterCache: @unchecked Sendable {
     /// right after a write.
     private let writesAsynchronously: Bool
     /// One serial queue, so two writes to one file land in the order they were made.
-    private let ioQueue = DispatchQueue(label: "de.superuser404.Aventurin.FilterCache", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "de.sirphil.Aventurin.FilterCache", qos: .utility)
     /// Values queued for disk but not written yet. A read checks here first, so a caller that writes
     /// and reads back in one pass still sees its own value.
     private let pendingLock = NSLock()

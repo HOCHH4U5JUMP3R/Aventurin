@@ -1,17 +1,17 @@
 import Foundation
 
-/// IAP product identifiers; must match App Store Connect for `de.superuser404.Aventurin`. Tips are consumables (buy repeatedly); Supporter Pack is non-consumable (one-time, restored across devices).
+/// IAP product identifiers; must match App Store Connect for `de.sirphil.Aventurin`. Tips are consumables (buy repeatedly); Supporter Pack is non-consumable (one-time, restored across devices).
 enum StoreProducts {
 
     // MARK: - Tip Jar (consumables)
 
-    static let tipCoffee = "de.superuser404.Aventurin.tip.coffee"
-    static let tipBeer   = "de.superuser404.Aventurin.tip.beer"
-    static let tipPizza  = "de.superuser404.Aventurin.tip.pizza"
+    static let tipCoffee = "de.sirphil.Aventurin.tip.coffee"
+    static let tipBeer   = "de.sirphil.Aventurin.tip.beer"
+    static let tipPizza  = "de.sirphil.Aventurin.tip.pizza"
 
     // MARK: - Supporter Pack (non-consumable)
 
-    static let supporterPack = "de.superuser404.Aventurin.supporter.pack"
+    static let supporterPack = "de.sirphil.Aventurin.supporter.pack"
 
     // MARK: - Groups
 

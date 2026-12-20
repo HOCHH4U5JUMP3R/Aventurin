@@ -263,7 +263,7 @@ private actor LocalNetworkProber {
     private static func probe(host: String, port: UInt16) async -> Bool {
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return false }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
-        let queue = DispatchQueue(label: "de.superuser404.Aventurin.localNetworkProbe")
+        let queue = DispatchQueue(label: "de.sirphil.Aventurin.localNetworkProbe")
 
         let denied = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             let answer = OneShotAnswer(continuation)
@@ -309,7 +309,7 @@ private nonisolated enum FreshPathReading {
 
     static func take() async -> NetworkPathSnapshot.Reading? {
         let monitor = NWPathMonitor()
-        let queue = DispatchQueue(label: "de.superuser404.Aventurin.freshPathReading")
+        let queue = DispatchQueue(label: "de.sirphil.Aventurin.freshPathReading")
         let reading = await withCheckedContinuation { (continuation: CheckedContinuation<NetworkPathSnapshot.Reading?, Never>) in
             let answer = OneShotValue(continuation)
             monitor.pathUpdateHandler = { path in answer.resume(NetworkPathSnapshot.Reading(path)) }
