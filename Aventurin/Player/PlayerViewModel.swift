@@ -4264,6 +4264,9 @@ final class PlayerViewModel {
             outroSegment = segments.credits
             recapSegment = segments.recap
             commercialSegments = segments.commercials
+            if segments.intro == nil || segments.credits == nil {
+                await loadIntroDBSegments(generation: generation)
+            }
         } catch {
             #if DEBUG
             print("[MediaSegments] Fetch failed: \(error)")
@@ -4274,6 +4277,27 @@ final class PlayerViewModel {
             recapSegment = nil
             commercialSegments = []
         }
+    }
+
+    /// Aventurin: without markers from the server, the community timings Infuse also reads
+    /// (IntroDB, by the show's IMDb id). Only fills what the server left empty.
+    func loadIntroDBSegments(generation: Int) async {
+        guard item.kind == .episode, !isLiveSession,
+              let season = item.parentIndexNumber, let episode = item.indexNumber,
+              let seriesID = item.seriesId, let itemService else { return }
+        let episodeID = item.id
+        guard let series = try? await itemService.getItemDetail(userID: userID, itemID: seriesID),
+              let imdb = series.imdbID, !imdb.isEmpty else {
+            LogTap.shared.note("[Segments] IntroDB skipped: no IMDb id for the show")
+            return
+        }
+        let found = await IntroDBLookup.segments(imdbID: imdb, season: season, episode: episode)
+        guard generation == sessionGeneration, item.id == episodeID else { return }
+        LogTap.shared.note("[Segments] IntroDB \(imdb) S\(season)E\(episode) intro=\(found?.intro != nil) credits=\(found?.credits != nil) recap=\(found?.recap != nil)")
+        guard let found else { return }
+        if introSegment == nil { introSegment = found.intro }
+        if outroSegment == nil { outroSegment = found.credits }
+        if recapSegment == nil { recapSegment = found.recap }
     }
 
     /// Apply the playback speed at the given index in `speedOptions`.
