@@ -9,7 +9,8 @@ enum PrerollPolicy {
     static func shouldFetch(enabled: Bool, itemType: MediaKind, isLive: Bool, isLocal: Bool,
                             isMultiviewTile: Bool, isQueuePlayback: Bool, startFromBeginning: Bool,
                             resumePosition: Duration?, hasResumeOverride: Bool, alreadyConsumed: Bool) -> Bool {
-        guard enabled, !alreadyConsumed, itemType == .movie || itemType == .episode else { return false }
+        // Hackmanit: films only. The intro request sat in front of every unwatched episode's start.
+        guard enabled, !alreadyConsumed, itemType == .movie else { return false }
         guard !isLive, !isLocal, !isMultiviewTile, !isQueuePlayback, !hasResumeOverride else { return false }
         return startFromBeginning || (resumePosition ?? .zero) <= .zero
     }
