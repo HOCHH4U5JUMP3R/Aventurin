@@ -95,6 +95,9 @@ enum JellyfinEndpoint: APIEndpoint {
 
     // Intro/Outro markers (Jellyfin 10.10+ native, or intro-skipper plugin on older servers)
     case mediaSegments(itemID: String)
+    /// Aventurin: the Intro Skipper plugin's own answer, for servers whose library does not hand
+    /// the plugin's markers to /MediaSegments (the segment provider is off there).
+    case introSkipperSegments(itemID: String)
     /// Emby has no /MediaSegments; its markers ride in the chapter list. `/Items?Ids=` needs no user
     /// id and works for a non-admin token (measured on 4.10.2).
     case embyItemChapters(itemID: String)
@@ -221,6 +224,8 @@ enum JellyfinEndpoint: APIEndpoint {
             "/Items"
         case .mediaSegments(let itemID):
             "/MediaSegments/\(itemID)"
+        case .introSkipperSegments(let itemID):
+            "/Episode/\(itemID)/IntroSkipperSegments"
         case .remoteSearchSubtitles(let itemID, let language):
             "/Items/\(itemID)/RemoteSearch/Subtitles/\(language)"
         case .deleteSubtitle(let itemID, let index):
@@ -295,7 +300,8 @@ enum JellyfinEndpoint: APIEndpoint {
     /// a title or a rating changed on the server shows on the next read.
     var bypassesResponseCache: Bool {
         switch self {
-        case .items, .itemDetail, .seasons, .episodes, .latestMedia, .resumeItems, .nextUp: return true
+        case .items, .itemDetail, .seasons, .episodes, .latestMedia, .resumeItems, .nextUp,
+             .mediaSegments, .introSkipperSegments: return true
         default: return false
         }
     }

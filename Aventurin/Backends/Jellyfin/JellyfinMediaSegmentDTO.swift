@@ -43,3 +43,24 @@ enum SegmentType: String, Codable, Sendable {
         self = SegmentType(rawValue: raw) ?? .unknown
     }
 }
+
+// MARK: - Intro Skipper plugin
+
+/// Aventurin: `/Episode/{id}/IntroSkipperSegments`, keyed by "Introduction", "Credits", "Recap",
+/// "Preview". Times are seconds; `Valid` is false where the plugin found nothing.
+struct IntroSkipperSegmentDTO: Decodable, Sendable {
+    let valid: Bool?
+    let introStart: Double?
+    let introEnd: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case valid = "Valid"
+        case introStart = "IntroStart"
+        case introEnd = "IntroEnd"
+    }
+
+    nonisolated var range: Range<Duration>? {
+        guard valid != false, let introStart, let introEnd, introEnd > introStart else { return nil }
+        return .milliseconds(Int64(introStart * 1000))..<.milliseconds(Int64(introEnd * 1000))
+    }
+}

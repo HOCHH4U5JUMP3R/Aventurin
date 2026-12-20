@@ -151,6 +151,8 @@ extension PlayerViewModel {
     /// so it can never outlive the source; no default, a call site that forgets it is a compile error
     /// rather than a silent return of the old fixed length.
     func startNextEpisodeCountdown(from seconds: Int) {
+        // Aventurin: no countdown under an open rating prompt.
+        guard episodeRatingPrompt == nil else { return }
         // Autoplay off: still show the overlay for manual pick, but skip the auto-transition timer.
         // Countdown off (upstream#67): same here, and the switch happens at end-of-media instead, so
         // credits and post-credit scenes play out in full.
@@ -485,8 +487,10 @@ extension PlayerViewModel {
     /// Opens the prompt when it is due and answers true, so the caller stops and leaves the
     /// advance (or the close) to `finishEpisodeRating`.
     func presentEpisodeRatingIfDue(then: EpisodeRatingPrompt.Then) -> Bool {
-        guard episodeRatingPrompt == nil,
-              preferences.askForRatingAfterEpisode,
+        // While the prompt is open every advance waits for it: a countdown, the outro auto-skip or
+        // the end of the media calling in again must not start the next episode behind it.
+        if episodeRatingPrompt != nil { return true }
+        guard preferences.askForRatingAfterEpisode,
               item.kind == .episode, !isLiveSession, !isMultiviewTile,
               item.userState?.rating == nil,
               !episodeRatingAsked.contains(item.id),
