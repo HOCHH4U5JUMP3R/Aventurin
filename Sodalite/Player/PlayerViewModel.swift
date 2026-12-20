@@ -4251,7 +4251,13 @@ final class PlayerViewModel {
             deactivateASSRendering()
             player.clearSubtitle()
             // "Off" is when disc-parity forced captions kick in: silently re-feed a forced source.
-            applyForcedSubtitleFallback()
+            // Hackmanit: not when the viewer picked Off themselves. Many releases flag full tracks
+            // as forced, and Off then still showed subtitles.
+            if userInitiated {
+                forcedSubtitleFallback = .none
+            } else {
+                applyForcedSubtitleFallback()
+            }
             return
         }
         // A user pick supersedes any silent forced fallback; the engine select below overrides it.

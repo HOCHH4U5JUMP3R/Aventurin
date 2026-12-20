@@ -839,7 +839,9 @@ final class PlaybackPreferences {
         self.preferredSubtitleLanguage = store.string(forKey: Keys.preferredSubtitleLanguage)
         self.fallbackSubtitleLanguage = store.string(forKey: Keys.fallbackSubtitleLanguage)
         self.autoSubtitleForForeignAudio = store.object(forKey: Keys.autoSubtitleForForeignAudio) as? Bool ?? true
-        self.autoForcedSubtitles = store.object(forKey: Keys.autoForcedSubtitles) as? Bool ?? true
+        // Hackmanit: off unless switched on. Releases that flag full tracks as forced made "Off"
+        // still show subtitles.
+        self.autoForcedSubtitles = store.object(forKey: Keys.autoForcedSubtitles) as? Bool ?? false
         self.styledASSSubtitles = store.object(forKey: Keys.styledASSSubtitles) as? Bool ?? true
         self.subtitleFontSize = (store.string(forKey: Keys.subtitleFontSize))
             .flatMap(SubtitleFontSize.init(rawValue:)) ?? .medium
