@@ -223,6 +223,20 @@ struct PlayerOverlayView: View {
 
             #if os(tvOS)
             liveZapBannerLayer
+
+            // Hackmanit, after Infuse: the hint at the top while the controls show, the panel itself
+            // over everything else once Down opened it.
+            if controlsOverlayVisible, viewModel.supportsInfoPanel, viewModel.infoPanel == nil {
+                PlayerInfoPanelHint()
+                    .transition(.opacity)
+            }
+            ZStack {
+                if let panel = viewModel.infoPanel, viewModel.errorMessage == nil {
+                    PlayerInfoPanelView(viewModel: viewModel, panel: panel, posterURL: remoteViewArtworkURL)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: viewModel.infoPanel != nil)
             #endif
 
             // Floating skip hint (intro or recap), only while controls are hidden; once they open, the skip action is a focusable button inside TransportBar instead.
@@ -1090,4 +1104,205 @@ private struct ErrorActionButton: View {
             .padding(.vertical, 12)
     }
 }
+
+#if os(tvOS)
+// MARK: - Swipe-down panel (Hackmanit, arranged after Infuse)
+
+/// "Swipe down for info" at the top centre, level with the title and the clock.
+private struct PlayerInfoPanelHint: View {
+    var body: some View {
+        VStack {
+            VStack(spacing: 2) {
+                Text(String(localized: "player.info.hint", defaultValue: "Swipe down for info"))
+                    .font(.caption)
+                    .fontWeight(.medium)
+                Image(systemName: "chevron.compact.down")
+                    .font(.caption)
+            }
+            .foregroundStyle(.white.opacity(0.7))
+            .padding(.top, 48)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
+    }
+}
+
+/// The panel: a centred row of tabs, and under it one dark rounded plate with the tab's content.
+/// The highlight is driven by the press handlers (`PlayerViewModel.infoPanelMove`), so nothing in
+/// here takes focus.
+private struct PlayerInfoPanelView: View {
+    let viewModel: PlayerViewModel
+    let panel: PlayerInfoPanel
+    let posterURL: URL?
+
+    private static let plateWidth: CGFloat = 1480
+    private static let plateFill = Color(white: 0.11).opacity(0.94)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 24) {
+                tabRow
+                plate
+            }
+            .padding(.top, 50)
+            .frame(maxWidth: .infinity)
+            .background(alignment: .top) {
+                LinearGradient(colors: [.black.opacity(0.75), .black.opacity(0.4), .clear],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 760)
+                    .ignoresSafeArea()
+            }
+            Spacer(minLength: 0)
+        }
+        .allowsHitTesting(false)
+    }
+
+    // MARK: Tabs
+
+    private var tabRow: some View {
+        HStack(spacing: 8) {
+            ForEach(PlayerInfoPanel.Tab.allCases, id: \.rawValue) { tab in
+                let selected = tab == panel.tab
+                let focused = selected && panel.inTabs
+                Text(tab.title)
+                    .font(.callout)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .foregroundStyle(focused ? Color.black : .white.opacity(selected ? 1 : 0.6))
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule().fill(focused ? Color.white : .white.opacity(selected ? 0.22 : 0))
+                    )
+            }
+        }
+        .padding(6)
+        .background(Capsule().fill(Self.plateFill))
+        .animation(.easeOut(duration: 0.15), value: panel)
+    }
+
+    // MARK: Plate
+
+    private var plate: some View {
+        Group {
+            switch panel.tab {
+            case .info:
+                infoContent
+            case .video, .audio, .subtitles:
+                columnsContent
+            }
+        }
+        .padding(36)
+        .frame(width: Self.plateWidth, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Self.plateFill))
+    }
+
+    private var infoContent: some View {
+        HStack(alignment: .top, spacing: 36) {
+            AsyncCachedImage(url: posterURL) { image in
+                image.resizable().aspectRatio(contentMode: .fill)
+            } placeholder: {
+                Rectangle().fill(Color.white.opacity(0.08))
+            }
+            .frame(width: 200, height: 300)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 14) {
+                Text(viewModel.infoPanelTitleLine)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if let overview = viewModel.infoPanelOverview {
+                    Text(overview)
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let facts = viewModel.infoPanelFactsLine
+                if !facts.isEmpty {
+                    Text(facts)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var columnsContent: some View {
+        let columns = viewModel.infoPanelColumns(panel.tab)
+        return HStack(alignment: .top, spacing: 56) {
+            ForEach(Array(columns.enumerated()), id: \.offset) { index, column in
+                columnView(column, index: index)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+    }
+
+    private func columnView(_ column: PlayerInfoColumn, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(column.header)
+                .font(.caption2)
+                .fontWeight(.semibold)
+                .tracking(1.2)
+                .foregroundStyle(.white.opacity(0.5))
+                .padding(.horizontal, 18)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(column.rows.enumerated()), id: \.offset) { rowIndex, row in
+                            rowView(row, highlighted: !panel.inTabs && panel.column == index && panel.row == rowIndex)
+                                .id(rowIndex)
+                        }
+                    }
+                }
+                .frame(maxHeight: 440)
+                .onChange(of: panel) { _, now in
+                    guard !now.inTabs, now.column == index else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(now.row, anchor: .center) }
+                }
+            }
+        }
+    }
+
+    private func rowView(_ row: PlayerInfoRow, highlighted: Bool) -> some View {
+        let text = viewModel.infoRowText(row)
+        return HStack(spacing: 14) {
+            if row.isTrack {
+                Image(systemName: "checkmark")
+                    .font(.callout.weight(.semibold))
+                    .opacity(viewModel.infoRowIsActive(row) ? 1 : 0)
+                    .frame(width: 28)
+            }
+            Text(text.title)
+                .font(.callout)
+                .lineLimit(1)
+            Spacer(minLength: 16)
+            if let value = text.value {
+                HStack(spacing: 8) {
+                    if row.isStepper, highlighted {
+                        Image(systemName: "chevron.left").font(.caption2)
+                    }
+                    Text(value)
+                        .font(.callout)
+                        .lineLimit(1)
+                    if row.isStepper, highlighted {
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }
+                }
+                .foregroundStyle(highlighted ? Color.black.opacity(0.6) : .white.opacity(0.55))
+            }
+        }
+        .foregroundStyle(highlighted ? Color.black : .white)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(highlighted ? Color.white : .clear)
+        )
+    }
+}
+#endif
 #endif
