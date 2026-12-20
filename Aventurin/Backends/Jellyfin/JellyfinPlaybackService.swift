@@ -227,15 +227,36 @@ final class JellyfinPlaybackService: MediaPlaybackBackend {
             guard let item = response.items.first else { return .none }
             return SkipSegments(embyChapters: item.chapters ?? [], runTimeTicks: item.runTimeTicks)
         }
+        var segments = SkipSegments.none
         do {
             let response: MediaSegmentsResponse = try await client.request(
                 endpoint: JellyfinEndpoint.mediaSegments(itemID: itemID),
                 responseType: MediaSegmentsResponse.self
             )
-            return SkipSegments(segments: response.items)
+            segments = SkipSegments(segments: response.items)
+            LogTap.shared.note("[Segments] MediaSegments \(response.items.count) item(s), intro=\(segments.intro != nil) credits=\(segments.credits != nil)")
         } catch APIError.httpError(let status, _) where status == 404 {
-            return .none
+            LogTap.shared.note("[Segments] MediaSegments 404")
+        } catch {
+            LogTap.shared.note("[Segments] MediaSegments failed: \(error)")
         }
+        // Aventurin: an intro or credits /MediaSegments did not carry may still be in the Intro
+        // Skipper plugin's own endpoint; servers without the plugin answer 404 and nothing changes.
+        if segments.intro == nil || segments.credits == nil {
+            do {
+                let plugin: [String: IntroSkipperSegmentDTO] = try await client.request(
+                    endpoint: JellyfinEndpoint.introSkipperSegments(itemID: itemID),
+                    responseType: [String: IntroSkipperSegmentDTO].self
+                )
+                if segments.intro == nil { segments.intro = plugin["Introduction"]?.range }
+                if segments.credits == nil { segments.credits = plugin["Credits"]?.range }
+                if segments.recap == nil { segments.recap = plugin["Recap"]?.range }
+                LogTap.shared.note("[Segments] IntroSkipper keys=\(plugin.keys.sorted()) intro=\(segments.intro != nil) credits=\(segments.credits != nil)")
+            } catch {
+                LogTap.shared.note("[Segments] IntroSkipper unavailable: \(error)")
+            }
+        }
+        return segments
     }
 
     func searchRemoteSubtitles(itemID: String, versionID: String, language: String) async throws -> [RemoteSubtitleCandidate] {

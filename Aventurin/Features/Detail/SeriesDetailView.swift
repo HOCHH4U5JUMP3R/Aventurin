@@ -1099,7 +1099,9 @@ struct SeriesDetailView: View {
     /// The episode the header speaks about: the open one, or on the show page the one Play starts,
     /// the way Infuse leads a show with its next episode.
     private func headerEpisode(vm: DetailViewModel) -> MediaItem? {
-        if !isShowingEpisode, let id = hoveredEpisodeID,
+        // Aventurin: also in episode state (opened from an episode, or after the player moved on),
+        // so the header follows the card under focus everywhere.
+        if !isPhonePortrait, let id = focusedEpisodeID ?? hoveredEpisodeID,
            let hovered = vm.episodes.first(where: { $0.id == id }) {
             return hovered
         }

@@ -3506,7 +3506,7 @@ final class PlayerViewModel {
             self.warmSuccessorIfDue(remainingSeconds: remaining)
         }
         if self.nextEpisode != nil && !self.nextEpisodeCancelled && self.preferences.showNextEpisodeCard
-            && !self.nextEpisodeOverlayDismissed && dur > 0 && remaining > 0 {
+            && !self.nextEpisodeOverlayDismissed && self.episodeRatingPrompt == nil && dur > 0 && remaining > 0 {
             // The card opens at the outro marker, or 30s from the end without one. WHERE the
             // countdown then sits is the user's call (upstream#133): anchored to the credits it
             // arms with the card and cuts whatever is left of them, anchored to the end it stays
