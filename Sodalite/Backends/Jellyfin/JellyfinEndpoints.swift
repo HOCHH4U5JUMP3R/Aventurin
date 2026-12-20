@@ -291,6 +291,15 @@ enum JellyfinEndpoint: APIEndpoint {
     static let livePlaybackInfoTimeout: TimeInterval = 60
 
     /// 90s for fire-and-forget session writes: a 30s drop on a slow CDN origin loses the position and strands a stale resume point (Sodalite#12). Everything else keeps 30s.
+    /// Hackmanit: item lists and details come off the wire, never out of the HTTP cache, so a cover,
+    /// a title or a rating changed on the server shows on the next read.
+    var bypassesResponseCache: Bool {
+        switch self {
+        case .items, .itemDetail, .seasons, .episodes, .latestMedia, .resumeItems, .nextUp: return true
+        default: return false
+        }
+    }
+
     var timeoutInterval: TimeInterval? {
         switch self {
         case .sessionPlaying, .sessionProgress, .sessionStopped:
