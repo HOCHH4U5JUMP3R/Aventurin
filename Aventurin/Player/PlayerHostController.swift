@@ -1801,6 +1801,8 @@ final class PlayerHostController: AVPlayerViewController {
                 viewModel.hideControls()
             }
         } else {
+            // Aventurin: an episode watched through asks for its stars before the page comes back.
+            if viewModel.askEpisodeRatingBeforeClosing({ [weak self] in self?.dismissPlayer() }) { return }
             dismissPlayer()
         }
     }

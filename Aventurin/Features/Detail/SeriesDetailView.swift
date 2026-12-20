@@ -1137,7 +1137,9 @@ struct SeriesDetailView: View {
 
     private func infuseHeader(vm: DetailViewModel) -> some View {
         let episode = headerEpisode(vm: vm)
-        let userRating: Double? = episode.flatMap { vm.rating(of: $0) } ?? vm.seriesRating
+        // Aventurin: an episode shows its own stars or none; the show's average stands only when the
+        // header speaks about the show.
+        let userRating: Double? = episode.map { vm.rating(of: $0) } ?? vm.seriesRating
         // Aventurin: the episode's own TMDB score (the server's community rating) where it has one,
         // else the show's.
         let episodeScore = episode.flatMap { ep in

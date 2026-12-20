@@ -476,7 +476,7 @@ extension PlayerViewModel.SessionResetScope {
 /// The in-player star prompt: ten stars like the rating sheet, moved with left and right, Select
 /// saves, Menu skips. What follows it is decided when it opens.
 struct EpisodeRatingPrompt: Equatable {
-    enum Then: Equatable { case next, dismiss }
+    enum Then: Equatable { case next, dismiss, close }
     let itemID: String
     let title: String
     var stars: Int
@@ -545,6 +545,28 @@ extension PlayerViewModel {
             NotificationCenter.default.post(name: .playbackDidReachEnd, object: nil,
                                             userInfo: [PlaybackEndKey.itemID: item.id])
             onPlaybackReachedEnd?()
+        case .close:
+            let close = onEpisodeRatingClose
+            onEpisodeRatingClose = nil
+            close?()
         }
+    }
+
+    /// Aventurin: the episode has been seen for all practical purposes, at its credits marker or
+    /// past 90 %, so closing the player by hand still asks for its stars.
+    var episodeWatchedThrough: Bool {
+        let duration = effectiveDuration
+        guard duration > 0 else { return false }
+        if let credits = outroSegment, playbackTime >= credits.startSeconds { return true }
+        return playbackTime >= duration * 0.9
+    }
+
+    /// Back pressed in the player: asks first when the episode was watched through. True means the
+    /// close waits for the prompt, which runs `close` when it is answered.
+    func askEpisodeRatingBeforeClosing(_ close: @escaping () -> Void) -> Bool {
+        guard episodeRatingPrompt == nil, episodeWatchedThrough else { return false }
+        guard presentEpisodeRatingIfDue(then: .close) else { return false }
+        onEpisodeRatingClose = close
+        return true
     }
 }
