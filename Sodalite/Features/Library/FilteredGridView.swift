@@ -246,6 +246,7 @@ struct FilteredGridView: View {
     }
 
     @Environment(\.horizontalSizeClass) private var hSizeClass
+    @Environment(\.shellPageIsShown) private var pageIsShown
     private var metrics: LayoutMetrics { LayoutMetrics.current(hSizeClass) }
 
     var body: some View {
@@ -583,6 +584,16 @@ struct FilteredGridView: View {
             guard query.kinds?.contains(.series) == true, let userID = sessionUserID else { return }
             await dependencies.derivedRatingStore.sweep(
                 userID: userID, library: session.backend.library, items: session.backend.items)
+        }
+        // Hackmanit: a kept tab page reads its list again each time it comes back, a moment after
+        // the switch, so a cover or a title changed on the server shows without a restart.
+        .onChange(of: pageIsShown) { _, shown in
+            guard isTabRoot, shown else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(900))
+                guard pageIsShown, !isLoading else { return }
+                externalReloads &+= 1
+            }
         }
         .task(id: LoadTrigger(key: reloadKey, external: externalReloads)) {
             await loadItems()
@@ -1129,7 +1140,7 @@ struct FilteredGridView: View {
                 loadFailed = items.isEmpty
             case .replaced(let cacheable):
                 loadFailed = false
-                if items.map(\.originKey) != mergedGrid.items.map(\.originKey) { items = mergedGrid.items }
+                if items != mergedGrid.items { items = mergedGrid.items }
                 if cacheable, let scope = cacheScope, !isWatchFiltered, sort == defaultSort {
                     FilterCache.shared.setHomeFilterItems(mergedGrid.items, filterKey: scope.key, identity: scope.identity)
                 }
@@ -1217,7 +1228,7 @@ struct FilteredGridView: View {
                 let merged = isMerged
                     ? CombinedProviderMatch.mergePhases(phase1: phase1, phase2: cachedPhase2Items)
                     : ProviderMatchMerging.merge(phase1: phase1, phase2: cachedPhase2Items)
-                if items.map(\.originKey) != merged.map(\.originKey) { items = merged }
+                if items != merged { items = merged }
                 isLoading = false
                 return
             }
@@ -1236,7 +1247,7 @@ struct FilteredGridView: View {
         } else {
             // No smart filter (broadcast nets, genre/studio tiles): phase 1 is final. Skip the assignment on an unchanged id list (a wholesale replace re-diffs every cell, a reload flash), and keep appended pages when the user paginated (didPaginate; the old prefix heuristic broke on a page-1 server reorder).
             let pagedPastPhase1 = didPaginate && !items.isEmpty
-            if !pagedPastPhase1, items.map(\.originKey) != phase1.map(\.originKey) {
+            if !pagedPastPhase1, items != phase1 {
                 items = phase1
             }
             isLoading = false
@@ -1354,7 +1365,7 @@ struct FilteredGridView: View {
             isLoading = false
             return
         }
-        if items.map(\.originKey) != merged.map(\.originKey) {
+        if items != merged {
             items = merged
         }
         isLoading = false

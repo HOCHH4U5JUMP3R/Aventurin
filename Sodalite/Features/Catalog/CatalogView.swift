@@ -110,7 +110,13 @@ struct CatalogView: View {
             if !events.isEmpty { refreshDiscoverStatusesIfDue(dirty: true) }
         }
         // A kept tvOS tab page gets no second onAppear (BRW-204), a background round trip neither (Sodalite#117).
-        .onChange(of: pageIsShown) { _, _ in refreshDiscoverStatusesIfDue() }
+        .onChange(of: pageIsShown) { _, _ in
+            // Hackmanit: after the page switch has settled, not during its fade.
+            Task {
+                try? await Task.sleep(for: .milliseconds(700))
+                refreshDiscoverStatusesIfDue()
+            }
+        }
     }
 
     private func bodyStage2(_ content: some View) -> some View {
