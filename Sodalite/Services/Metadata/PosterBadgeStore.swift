@@ -163,6 +163,17 @@ final class DerivedRatingStore {
     /// Item id -> derived score; a nil value means "derived, and nothing rated".
     private var derived: [String: Double?] = [:]
     @ObservationIgnored private var sweeping = false
+    /// When each user's library was last swept. A sweep reads every episode on the server, so it
+    /// runs once and then at most every quarter of an hour, not on every visit of the tab.
+    @ObservationIgnored private var lastSweep: [String: Date] = [:]
+    private static let sweepInterval: TimeInterval = 15 * 60
+
+    /// A detail page's own fresh value, so the covers follow a rating without waiting for a sweep.
+    func record(_ value: Double?, for itemID: String) {
+        if derived[itemID].map({ !RatingAggregate.same($0, value) }) ?? true {
+            derived[itemID] = .some(value)
+        }
+    }
 
     /// The derived score for a show or season, `.none` when the sweep has not seen it.
     func rating(for itemID: String) -> Double?? {
@@ -173,8 +184,12 @@ final class DerivedRatingStore {
     /// time a grid asks, so a rating given on a detail page reaches the covers on the way back.
     func sweep(userID: String, library: LibraryBackend, items: ItemsBackend) async {
         guard !sweeping else { return }
+        if let last = lastSweep[userID], Date().timeIntervalSince(last) < Self.sweepInterval { return }
         sweeping = true
         defer { sweeping = false }
+        // The grid's own first page goes first; the sweep only fills in behind it.
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled else { return }
 
         guard let episodes = await fetchAll(.episode, userID: userID, library: library),
               let seasons = await fetchAll(.season, userID: userID, library: library) else { return }
@@ -208,6 +223,7 @@ final class DerivedRatingStore {
         }
 
         derived = result
+        lastSweep[userID] = Date()
         for write in writes {
             try? await items.setRating(userID: userID, itemID: write.id, rating: write.value)
         }
@@ -215,8 +231,12 @@ final class DerivedRatingStore {
 
     private func fetchAll(_ kind: MediaKind, userID: String, library: LibraryBackend) async -> [MediaItem]? {
         var all: [MediaItem] = []
-        let pageSize = 1000
+        // Small pages with a yield between them: each page is turned into items on the main actor,
+        // and a thousand at once was a visible hitch.
+        let pageSize = 300
         while true {
+            await Task.yield()
+            if Task.isCancelled { return nil }
             let query = MediaQuery(kinds: [kind],
                                    page: .offset(start: all.count, limit: pageSize),
                                    fields: .minimal)

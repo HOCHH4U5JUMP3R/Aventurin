@@ -775,6 +775,9 @@ final class PlayerViewModel {
     /// consumed only through `matching(item.id)`. The offer supplies `MediaSourceId` while the
     /// path carries `item.id`, and Jellyfin answers a crossed pair HTTP 400 (Sodalite#71).
     var cachedPlaybackInfo: PrefetchedPlaybackInfo?
+    /// Hackmanit: PlaybackInfo asked at the very start of a load, while the pre-roll lookup and the
+    /// upscaler's genre check run, instead of one after the other. Consumed by `resolveServerSource`.
+    @ObservationIgnored var earlyOfferTask: Task<PlaybackOffer?, Never>?
     let preferences: PlaybackPreferences
     /// Sodalite#46 per-title memory; nil in contexts that do not persist picks (live, previews).
     let trackMemory: TrackSelectionMemory?
@@ -1585,6 +1588,12 @@ final class PlayerViewModel {
                 return
             }
 
+            // Hackmanit: the round trips the load needs go out together rather than in a row.
+            startEarlyOfferIfUseful()
+            let upscaleTask = Task { [weak self] () -> UpscaleScaler in
+                await self?.upscaleScalerForLoad() ?? .automatic
+            }
+
             // Sodalite#244: the server's pre-rolls play first, on this engine; the movie load below
             // then reloads it in place.
             guard await playPrerollsIfDue() else {
@@ -1724,7 +1733,7 @@ final class PlayerViewModel {
                     track: stream, format: stream.codec ?? "srt")
             }
             externalEngineTrackIDs = externalSubs.mapping
-            let upscaleScaler = await upscaleScalerForLoad()
+            let upscaleScaler = await upscaleTask.value
             if Task.isCancelled || isTearingDown {
                 hostLoadActive = false
                 return
@@ -1911,6 +1920,24 @@ final class PlayerViewModel {
         if isTearingDown { throw CancellationError() }
     }
 
+    /// Starts the PlaybackInfo request the load will make, when nothing already answers it: no
+    /// prefetched offer for this item, no source or audio named for it, not a downloaded file.
+    private func startEarlyOfferIfUseful() {
+        earlyOfferTask = nil
+        guard localDownload == nil, pendingMediaSourceID == nil, pendingAudioStreamIndex == nil,
+              pendingLaunchTrackPick?.playbackInfoAudioIndex(pinnedSourceID: launchPinnedSourceID) == nil
+        else { return }
+        if let cached = cachedPlaybackInfo?.matching(item.id, quality: effectiveStreamingQuality),
+           !cached.sources.isEmpty { return }
+        let request = PlaybackRequest(
+            itemID: item.id, userID: userID,
+            capabilities: PlaybackCapabilities.aetherEngine(
+                maxStreamingBitrate: effectiveStreamingQuality.maxStreamingBitrate),
+            purpose: .stream, versionID: launchPinnedSourceID, audioTrack: nil)
+        let service = playbackService
+        earlyOfferTask = Task { try? await service.offer(request) }
+    }
+
     private func resolveServerSource(allowingPrefetch: Bool = true) async throws -> (source: OfferedSource, url: URL) {
         var offer: PlaybackOffer
         // A refusal is read against the route this load opens, never one an earlier load left.
@@ -1942,7 +1969,14 @@ final class PlayerViewModel {
            !cached.sources.isEmpty, switchSourceID == nil, pickedAudioIndex == nil {
             offer = cached
             offerIsKept = true
+        } else if allowingPrefetch, switchSourceID == nil, audioStreamIndex == nil,
+                  let early = earlyOfferTask, let fetched = await early.value, !fetched.sources.isEmpty {
+            // Asked at the start of this load with exactly this request, so it stands in for it.
+            earlyOfferTask = nil
+            try throwIfSuperseded()
+            offer = fetched
         } else {
+            earlyOfferTask = nil
             offer = try await playbackService.offer(request(versionID: pinnedSourceID, audioTrack: audioStreamIndex))
             try throwIfSuperseded()
         }
