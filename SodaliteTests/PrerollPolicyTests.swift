@@ -21,9 +21,11 @@ struct PrerollPolicyTests {
         #expect(due(resumeTicks: 0))
     }
 
-    @Test("Restart on a half-watched episode asks too")
-    func restartedEpisode() {
-        #expect(due(itemType: .episode, startFromBeginning: true, resumeTicks: 5_000_000_000))
+    @Test("Hackmanit: an episode never waits for pre-rolls, a restarted movie still asks")
+    func episodesSkip() {
+        #expect(!due(itemType: .episode, startFromBeginning: true, resumeTicks: 5_000_000_000))
+        #expect(!due(itemType: .episode))
+        #expect(due(startFromBeginning: true, resumeTicks: 5_000_000_000))
     }
 
     @Test("a resume never plays a pre-roll")

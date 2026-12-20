@@ -19,6 +19,19 @@ final class PlayerViewModel {
     // MARK: - UI State
 
     var isLoading = true
+    /// Hackmanit: a rebuffer after a seek or a short stall shows no spinner for its first moment, the
+    /// way Infuse keeps the frozen frame. Set once the grace ran out with the buffer still dry.
+    @ObservationIgnored var rebufferGraceElapsed = false
+    @ObservationIgnored var rebufferGraceTask: Task<Void, Never>?
+    /// Hackmanit: when this start began, for the "[Startup]" lines in the diagnostic log.
+    @ObservationIgnored var startupBegan: ContinuousClock.Instant?
+
+    /// Logs how long the start has taken so far, so a slow start shows where its seconds went.
+    func noteStartup(_ stage: String) {
+        guard let began = startupBegan else { return }
+        let ms = Int((ContinuousClock.now - began) / .milliseconds(1))
+        LogTap.shared.note("[Startup] \(stage) +\(ms) ms")
+    }
     /// The rebuild behind the spinner keeps the current picture mounted (an audio switch on the native
     /// path, AetherEngine#711), so the spinner sits on a scrim over it instead of on black. Decided when
     /// the spinner appears and left alone while it fades out, or the fade-out would run on black.
@@ -1514,6 +1527,8 @@ final class PlayerViewModel {
         guard !Task.isCancelled else { return }
         sessionGeneration += 1
         let loadGeneration = sessionGeneration
+        startupBegan = .now
+        noteStartup("begin \(item.kind)")
         isTearingDown = false
         didStopPlayback = false
         // Music holds the same engine; it is told before the load, not left to infer it from a backend
@@ -1613,6 +1628,7 @@ final class PlayerViewModel {
                 hostLoadActive = false
                 return
             }
+            noteStartup("prerolls done")
 
             let source: MediaVersion
             let url: URL
@@ -1637,6 +1653,7 @@ final class PlayerViewModel {
                 LogTap.shared.note("[Downloads] playing \(item.id) from the device (\(local.manifest.route.rawValue))")
             } else {
                 let resolved = try await resolveServerSource()
+                noteStartup("source resolved (\(activePlayMethod))")
                 source = resolved.source.version
                 url = resolved.url
                 localSubtitleMethod = nil
@@ -1747,6 +1764,7 @@ final class PlayerViewModel {
             }
             externalEngineTrackIDs = externalSubs.mapping
             let upscaleScaler = await upscaleTask.value
+            noteStartup("engine.load starts")
             if Task.isCancelled || isTearingDown {
                 hostLoadActive = false
                 return
@@ -1801,6 +1819,7 @@ final class PlayerViewModel {
                 audioSourceStreamIndex: rememberedAudioIndex.map { Int32($0) }
             )
 
+            noteStartup("engine.load returned (\(player.playbackBackend))")
             // Teardown can land between load() returning and observation wiring (back-press just as the
             // asset opened); stop the engine we just started so nothing plays behind a dismissed player.
             if Task.isCancelled || isTearingDown {
@@ -2297,6 +2316,9 @@ final class PlayerViewModel {
         rebuildKeepsPictureRequested = true
     }
 
+    /// How long a mid-stream rebuffer runs before the spinner shows.
+    static let rebufferSpinnerGrace: Duration = .milliseconds(1500)
+
     func recomputeLoadingIndicator() {
         let wantsSpinner = PlayerLoadingIndicator.showsSpinner(hostLoadActive: hostLoadActive,
                                                                phase: player.playbackPhase,
@@ -2313,6 +2335,28 @@ final class PlayerViewModel {
                 }
             }
             return
+        }
+        // Hackmanit: a mid-stream rebuffer (after a seek, a short dip) keeps the frozen picture and
+        // raises the spinner only if it lasts past the grace, and then over that picture, not black.
+        let midStreamRebuffer = wantsSpinner && !hostLoadActive && !isLiveSession && hasStartedPlaying
+        if midStreamRebuffer {
+            if !isLoading && !rebufferGraceElapsed {
+                if rebufferGraceTask == nil {
+                    rebufferGraceTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: Self.rebufferSpinnerGrace)
+                        guard let self, !Task.isCancelled else { return }
+                        self.rebufferGraceTask = nil
+                        self.rebufferGraceElapsed = true
+                        self.recomputeLoadingIndicator()
+                    }
+                }
+                return
+            }
+            if !isLoading { rebuildKeepsPictureRequested = true }
+        } else {
+            rebufferGraceTask?.cancel()
+            rebufferGraceTask = nil
+            rebufferGraceElapsed = false
         }
         if hostLoadActive { rebuildKeepsPictureRequested = false }
         if wantsSpinner && !isLoading {
@@ -2346,6 +2390,10 @@ final class PlayerViewModel {
                 case .playing:
                     self.noteEngineStateWhileHeld(state)
                     let firstPlay = !self.hasStartedPlaying
+                    if firstPlay {
+                        self.noteStartup("first frame")
+                        self.startupBegan = nil
+                    }
                     self.hasStartedPlaying = true
                     self.isPlaying = true
                     // The presented size is known now, which a picked ratio needs.
@@ -4077,7 +4125,7 @@ final class PlayerViewModel {
     /// the skip pill, and fires the opt-in auto-skips.
     func updateSkipSegmentVisibility(time: Double) {
         let resolved = SkipSegmentResolver.active(
-            intro: introSegment, recap: recapSegment, commercials: commercialSegments, time: time
+            intro: introSegment ?? chapterIntroSegment, recap: recapSegment, commercials: commercialSegments, time: time
         )
 
         // Skip-lockout: a stale pre-seek tick still inside the segment we just skipped must not revive
@@ -4168,6 +4216,28 @@ final class PlayerViewModel {
         } else {
             Task { [weak self] in await self?.seekItem(to: seg.endSeconds, exact: true) }
         }
+    }
+
+    /// Hackmanit: without a marker from the server, a chapter named like an opening stands in for it,
+    /// as Infuse does ("Intro", "Opening", "OP", "Vorspann"). It ends where the next chapter starts.
+    var chapterIntroSegment: Range<Duration>? {
+        Self.chapterIntro(chapters: chapters)
+    }
+
+    nonisolated static func chapterIntro(chapters: [Chapter]) -> Range<Duration>? {
+        let names: Set<String> = ["intro", "opening", "op", "vorspann", "opening credits", "opening theme",
+                                  "theme song", "titelsequenz", "titelsong"]
+        for (index, chapter) in chapters.enumerated() where index + 1 < chapters.count {
+            let name = (chapter.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ")
+            guard names.contains(words) || words.hasPrefix("opening") || words.hasPrefix("intro ") else { continue }
+            let end = chapters[index + 1].start
+            // Openings run a few minutes at most; a "chapter 2" that starts 20 minutes in is not one.
+            guard end > chapter.start, end - chapter.start <= .seconds(240) else { continue }
+            return chapter.start..<end
+        }
+        return nil
     }
 
     /// Fetch intro + outro + recap markers and commercial breaks once on startup. Safe if the server lacks the endpoint
