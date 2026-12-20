@@ -39,7 +39,7 @@ nonisolated final class PictureAreaCache: @unchecked Sendable {
     init(fileURL: URL, capacity: Int = 2000, writesAsynchronously: Bool = false) {
         self.fileURL = fileURL
         self.capacity = max(1, capacity)
-        writeQueue = writesAsynchronously ? DispatchQueue(label: "de.superuser404.Aventurin.picture-areas", qos: .utility) : nil
+        writeQueue = writesAsynchronously ? DispatchQueue(label: "de.sirphil.Aventurin.picture-areas", qos: .utility) : nil
         // Decode up front on the queue, so the first read on the main thread finds it loaded.
         writeQueue?.async { [self] in
             lock.lock()

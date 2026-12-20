@@ -7352,23 +7352,18 @@
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
 					58F0D943E445E3EC2FE13CAC = {
-						DevelopmentTeam = 4NY63S72W9;
 						ProvisioningStyle = Automatic;
 					};
 					94972BCE86A14BA44C9BEC82 = {
-						DevelopmentTeam = 4NY63S72W9;
 						ProvisioningStyle = Automatic;
 					};
 					B1E19BBACC1B5C375942F81B = {
-						DevelopmentTeam = 4NY63S72W9;
 						ProvisioningStyle = Automatic;
 					};
 					BA07C4466EA4A33752DF11E1 = {
-						DevelopmentTeam = 4NY63S72W9;
 						ProvisioningStyle = Automatic;
 					};
 					F1ACC8D9ACD0C609C99D31C7 = {
-						DevelopmentTeam = 4NY63S72W9;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -10881,7 +10876,7 @@
 				);
 				LM_SKIP_METADATA_EXTRACTION = YES;
 				OTHER_LDFLAGS = "-e _NSExtensionMain";
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin.TopShelf;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin.TopShelf;
 				PRODUCT_NAME = AventurinTopShelf;
 				SDKROOT = appletvos;
 				SKIP_INSTALL = YES;
@@ -10904,7 +10899,7 @@
 				);
 				LM_SKIP_METADATA_EXTRACTION = YES;
 				OTHER_LDFLAGS = "-e _NSExtensionMain";
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin.TopShelf;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin.TopShelf;
 				PRODUCT_NAME = AventurinTopShelf;
 				SDKROOT = appletvos;
 				SKIP_INSTALL = YES;
@@ -10923,7 +10918,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.AventurinTests;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.AventurinTests;
 				PRODUCT_NAME = AventurinTests;
 				SDKROOT = appletvos;
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -10951,7 +10946,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin;
 				PRODUCT_NAME = Aventurin;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -10976,7 +10971,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin;
 				PRODUCT_NAME = Aventurin;
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = macosx;
@@ -10999,7 +10994,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin;
 				PRODUCT_NAME = Aventurin;
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = macosx;
@@ -11024,7 +11019,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin;
 				PRODUCT_NAME = Aventurin;
 				SDKROOT = appletvos;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -11072,7 +11067,7 @@
 				CURRENT_PROJECT_VERSION = 17;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = 4NY63S72W9;
+				DEVELOPMENT_TEAM = "";
 				DISABLE_DIAMOND_PROBLEM_DIAGNOSTIC = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -11130,7 +11125,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin;
 				PRODUCT_NAME = Aventurin;
 				SDKROOT = appletvos;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -11147,7 +11142,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.AventurinTests;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.AventurinTests;
 				PRODUCT_NAME = AventurinTests;
 				SDKROOT = appletvos;
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -11177,7 +11172,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = de.superuser404.Aventurin;
+				PRODUCT_BUNDLE_IDENTIFIER = de.sirphil.Aventurin;
 				PRODUCT_NAME = Aventurin;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -11225,7 +11220,7 @@
 				CURRENT_PROJECT_VERSION = 17;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = 4NY63S72W9;
+				DEVELOPMENT_TEAM = "";
 				DISABLE_DIAMOND_PROBLEM_DIAGNOSTIC = YES;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

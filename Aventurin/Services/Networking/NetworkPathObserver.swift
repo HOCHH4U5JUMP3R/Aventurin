@@ -31,7 +31,7 @@ final class NetworkPathObserver {
                 self?.pathDidUpdate()
             }
         }
-        monitor.start(queue: DispatchQueue(label: "de.superuser404.Aventurin.pathMonitor"))
+        monitor.start(queue: DispatchQueue(label: "de.sirphil.Aventurin.pathMonitor"))
     }
 
     func stop() {

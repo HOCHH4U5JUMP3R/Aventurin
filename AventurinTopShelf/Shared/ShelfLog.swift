@@ -19,7 +19,7 @@ nonisolated struct ShelfLog: Sendable {
 
     init(category: String) {
         self.category = category
-        logger = Logger(subsystem: "de.superuser404.Aventurin.TopShelf", category: category)
+        logger = Logger(subsystem: "de.sirphil.Aventurin.TopShelf", category: category)
     }
 
     func info(_ message: String) {

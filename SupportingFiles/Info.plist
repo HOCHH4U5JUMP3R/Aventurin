@@ -60,15 +60,15 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>de.superuser404.Aventurin.pendingRequestsRefresh</string>
-		<string>de.superuser404.Aventurin.myRequestsRefresh</string>
-		<string>de.superuser404.Aventurin.downloads.progress</string>
+		<string>de.sirphil.Aventurin.pendingRequestsRefresh</string>
+		<string>de.sirphil.Aventurin.myRequestsRefresh</string>
+		<string>de.sirphil.Aventurin.downloads.progress</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>de.superuser404.Aventurin</string>
+			<string>de.sirphil.Aventurin</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>aventurin</string>

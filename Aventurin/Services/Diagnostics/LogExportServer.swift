@@ -41,12 +41,12 @@ nonisolated final class LogExportServer: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let acceptQueue = DispatchQueue(label: "de.superuser404.aventurin.logexport.accept")
-    private let workQueue = DispatchQueue(label: "de.superuser404.aventurin.logexport.work", attributes: .concurrent)
+    private let acceptQueue = DispatchQueue(label: "de.sirphil.aventurin.logexport.accept")
+    private let workQueue = DispatchQueue(label: "de.sirphil.aventurin.logexport.work", attributes: .concurrent)
     /// The deadline gets a queue of its own. The accept queue is serial and its loop is parked inside a
     /// blocking `accept()` for the whole life of the export, so a timer scheduled there never runs and
     /// the link would outlive its own countdown. Caught by `expiresOnItsOwn`, not by reading the code.
-    private let expiryQueue = DispatchQueue(label: "de.superuser404.aventurin.logexport.expiry")
+    private let expiryQueue = DispatchQueue(label: "de.sirphil.aventurin.logexport.expiry")
 
     /// A browser opens a handful of connections for the page and the download. More than this at once
     /// is a peer holding workers, and the export only has to serve one person (audit DIAG-7).

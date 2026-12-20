@@ -12,11 +12,11 @@ test_target = project.new_target(:unit_test_bundle, 'AventurinTests', :tvos, '26
 
 settings = {
   'GENERATE_INFOPLIST_FILE' => 'YES',
-  'PRODUCT_BUNDLE_IDENTIFIER' => 'de.superuser404.AventurinTests',
+  'PRODUCT_BUNDLE_IDENTIFIER' => 'de.sirphil.AventurinTests',
   'PRODUCT_NAME' => '$(TARGET_NAME)',
   'TEST_HOST' => '$(BUILT_PRODUCTS_DIR)/Aventurin.app/Aventurin',
   'BUNDLE_LOADER' => '$(TEST_HOST)',
-  'DEVELOPMENT_TEAM' => '4NY63S72W9',
+  'DEVELOPMENT_TEAM' => '',
   'TVOS_DEPLOYMENT_TARGET' => '26.0',
   'TARGETED_DEVICE_FAMILY' => '3',
   'SDKROOT' => 'appletvos',

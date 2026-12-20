@@ -1,6 +1,6 @@
 name: Aventurin
 options:
-  bundleIdPrefix: de.superuser404
+  bundleIdPrefix: de.sirphil
   deploymentTarget:
     tvOS: "26.0"
     iOS: "26.0"
@@ -26,7 +26,8 @@ settings:
     # default (NO) applies and Xcode keeps offering to "fix" it in the UI, which would only
     # write into the generated project and be lost on the next generate.
     DEAD_CODE_STRIPPING: YES
-    DEVELOPMENT_TEAM: 4NY63S72W9
+    # Your Apple Developer Team ID goes here once the account exists; empty lets Xcode pick a team.
+    DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "Apple Development"
     SWIFT_APPROACHABLE_CONCURRENCY: YES
@@ -52,7 +53,7 @@ settingGroups:
     INFOPLIST_FILE: SupportingFiles/Info.plist
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
-    PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Aventurin
+    PRODUCT_BUNDLE_IDENTIFIER: de.sirphil.Aventurin
     PRODUCT_NAME: Aventurin
     CODE_SIGN_ENTITLEMENTS: SupportingFiles/Aventurin.entitlements
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -173,7 +174,7 @@ targets:
         INFOPLIST_FILE: SupportingFiles/AventurinTopShelf-Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_OUTPUT_FORMAT: binary
-        PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Aventurin.TopShelf
+        PRODUCT_BUNDLE_IDENTIFIER: de.sirphil.Aventurin.TopShelf
         PRODUCT_NAME: AventurinTopShelf
         CODE_SIGN_ENTITLEMENTS: SupportingFiles/AventurinTopShelf.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
