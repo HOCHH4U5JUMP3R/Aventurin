@@ -40,6 +40,10 @@ struct TopBarShell<Content: View>: View {
     /// Where the arriving page comes from, see `ShellPageSwitch`.
     @State private var switchDirection: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Hackmanit: the selection waiting for focus to rest on its tab. Walking the bar used to select,
+    /// build and load every page it passed (Films, Series, Catalog on the way to Settings), and the
+    /// page actually wanted then queued behind all of them.
+    @State private var pendingSelection: Task<Void, Never>?
 
     private var selectedHidesChrome: Bool { chromeHidden[selectedTab] ?? false }
 
@@ -81,9 +85,15 @@ struct TopBarShell<Content: View>: View {
         }
         .onChange(of: focus) { _, newValue in
             focusIsInBar = newValue != nil
-            // Focus selects, as it did in the system bar.
+            pendingSelection?.cancel()
+            pendingSelection = nil
+            // Focus selects, as it did in the system bar, once it rests on the tab for a moment.
             if case .item(let tab) = newValue, tab != selectedTab {
-                selectedTab = tab
+                pendingSelection = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard !Task.isCancelled, focus == .item(tab) else { return }
+                    selectedTab = tab
+                }
             }
         }
         // Menu is ours only while the bar is on screen and there is a step left in the chain; on the
@@ -147,6 +157,10 @@ struct TopBarShell<Content: View>: View {
                     barIsFocused: focusIsInBar,
                     focus: $focus,
                     onClick: {
+                        // A click selects at once, even before the rest delay ran out.
+                        pendingSelection?.cancel()
+                        pendingSelection = nil
+                        if selectedTab != tab { selectedTab = tab }
                         // A click hands focus to the page under it. Clearing the binding alone left
                         // focus on the tab (measured); a reset in the shell's scope lands on the
                         // page that prefers default focus, which is the selected one.
