@@ -587,6 +587,17 @@ struct FilteredGridView: View {
         }
         // Hackmanit: a kept tab page reads its list again each time it comes back, a moment after
         // the switch, so a cover or a title changed on the server shows without a restart.
+        // Hackmanit: back from a detail page the list is read again, so a cover changed there (or
+        // on the server meanwhile) shows on the card at once. The detail page is a cover, not a
+        // push, so nothing else re-runs the load.
+        .onChange(of: selectedItem == nil) { _, closed in
+            guard closed else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(400))
+                guard selectedItem == nil, !isLoading else { return }
+                externalReloads &+= 1
+            }
+        }
         .onChange(of: pageIsShown) { _, shown in
             guard isTabRoot, shown else { return }
             Task { @MainActor in
