@@ -1116,11 +1116,12 @@ private struct ErrorActionButton: View {
 #if os(tvOS)
 // MARK: - Swipe-down panel (Aventurin, arranged after Infuse)
 
-/// "Swipe down for info" at the top centre, level with the title and the clock.
+/// "Swipe down for info" at the top centre, at the screen's top edge above the title.
 private struct PlayerInfoPanelHint: View {
     var body: some View {
         VStack {
-            VStack(spacing: 2) {
+            // One line, so it ends above the title row, which starts 60 pt from the top.
+            HStack(spacing: 8) {
                 Text(String(localized: "player.info.hint", defaultValue: "Swipe down for info"))
                     .font(.caption)
                     .fontWeight(.medium)
@@ -1128,10 +1129,12 @@ private struct PlayerInfoPanelHint: View {
                     .font(.caption)
             }
             .foregroundStyle(.white.opacity(0.7))
-            .padding(.top, 48)
+            // At the very top edge, above the title row instead of on it.
+            .padding(.top, 14)
             Spacer()
         }
         .frame(maxWidth: .infinity)
+        .ignoresSafeArea(edges: .top)
         .allowsHitTesting(false)
     }
 }
