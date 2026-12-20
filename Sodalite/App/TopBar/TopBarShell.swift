@@ -165,9 +165,8 @@ struct TopBarShell<Content: View>: View {
             .prefersDefaultFocus(isSelected, in: shellFocus)
     }
 
-    private var slideDistance: CGFloat {
-        reduceMotion ? 0 : TopBarMetrics.pageSlide
-    }
+    /// Hackmanit: pages cross-fade in place. Sliding them offset every kept page on each switch.
+    private var slideDistance: CGFloat { 0 }
 
     private var bar: some View {
         HStack(spacing: TopBarMetrics.itemSpacing) {
