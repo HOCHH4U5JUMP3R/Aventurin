@@ -385,6 +385,42 @@
         }
       }
     },
+    "server.waking.body" : {
+      "comment" : "Wake-on-LAN: status body",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Weckruf an den Server ist raus. Bis er antwortet, dauert es meist bis zu einer Minute."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The server was sent a wake-up. This usually takes up to a minute."
+          }
+        }
+      }
+    },
+    "server.waking.title" : {
+      "comment" : "Wake-on-LAN: status while waking, %@ is the server",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ wird aufgeweckt …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waking up %@ …"
+          }
+        }
+      }
+    },
     "settings.appearance.coverTitles" : {
       "comment" : "Appearance toggle: title and year under covers",
       "extractionState" : "manual",
@@ -417,6 +453,96 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the title and year under film and show covers. Off shows the covers alone."
+          }
+        }
+      }
+    },
+    "settings.wol.footer" : {
+      "comment" : "Wake-on-LAN: section footer",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die MAC-Adresse ist die der Netzwerkkarte des Servers. Wake-on-LAN muss im BIOS und im Betriebssystem des Servers aktiviert sein, und das Gerät muss im selben Netzwerk sein."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The MAC address is the one of the server's network card. Wake-on-LAN has to be enabled in the server's firmware and operating system, and this device has to be on the same network."
+          }
+        }
+      }
+    },
+    "settings.wol.mac.placeholder" : {
+      "comment" : "Wake-on-LAN: MAC field placeholder",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MAC-Adresse, z. B. AA:BB:CC:DD:EE:FF"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MAC address, e.g. AA:BB:CC:DD:EE:FF"
+          }
+        }
+      }
+    },
+    "settings.wol.section" : {
+      "comment" : "Wake-on-LAN: settings section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wake-on-LAN"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wake-on-LAN"
+          }
+        }
+      }
+    },
+    "settings.wol.toggle" : {
+      "comment" : "Wake-on-LAN: per-server switch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server aufwecken"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wake server"
+          }
+        }
+      }
+    },
+    "settings.wol.toggle.subtitle" : {
+      "comment" : "Wake-on-LAN: switch subtitle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weckt den Server per Magic Packet, wenn er nicht antwortet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wakes the server with a magic packet when it does not answer."
           }
         }
       }
