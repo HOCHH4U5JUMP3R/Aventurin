@@ -226,6 +226,15 @@ struct AppearanceSettingsView: View {
                                set: { appearance.showCriticRating = $0 })
             )
 
+            // Hackmanit: title and year under the covers, or the covers alone.
+            boolRow(
+                icon: "textformat",
+                title: "settings.appearance.coverTitles",
+                subtitle: "settings.appearance.coverTitles.subtitle",
+                value: Binding(get: { appearance.showCoverTitles },
+                               set: { appearance.showCoverTitles = $0 })
+            )
+
             // Hackmanit: the series page's season shelf, covers or names.
             boolRow(
                 icon: "rectangle.stack",

@@ -207,6 +207,26 @@ struct SeriesDetailView: View {
 
     /// `fromPlayButton` preserves the focus-restoration origin flag the trigger sites set. Play starts
     /// the version the page shows; the picker is the version button's job now (Sodalite#139).
+    /// Hackmanit: a started episode asks how to play, instead of a Restart button beside Play.
+    @State private var resumeQuestion: ResumeQuestion?
+
+    struct ResumeQuestion: Identifiable {
+        let episode: MediaItem
+        let position: Duration
+        let fromPlayButton: Bool
+        var id: String { episode.id }
+    }
+
+    /// Play for a card or the Play button: straight away from zero, or the question once started.
+    private func playAsking(_ episode: MediaItem, fromPlayButton: Bool) {
+        let position = viewModel?.effectiveState(of: episode).position ?? .zero
+        guard position > .zero else {
+            requestPlay(episode, fromBeginning: false, fromPlayButton: fromPlayButton)
+            return
+        }
+        resumeQuestion = ResumeQuestion(episode: episode, position: position, fromPlayButton: fromPlayButton)
+    }
+
     private func requestPlay(_ episode: MediaItem, fromBeginning: Bool, fromPlayButton: Bool) {
         // Ordinary play is never a shuffle queue; drop any queue a prior
         // shuffle launch left behind so the launcher reuses single-item play.
@@ -659,6 +679,21 @@ struct SeriesDetailView: View {
                 ),
                 isPresented: $isPresentingMoreDetails
             )
+        }
+        .confirmationDialog(
+            resumeQuestion.map { dependencies.spoilerPolicy(userID: appState.activeUser?.id).displayName(of: $0.episode) } ?? "",
+            isPresented: Binding(get: { resumeQuestion != nil }, set: { if !$0 { resumeQuestion = nil } }),
+            titleVisibility: .visible,
+            presenting: resumeQuestion
+        ) { question in
+            Button(String(format: String(localized: "detail.resumeFrom", defaultValue: "Resume from %@"),
+                          question.position.inSeconds.clockDisplay())) {
+                requestPlay(question.episode, fromBeginning: false, fromPlayButton: question.fromPlayButton)
+            }
+            Button(String(localized: "detail.playFromBeginning", defaultValue: "From the beginning")) {
+                requestPlay(question.episode, fromBeginning: true, fromPlayButton: question.fromPlayButton)
+            }
+            Button("common.cancel", role: .cancel) {}
         }
         .alert(
             viewModel?.isPlayed == true
@@ -1311,19 +1346,14 @@ struct SeriesDetailView: View {
         }
     }
 
-    /// Trailer where the show has one, else Restart for a started episode, else Shuffle.
+    /// Trailer where the show has one, else Shuffle. A started episode asks on Play instead of
+    /// trading this button for Restart (Hackmanit).
     @ViewBuilder
     private func infuseSecondButton(vm: DetailViewModel) -> some View {
         if !isShowingEpisode && vm.hasTrailer {
             InfuseActionButton(systemImage: "play.rectangle", title: "detail.trailer") { jumpToTrailers(vm: vm) }
                 .focused($focusedAction, equals: .trailer)
                 .focusSuppressed(synopsisFocused || shelvesHaveFocus)
-        } else if let target = playTarget(vm: vm), vm.effectiveState(of: target).position > .zero {
-            InfuseActionButton(systemImage: "arrow.counterclockwise", title: "detail.replay") {
-                requestPlay(target, fromBeginning: true, fromPlayButton: true)
-            }
-            .focused($focusedAction, equals: .replay)
-            .focusSuppressed(synopsisFocused || shelvesHaveFocus)
         } else if !isShowingEpisode {
             InfuseActionButton(systemImage: "shuffle", title: "action.shuffle", isLoading: isShuffleLoading) {
                 shuffleSeries(vm: vm)
@@ -1339,7 +1369,7 @@ struct SeriesDetailView: View {
 
     private func pressPlay(vm: DetailViewModel, episode: MediaItem? = nil) {
         if let ep = episode ?? playTarget(vm: vm) {
-            requestPlay(ep, fromBeginning: false, fromPlayButton: true)
+            playAsking(ep, fromPlayButton: true)
         } else {
             pendingPlayRequest = true
         }
@@ -2647,7 +2677,7 @@ struct SeriesDetailView: View {
                             ForEach(vm.episodes) { episode in
                                 VStack(alignment: .leading, spacing: 10) {
                                     Button {
-                                        requestPlay(episode, fromBeginning: false, fromPlayButton: false)
+                                        playAsking(episode, fromPlayButton: false)
                                     } label: {
                                         episodeCard(episode, vm: vm, playTargetID: playTargetID,
                                                     isMarked: !isPhonePortrait && focusedEpisodeID == nil && episode.id == entryID)
