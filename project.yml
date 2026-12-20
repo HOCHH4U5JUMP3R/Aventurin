@@ -1,4 +1,4 @@
-name: Sodalite
+name: Aventurin
 options:
   bundleIdPrefix: de.superuser404
   deploymentTarget:
@@ -14,7 +14,7 @@ settings:
   base:
     MARKETING_VERSION: "1.2.0"
     CURRENT_PROJECT_VERSION: "17"
-    # Hackmanit: Swift 5 language mode with every Swift 6 feature switched on, so the code means
+    # Aventurin: Swift 5 language mode with every Swift 6 feature switched on, so the code means
     # exactly what it does in Swift 6 but the compiler's data-race checks report as warnings
     # instead of errors. Xcode 26.2's compiler flags code as racy ("Sending 'self' risks causing
     # data races") that Xcode 27, which upstream builds with, accepts. Back to "6.0" (and drop
@@ -53,8 +53,8 @@ settingGroups:
     GENERATE_INFOPLIST_FILE: YES
     INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
     PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite
-    PRODUCT_NAME: Sodalite
-    CODE_SIGN_ENTITLEMENTS: SupportingFiles/Sodalite.entitlements
+    PRODUCT_NAME: Aventurin
+    CODE_SIGN_ENTITLEMENTS: SupportingFiles/Aventurin.entitlements
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 packages:
   AetherEngine:
@@ -67,18 +67,18 @@ packages:
     url: https://github.com/mihai8804858/swift-ass-renderer
     version: 1.3.2
 targets:
-  Sodalite-tvOS:
+  Aventurin-tvOS:
     type: application
     platform: tvOS
     sources:
-      - path: Sodalite
+      - path: Aventurin
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/macOS/**"
-      # Pure helpers the extension shares with the app (and, via @testable, with SodaliteTests).
+      # Pure helpers the extension shares with the app (and, via @testable, with AventurinTests).
       # Compiled here rather than added to the test target: a second JellyfinItem in the test
       # module would make every unqualified use ambiguous.
-      - path: SodaliteTopShelf/Shared
+      - path: AventurinTopShelf/Shared
     settings:
       groups:
         - app
@@ -99,16 +99,16 @@ targets:
     dependencies:
       - package: AetherEngine
       - package: SwiftAssRenderer
-      - target: SodaliteTopShelf
-  Sodalite-iOS:
+      - target: AventurinTopShelf
+  Aventurin-iOS:
     type: application
     platform: iOS
     sources:
-      - path: Sodalite
+      - path: Aventurin
         excludes:
           - "Platforms/tvOS/**"
           - "Platforms/macOS/**"
-      - path: SodaliteTopShelf/Shared
+      - path: AventurinTopShelf/Shared
     settings:
       groups:
         - app
@@ -129,22 +129,22 @@ targets:
     dependencies:
       - package: AetherEngine
       - package: SwiftAssRenderer
-  Sodalite-macOS:
+  Aventurin-macOS:
     type: application
     platform: macOS
     sources:
-      - path: Sodalite
+      - path: Aventurin
         excludes:
           - "Platforms/iOS/**"
           - "Platforms/tvOS/**"
-      - path: Sodalite/Platforms/iOS/AppIcon.icon
-      - path: SodaliteTopShelf/Shared
+      - path: Aventurin/Platforms/iOS/AppIcon.icon
+      - path: AventurinTopShelf/Shared
     settings:
       groups:
         - app
       base:
         INFOPLIST_FILE: SupportingFiles/Info-macOS.plist
-        CODE_SIGN_ENTITLEMENTS: SupportingFiles/Sodalite-macOS.entitlements
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/Aventurin-macOS.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         COMBINE_HIDPI_IMAGES: YES
@@ -161,52 +161,52 @@ targets:
     dependencies:
       - package: AetherEngine
       - package: SwiftAssRenderer
-  SodaliteTopShelf:
+  AventurinTopShelf:
     type: com.apple.product-type.tv-app-extension
     platform: tvOS
     sources:
-      - path: SodaliteTopShelf
+      - path: AventurinTopShelf
       # One file from the app, so the mirror's reader and writer share the backend names.
-      - path: Sodalite/Domain/BackendKind.swift
+      - path: Aventurin/Domain/BackendKind.swift
     settings:
       base:
-        INFOPLIST_FILE: SupportingFiles/SodaliteTopShelf-Info.plist
+        INFOPLIST_FILE: SupportingFiles/AventurinTopShelf-Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_OUTPUT_FORMAT: binary
         PRODUCT_BUNDLE_IDENTIFIER: de.superuser404.Sodalite.TopShelf
-        PRODUCT_NAME: SodaliteTopShelf
-        CODE_SIGN_ENTITLEMENTS: SupportingFiles/SodaliteTopShelf.entitlements
+        PRODUCT_NAME: AventurinTopShelf
+        CODE_SIGN_ENTITLEMENTS: SupportingFiles/AventurinTopShelf.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         LM_SKIP_METADATA_EXTRACTION: YES
         OTHER_LDFLAGS: -e _NSExtensionMain
         TARGETED_DEVICE_FAMILY: "3"
-  SodaliteTests:
+  AventurinTests:
     type: bundle.unit-test
     platform: tvOS
     sources:
-      - path: SodaliteTests
+      - path: AventurinTests
     settings:
       base:
-        PRODUCT_NAME: SodaliteTests
+        PRODUCT_NAME: AventurinTests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_EMIT_LOC_STRINGS: NO
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Sodalite.app/Sodalite
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Aventurin.app/Aventurin
         BUNDLE_LOADER: $(TEST_HOST)
     dependencies:
-      - target: Sodalite-tvOS
+      - target: Aventurin-tvOS
 schemes:
-  Sodalite-tvOS:
+  Aventurin-tvOS:
     build:
       targets:
-        Sodalite-tvOS: all
+        Aventurin-tvOS: all
     test:
       targets:
-        - SodaliteTests
-  Sodalite-iOS:
+        - AventurinTests
+  Aventurin-iOS:
     build:
       targets:
-        Sodalite-iOS: all
-  Sodalite-macOS:
+        Aventurin-iOS: all
+  Aventurin-macOS:
     build:
       targets:
-        Sodalite-macOS: all
+        Aventurin-macOS: all

@@ -22,8 +22,8 @@ ENGINE_API="https://api.github.com/repos/superuser404notfound/AetherEngine/commi
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT_YML="$PROJECT_DIR/project.yml"
-RESOLVED="$PROJECT_DIR/Sodalite.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-PBXPROJ="$PROJECT_DIR/Sodalite.xcodeproj/project.pbxproj"
+RESOLVED="$PROJECT_DIR/Aventurin.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+PBXPROJ="$PROJECT_DIR/Aventurin.xcodeproj/project.pbxproj"
 
 if [ ! -f "$PROJECT_YML" ]; then
     echo "❌ project.yml not found at $PROJECT_YML"
@@ -93,11 +93,11 @@ sed -i '' "s/revision: $CURRENT_SHA/revision: $LATEST_SHA/" "$PROJECT_YML"
 
 # Cascade transitive deps. AetherEngine's own Package.resolved pins
 # FFmpegBuild to a specific commit; if the engine bumped that pin (new
-# muxer, new decoder, new option default) we need Sodalite to follow.
+# muxer, new decoder, new option default) we need Aventurin to follow.
 # xcodebuild -resolvePackageDependencies alone won't pull a newer
 # transitive SHA because the existing pin is treated as authoritative.
 # Pull the engine's Package.resolved over raw.githubusercontent.com and
-# match each transitive's pin against Sodalite's; rewrite mismatches.
+# match each transitive's pin against Aventurin's; rewrite mismatches.
 TRANSITIVE_DEPS=("ffmpegbuild")
 for DEP in "${TRANSITIVE_DEPS[@]}"; do
     ENGINE_DEP_SHA=$(curl -sf "https://raw.githubusercontent.com/superuser404notfound/AetherEngine/$LATEST_SHA/Package.resolved" 2>/dev/null | python3 -c "
@@ -113,7 +113,7 @@ except Exception:
 ")
     if [ -z "$ENGINE_DEP_SHA" ]; then continue; fi
 
-    SODALITE_DEP_SHA=$(python3 -c "
+    AVENTURIN_DEP_SHA=$(python3 -c "
 import json, sys
 with open('$RESOLVED') as f:
     data = json.load(f)
@@ -122,20 +122,20 @@ for pin in data['pins']:
         print(pin['state']['revision'])
         break
 ")
-    if [ "$ENGINE_DEP_SHA" != "$SODALITE_DEP_SHA" ] && [ -n "$SODALITE_DEP_SHA" ]; then
-        echo "  ↳ transitive bump: $DEP ${SODALITE_DEP_SHA:0:7} → ${ENGINE_DEP_SHA:0:7}"
-        sed -i '' "s/$SODALITE_DEP_SHA/$ENGINE_DEP_SHA/" "$RESOLVED"
+    if [ "$ENGINE_DEP_SHA" != "$AVENTURIN_DEP_SHA" ] && [ -n "$AVENTURIN_DEP_SHA" ]; then
+        echo "  ↳ transitive bump: $DEP ${AVENTURIN_DEP_SHA:0:7} → ${ENGINE_DEP_SHA:0:7}"
+        sed -i '' "s/$AVENTURIN_DEP_SHA/$ENGINE_DEP_SHA/" "$RESOLVED"
     fi
 done
 
 cd "$PROJECT_DIR"
 
 echo "→ Resolving packages…"
-xcodebuild -project Sodalite.xcodeproj \
+xcodebuild -project Aventurin.xcodeproj \
     -resolvePackageDependencies > /dev/null
 
 # Stage the three files a bump actually changes, never the whole .xcodeproj.
-# `git add Sodalite.xcodeproj` swept up whatever else was dirty in there, and the
+# `git add Aventurin.xcodeproj` swept up whatever else was dirty in there, and the
 # shared schemes always are: Xcode rewrites them on open (scheme version 1.3, the
 # product name for BuildableName), XcodeGen writes them back the other way, and
 # eight bump commits in the history carry that ping-pong instead of a dependency

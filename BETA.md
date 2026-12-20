@@ -1,10 +1,10 @@
-# Sodalite Beta, for testers
+# Aventurin Beta, for testers
 
-Thanks for testing Sodalite. This page tells you how to get the build, what to look at, and how to report what you find.
+Thanks for testing Aventurin. This page tells you how to get the build, what to look at, and how to report what you find.
 
-> **Just want to use Sodalite?** It is on the [App Store](https://apps.apple.com/app/sodalite/id6764418563), free. The TestFlight beta carries the *next* version before it ships, so it can be rougher, and installing it replaces the App Store version on that device. If TestFlight shows no build to install, there is no pre-release in testing right now: use the App Store version until the next one is up.
+> **Just want to use Aventurin?** It is on the [App Store](https://apps.apple.com/app/sodalite/id6764418563), free. The TestFlight beta carries the *next* version before it ships, so it can be rougher, and installing it replaces the App Store version on that device. If TestFlight shows no build to install, there is no pre-release in testing right now: use the App Store version until the next one is up.
 
-## What Sodalite is
+## What Aventurin is
 
 A native media player for your own Jellyfin server, one universal app for **Apple TV, iPhone and iPad**, with built-in [Seerr](https://github.com/Fallenbagel/jellyseerr) browse + request flow. Direct Play, live TV with DVR, real HDR10 / Dolby Vision, real Dolby Atmos. On iPhone and iPad you also get AirPlay and Picture in Picture. Open source ([GPL-3.0 with App Store Exception](LICENSE)), no telemetry.
 
@@ -21,7 +21,7 @@ For the long pitch see the [README](README.md).
 
 1. On any device signed in with your Apple ID, open the public TestFlight link: **https://testflight.apple.com/join/nWeQzmBX**
 2. Tap **Accept**, then **Install** on whichever devices you want to test. iPhone, iPad and Apple TV all install from the same link
-3. On Apple TV, first install the **TestFlight** app from the App Store if it isn't already there, sign in with the same Apple ID, then install **Sodalite** from the list
+3. On Apple TV, first install the **TestFlight** app from the App Store if it isn't already there, sign in with the same Apple ID, then install **Aventurin** from the list
 4. Open it from the home screen
 
 If it tells you "this beta has expired", revisit the join link above to grab the current build. TestFlight builds expire after 90 days.
@@ -51,7 +51,7 @@ The high-value areas, what we most want feedback on:
 - Zap through channels: how fast do they start, does anything stall or stay black?
 - Pause live TV, scrub back, return to live
 - Record a program and a series from the guide, check the Recordings tab, play a finished recording
-- A channel that is known-broken on your server: does Sodalite say so quickly instead of spinning?
+- A channel that is known-broken on your server: does Aventurin say so quickly instead of spinning?
 
 ### Playback
 - A title with more than one version on your server: does the version picker appear, and does your pick play?
@@ -114,7 +114,7 @@ Bugs already known live in the [open issues](https://github.com/superuser404notf
 
 ## Privacy reminder
 
-Sodalite does not collect, transmit, or share any usage data. Everything stays between your Apple TV and the servers you point it at. Full details: <https://sodalite.superuser404.de/privacy>.
+Aventurin does not collect, transmit, or share any usage data. Everything stays between your Apple TV and the servers you point it at. Full details: <https://sodalite.superuser404.de/privacy>.
 
 ## Thanks
 

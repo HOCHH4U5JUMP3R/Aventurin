@@ -2,10 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The name under the icon. The target, bundle id and module stay "Sodalite" so signing,
-	     the iCloud container and existing installs carry over unchanged. -->
+	<!-- The name under the icon. Targets, module and product are "Aventurin"; the bundle id,
+	     iCloud container, app group and keychain groups keep their registered
+	     de.superuser404.Sodalite identifiers so signing and existing installs carry over. -->
 	<key>CFBundleDisplayName</key>
-	<string>Hackmanit</string>
+	<string>Aventurin</string>
 	<!-- One key, and it has to stay alone. NSAllowsArbitraryLoads is IGNORED the moment any of
 	     NSAllowsLocalNetworking / NSAllowsArbitraryLoadsInWebContent / NSAllowsArbitraryLoadsInMedia
 	     sits beside it (iOS and tvOS 10 and later), and the plain default takes over instead:
@@ -22,7 +23,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Hackmanit finds and reaches your Jellyfin, Emby, Silo and Plex servers on your local network. Required for direct play of media from a server in your home.</string>
+	<string>Aventurin finds and reaches your Jellyfin, Emby, Silo and Plex servers on your local network. Required for direct play of media from a server in your home.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_silo._tcp</string>
@@ -39,7 +40,7 @@
 	     device sign-in takes no client secret). Empty hides Trakt in the app. -->
 	<key>TraktClientID</key>
 	<string>$(TRAKT_CLIENT_ID)</string>
-	<!-- Sodalite#232: lets AVKit use the full wide area when the Apple TV is set to a wide
+	<!-- upstream#232: lets AVKit use the full wide area when the Apple TV is set to a wide
 	     system aspect ratio (constant-image-height / anamorphic projectors) instead of a centered
 	     16:9 region. Undocumented key, no API or entitlement behind it; no effect on iOS. -->
 	<key>AVSupportsExtendedAspectRatiosForContentPlayback</key>
@@ -50,7 +51,7 @@
 	     remote-notification: CKSyncEngine receives remote changes through silent CloudKit
 	     pushes; without this mode they are never delivered and cloud sync only ever fetches
 	     when the app foregrounds.
-	     processing: Sodalite#81, the continued-processing task that shows download progress
+	     processing: upstream#81, the continued-processing task that shows download progress
 	     in the Dynamic Island (iOS). -->
 	<key>UIBackgroundModes</key>
 	<array>
@@ -72,11 +73,11 @@
 			<string>de.superuser404.Sodalite</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>sodalite</string>
+				<string>aventurin</string>
 			</array>
 		</dict>
 	</array>
-	<!-- Sodalite#115: without this the Game Controller framework MERGES the physical Apple TV remote
+	<!-- upstream#115: without this the Game Controller framework MERGES the physical Apple TV remote
 	     with the virtual one from an iPhone's Control Center into a single device whose
 	     productCategory reads "Coalesced Remote", and the real remote's own category disappears.
 	     Measured on the living room Apple TV on 2026-09-05: opening the iPhone remote replaced
@@ -87,7 +88,7 @@
 	     Inert on iOS, where there is no remote to coalesce; this file is shared by both app targets. -->
 	<key>GCSupportsMultipleMicroGamepads</key>
 	<true/>
-	<!-- Sodalite#189: declares the wired external display role. Without it iPadOS 27 never connects a
+	<!-- upstream#189: declares the wired external display role. Without it iPadOS 27 never connects a
 	     windowExternalDisplayNonInteractive scene for the app on its own and mirrors the device screen;
 	     measured on an iPad mini 6, the scene only appeared once an AVPlayer was attached (AVKit asks for
 	     it), so the software path, which has no AVPlayer, stayed mirrored. Inert on tvOS. -->

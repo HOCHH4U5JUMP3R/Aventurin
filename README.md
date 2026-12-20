@@ -1,8 +1,8 @@
 <p align="center">
-  <img src=".github/sodalite-logo.png" alt="Sodalite" width="160">
+  <img src=".github/aventurin-logo.png" alt="Aventurin" width="160">
 </p>
 
-<h1 align="center">Sodalite</h1>
+<h1 align="center">Aventurin</h1>
 
 <p align="center">
   <b>Your Jellyfin library and Seerr, together on every Apple screen.</b><br>
@@ -11,14 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://apps.apple.com/app/sodalite/id6764418563"><img src=".github/app-store-badge.svg" alt="Download on the App Store" height="64"></a>
-</p>
-
-<p align="center">
-  <a href="https://sodalite.superuser404.de">Website</a> ·
-  <a href="https://testflight.apple.com/join/nWeQzmBX">TestFlight beta</a> ·
-  <a href="https://github.com/superuser404notfound/Sodalite/issues/new/choose">Report a bug</a> ·
-  <a href="https://discord.gg/P7NvpzNqnG">Discord</a>
+  Based on <a href="https://github.com/superuser404notfound/Sodalite">Aventurin</a> by Vincent Herbst (GPL-3.0).
 </p>
 
 <p align="center">
@@ -31,12 +24,12 @@
 </p>
 
 <p align="center">
-  <img src=".github/media/readme/hero.webp" alt="Sodalite Home on Apple TV" width="900">
+  <img src=".github/media/readme/hero.webp" alt="Aventurin Home on Apple TV" width="900">
 </p>
 
 ## What it is
 
-Sodalite plays your [Jellyfin](https://jellyfin.org), [Emby](https://emby.media), [Silo](https://siloserver.org) or [Plex](https://www.plex.tv) library on Apple TV, iPhone, iPad and Mac. It is one universal app: the same library, the same player and the same settings on every device.
+Aventurin plays your [Jellyfin](https://jellyfin.org), [Emby](https://emby.media), [Silo](https://siloserver.org) or [Plex](https://www.plex.tv) library on Apple TV, iPhone, iPad and Mac. It is one universal app: the same library, the same player and the same settings on every device.
 
 It plays your files directly, in the quality they were made in, so your server rarely has to convert anything. And it has [Seerr](https://github.com/seerr-team/seerr) built in: when something is missing, you request it from inside the app.
 
@@ -78,7 +71,7 @@ It plays your files directly, in the quality they were made in, so your server r
 
 ## Install
 
-Get Sodalite free from the **[App Store](https://apps.apple.com/app/sodalite/id6764418563)**. One download covers Apple TV, iPhone, iPad and Mac. To try new versions before they ship, join the [public TestFlight beta](https://testflight.apple.com/join/nWeQzmBX) (see [BETA.md](BETA.md)).
+Get Aventurin free from the **[App Store](https://apps.apple.com/app/sodalite/id6764418563)**. One download covers Apple TV, iPhone, iPad and Mac. To try new versions before they ship, join the [public TestFlight beta](https://testflight.apple.com/join/nWeQzmBX) (see [BETA.md](BETA.md)).
 
 | Device | Needs |
 | --- | --- |
@@ -112,9 +105,9 @@ The Mac app is native (SwiftUI on AppKit, not Catalyst): a sidebar, pages with a
 
 ## Emby servers
 
-Sodalite works with Emby servers as well as Jellyfin. You add one the same way, found on your network or typed in, and Sodalite tells the two apart by itself.
+Aventurin works with Emby servers as well as Jellyfin. You add one the same way, found on your network or typed in, and Aventurin tells the two apart by itself.
 
-Almost everything works the same. Where Emby works differently, Sodalite does it Emby's way:
+Almost everything works the same. Where Emby works differently, Aventurin does it Emby's way:
 
 | | On Emby |
 |---|---|
@@ -125,16 +118,16 @@ Almost everything works the same. Where Emby works differently, Sodalite does it
 | Skip Intro and the early next-episode card | ✓, when the server detected intros (an Emby Premiere feature) |
 | Live TV, recordings, pre-rolls | need Emby Premiere on the server, not tested yet |
 | Quick Connect | no, Emby has no Quick Connect. Sign in with your password |
-| Your own rating | no, Emby does not keep one Sodalite could read back |
+| Your own rating | no, Emby does not keep one Aventurin could read back |
 | Skip Recap, Skip Commercial | no, Emby has no markers for them |
-| Server scrub images (trickplay) | no, Sodalite makes its own previews on the device |
+| Server scrub images (trickplay) | no, Aventurin makes its own previews on the device |
 | Edit metadata, Identify, refresh | ✓, for an administrator |
 
 Continue Watching on Emby shows one episode per series, the one you watched last, because that is what Emby's server sends. Emby servers can be combined with Jellyfin servers on one Home.
 
 ## Silo servers
 
-Sodalite talks to [Silo](https://siloserver.org) through Silo's own API, not through its Jellyfin compatibility. You add a Silo like any other server. It shows up on your network by itself, or you type its address, and Sodalite recognises it.
+Aventurin talks to [Silo](https://siloserver.org) through Silo's own API, not through its Jellyfin compatibility. You add a Silo like any other server. It shows up on your network by itself, or you type its address, and Aventurin recognises it.
 
 Sign in with your Silo account, or with a code you approve in the Silo app or on its activation page. Every profile of the account lands in the profile picker at once. A profile with a Silo PIN asks for it every time you enter it.
 
@@ -156,18 +149,18 @@ Sign in with your Silo account, or with a code you approve in the Silo app or on
 
 A few things behave the Silo way:
 
-- **A long pause ends playback.** Silo closes a session that stays paused for more than 15 minutes. Sodalite then closes the player with a short notice, and Resume continues at the same second.
-- **A server restart costs one reopen.** If Silo loses the session while you watch, Sodalite opens it again once at the same spot. If that fails too, the player closes.
-- **Downloads follow the server.** A finished download is checked once a day while you are online. If an admin revoked it and the server asks for the copy to go, Sodalite deletes it; otherwise it stays playable and is marked as revoked.
-- **Your sign-in stays with your Silo.** A local address gets your login only after it answered as your own Silo, the same rule as for Jellyfin. Sodalite does not pin Silo's TLS certificate yet.
+- **A long pause ends playback.** Silo closes a session that stays paused for more than 15 minutes. Aventurin then closes the player with a short notice, and Resume continues at the same second.
+- **A server restart costs one reopen.** If Silo loses the session while you watch, Aventurin opens it again once at the same spot. If that fails too, the player closes.
+- **Downloads follow the server.** A finished download is checked once a day while you are online. If an admin revoked it and the server asks for the copy to go, Aventurin deletes it; otherwise it stays playable and is marked as revoked.
+- **Your sign-in stays with your Silo.** A local address gets your login only after it answered as your own Silo, the same rule as for Jellyfin. Aventurin does not pin Silo's TLS certificate yet.
 
-Sodalite was tested against Silo build `f87aae6a`, API contract digest `d822beeecdb680ac7bd0b12f17b50bd4ff975de5c94d1c725c78c8150f7f8c87` (both from the server's `/api/v2/system/info`).
+Aventurin was tested against Silo build `f87aae6a`, API contract digest `d822beeecdb680ac7bd0b12f17b50bd4ff975de5c94d1c725c78c8150f7f8c87` (both from the server's `/api/v2/system/info`).
 
-**Added your Silo before 1.2?** Then Sodalite knows it as a Jellyfin server on port 8096, Silo's compatibility layer. Once that address has proved it is your server, Home shows a banner that moves it to the direct connection. You sign in with your Silo account, and each profile's settings, Sodalite's own profile locks and finished downloads move to the Silo profile of the same name. The old entry goes away on that device only, and your other devices offer the same move.
+**Added your Silo before 1.2?** Then Aventurin knows it as a Jellyfin server on port 8096, Silo's compatibility layer. Once that address has proved it is your server, Home shows a banner that moves it to the direct connection. You sign in with your Silo account, and each profile's settings, Aventurin's own profile locks and finished downloads move to the Silo profile of the same name. The old entry goes away on that device only, and your other devices offer the same move.
 
 ## Plex servers
 
-Sodalite talks to Plex Media Server through Plex's own API. You sign in through plex.tv. Sodalite shows a four-character code and a QR code, you approve it at plex.tv/link, and every server of your account shows up. A server on your network also shows up by itself, and it opens the same sign-in.
+Aventurin talks to Plex Media Server through Plex's own API. You sign in through plex.tv. Aventurin shows a four-character code and a QR code, you approve it at plex.tv/link, and every server of your account shows up. A server on your network also shows up by itself, and it opens the same sign-in.
 
 Every Plex Home user becomes a profile in the profile picker, and a Home user with a PIN asks for it. One device can hold several plex.tv accounts.
 
@@ -187,11 +180,11 @@ Every Plex Home user becomes a profile in the profile picker, and a Home user wi
 | Favorites | no, Plex has none |
 | Playlists, pre-rolls, theme songs, deleting from the app | no |
 
-**Away from home, video needs Plex Pass.** Since September 2026 a Plex server refuses video outside your home network unless the server owner or the viewer has Plex Pass (or a Remote Watch Pass). Sodalite cannot see that in advance. When the server says no, the player closes with a short notice instead of retrying. Music is exempt. At home everything plays without Plex Pass.
+**Away from home, video needs Plex Pass.** Since September 2026 a Plex server refuses video outside your home network unless the server owner or the viewer has Plex Pass (or a Remote Watch Pass). Aventurin cannot see that in advance. When the server says no, the player closes with a short notice instead of retrying. Music is exempt. At home everything plays without Plex Pass.
 
 A few more things behave the Plex way:
 
-- **Embedded subtitles are drawn by the server during a transcode.** Plex has no file for them, so Sodalite asks the server to burn the picked subtitle into the picture. A subtitle file next to the video still comes as its own track.
+- **Embedded subtitles are drawn by the server during a transcode.** Plex has no file for them, so Aventurin asks the server to burn the picked subtitle into the picture. A subtitle file next to the video still comes as its own track.
 - **The relay is slow.** When only Plex's relay reaches your server, Settings → Servers and Stats for Nerds in the player say so. The relay carries about 2 Mbit/s, so pick a lower quality there.
 - **Your sign-in stays with your server.** A local address gets your token only after it proved it is your server, by its certificate or by answering with its own id.
 
@@ -206,8 +199,8 @@ Every feature is free. Settings are named as they appear in the app.
 - **Quick server switch**: with a second server saved, the profile tab on Apple TV (the profile badge on iPhone, iPad and Mac) shows up even if each server has one profile. Its server card under the profiles opens the server list, so you switch without going through Settings.
 - **One Home for all servers**: turn on Combine servers and Home merges up to five servers into one. Continue Watching becomes one timeline, a film on two servers shows once, and a server that does not answer drops out quietly. Combine servers is set on each device and is not synced through iCloud, since who you are on the second server can differ per device. Search, genres, streaming services, Live TV, Music and the Apple TV Top Shelf work across all of them.
 - **Versions from every server**: when a film is on two combined servers, its version menu lists both servers' copies under their names. Picking one from the other server moves the page to that copy, so progress and playback belong to that server.
-- **Local and remote address**: give a server a local and a remote URL. Sodalite uses whichever one answers, so it also works over a VPN. Editable on iPhone and iPad for Jellyfin and Seerr, with a badge for the active route.
-- **Your sign-in stays with your server**: a local address gets your login only after it has answered as your own server. On someone else's Wi-Fi the same address can be another device, and Sodalite sends it nothing. A second address that turns out to be a different server is refused when you save it.
+- **Local and remote address**: give a server a local and a remote URL. Aventurin uses whichever one answers, so it also works over a VPN. Editable on iPhone and iPad for Jellyfin and Seerr, with a badge for the active route.
+- **Your sign-in stays with your server**: a local address gets your login only after it has answered as your own server. On someone else's Wi-Fi the same address can be another device, and Aventurin sends it nothing. A second address that turns out to be a different server is refused when you save it.
 - **Home rows**: Continue Watching, Next Up, Latest Movies, Latest Shows and My Media. Turn every row on or off, change the order, merge Continue Watching and Next Up, add a Latest row per library, and give any row a name of your own.
 - **Rows like on your server**: every movie and show library has a Latest row of its own in Customize Home, also the only one of its kind. On Jellyfin and Emby a first setup and Restore Defaults switch on the libraries the server shows on its own home screen (Jellyfin's "Display on home screen"). Match Server does the same for a layout you already have and leaves your other rows alone.
 - **Show All**: a Home row that has more than it shows ends in a Show All card, and the list opens in the row's own order. Latest rows open newest first, Top Rated highest first, and a library's Latest row opens that whole library. Favorites (also Favorite Movies and Favorite Shows), Collections and Playlists open A to Z and can be sorted. Continue Watching, Next Up and Upcoming stay short.
@@ -241,7 +234,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Watched status**: mark movies, episodes, seasons or whole series as watched or unwatched. Part-watched cards show the time left.
 - **Favorites**: heart movies, series, collections or single episodes. Favorite episodes get their own Home row.
 - **Favorite Movies and Favorite Shows**: two optional Home rows that split your favorites by kind. They are off until you switch them on in Customize Home, and the Favorites row keeps listing everything.
-- **Your own rating**: rate a movie, show or episode from 1 to 10. Sodalite can ask when a film ends. The rating is stored on your server, so other tools can read it, and an optional star shows it on cards. Not on Emby, see [Emby servers](#emby-servers).
+- **Your own rating**: rate a movie, show or episode from 1 to 10. Aventurin can ask when a film ends. The rating is stored on your server, so other tools can read it, and an optional star shows it on cards. Not on Emby, see [Emby servers](#emby-servers).
 - **Cast and filmography**: open anyone in the cast to see their photo, biography and filmography. What you own comes first, and an episode they guest in opens right at that episode.
 - **Delete from the app**: remove movies, series or seasons from your server, and optionally the matching Radarr / Sonarr entries through Seerr.
 - **Fix metadata**: with admin rights, Edit Metadata on a movie, show or episode page changes its title, sort title, year, release date, tagline, synopsis, genres, studios, age rating and TMDB / IMDb / TVDB ids. Identify matches a wrongly recognised title to the right one, and Refresh Metadata has the server fetch it again. A title, overview, genre, studio or age rating you change is locked, so a later refresh keeps your edit.
@@ -254,7 +247,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Ratings and resume points**: your ratings go to Trakt, Trakt ratings fill in what you have not rated, and a position you paused at in another Trakt app becomes your Continue Watching spot here.
 - **Watchlist and lists as Home rows**: a title on your server opens its page; one that is missing opens in Seerr so you can request it.
 - **Watchlist button**: movie and show pages have one under More, and so does a Seerr page for a title that is not on your server yet.
-- The connection belongs to one profile on one device. If your server runs the Jellyfin Trakt plugin, use only one of the two. Sodalite uses Trakt but is not endorsed or certified by Trakt.
+- The connection belongs to one profile on one device. If your server runs the Jellyfin Trakt plugin, use only one of the two. Aventurin uses Trakt but is not endorsed or certified by Trakt.
 
 ### Watch
 
@@ -278,7 +271,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **iPhone Duo**: stand it half folded and the picture plays on the upper half, while the controls, the subtitles and, in live TV, the channel list stay on the lower half. Music shows the cover above and the queue below.
 - **iPhone Duo unfolded**: the inner display gets the iPad tab bar, with libraries as tabs and Settings as a gear at the end.
 - **Streaming quality**: limit the bitrate when the connection is slow (Original, or 40 down to 2 Mbit/s). Files that already fit keep playing directly. Set a default (on iPhone and iPad separately for Wi-Fi and cellular) or change it in the player; it reopens at the same second.
-- **Network buffer**: choose how far ahead Sodalite reads, from about 40 seconds up to Unlimited (as much as free space safely allows), so a flaky connection does not stop the picture.
+- **Network buffer**: choose how far ahead Aventurin reads, from about 40 seconds up to Unlimited (as much as free space safely allows), so a flaky connection does not stop the picture.
 
 ### Picture and sound
 
@@ -289,19 +282,19 @@ Every feature is free. Settings are named as they appear in the app.
 - **Fill that zooms past black bars** (Picture Size, in Settings → Playback and in the player): many wide films arrive as a 16:9 file with the bars painted into the picture, so a plain fill had nothing to crop. Fill now finds where the picture really sits and zooms until it covers the screen, on every device. A film with IMAX passages keeps its full picture, and the zoom eases out before such a passage if one turns up later. In the player you can also pick the ratio yourself (4:3, 1.85, 2.00 or 2.39). Fill (Auto) greys out where it would change nothing.
 - **Fit keeps the whole picture** (Picture Size, next to Original and Fill): it zooms past the same painted bars, but only until the picture reaches the screen's edge, so nothing is cut off. On an iPhone, which is narrower than a 2.39 film, a scope film then fills the width with bars above and below, where Fill would cut its sides. It greys out where it would look the same as Original, for example a film whose file already has no bars.
 - **Dolby Atmos**: Dolby Atmos from Dolby Digital Plus tracks lights up your receiver's Atmos sign over Apple TV, and plays as spatial audio on iPhone and iPad where supported.
-- **Lossless height channels from TrueHD and DTS:X**: Apple TV cannot pass TrueHD or DTS-HD to a receiver, so these tracks normally lose their height channels. Sodalite keeps them: the engine renders the track into a mix for your speaker layout (5.1.2, 5.1.4, 7.1.2, 7.1.4 or the default 9.1.6) and sends it over HDMI as 24-bit PCM, bit for bit (AirPods get Spatial Audio, AirPlay gets Apple Positional Audio). DTS:X IMAX tracks keep their heights too. A film that has such a track opens on it in your language. On by default; pick the layout your receiver drives, or Off, under Height Channels next to Prefer Lossless Audio in Settings → Playback.
+- **Lossless height channels from TrueHD and DTS:X**: Apple TV cannot pass TrueHD or DTS-HD to a receiver, so these tracks normally lose their height channels. Aventurin keeps them: the engine renders the track into a mix for your speaker layout (5.1.2, 5.1.4, 7.1.2, 7.1.4 or the default 9.1.6) and sends it over HDMI as 24-bit PCM, bit for bit (AirPods get Spatial Audio, AirPlay gets Apple Positional Audio). DTS:X IMAX tracks keep their heights too. A film that has such a track opens on it in your language. On by default; pick the layout your receiver drives, or Off, under Height Channels next to Prefer Lossless Audio in Settings → Playback.
 - **Lossless TrueHD, DTS-HD and 7.1** (Prefer Lossless Audio, on by default): tracks Apple TV cannot pass through reach the receiver as lossless multichannel PCM, up to 7.1. Off sends Dolby Digital Plus 5.1 instead.
-- **Bitstream to Receiver** (Apple TV, experimental, Settings → Playback, off by default): sends the original Dolby Digital, Dolby Digital Plus and DTS track undecoded, so your receiver or soundbar decodes it and shows the format. It works through a TV on eARC. Turn off Continuous Audio Connection in the Apple TV's Settings → Video and Audio → Audio Format first; with it on, Sodalite notices and decodes as before.
+- **Bitstream to Receiver** (Apple TV, experimental, Settings → Playback, off by default): sends the original Dolby Digital, Dolby Digital Plus and DTS track undecoded, so your receiver or soundbar decodes it and shows the format. It works through a TV on eARC. Turn off Continuous Audio Connection in the Apple TV's Settings → Video and Audio → Audio Format first; with it on, Aventurin notices and decodes as before.
   - **+ TrueHD, DTS-HD** adds those two whole (DTS:X included). Only for an AV receiver connected directly to the Apple TV: TrueHD needs eight channels at 192 kHz arriving unchanged, and a TV in between mixed them down to 5.1 on every setup we tried, which leaves the receiver silent. Where the Apple TV grants fewer than eight channels, TrueHD keeps playing decoded. We could not test this with a receiver yet, so please tell us what yours shows.
   - DTS-HD without that option goes as its DTS core. Night Mode, Dialogue Boost and Speakers need the decoded sound, so with one of them on a track plays decoded.
   - A seek or a pause makes the receiver look for the format again, so the sound comes back a few seconds later. The first sound after starting a title also takes about 6 seconds.
   - Live TV, playback speeds other than 1x and AirPlay or Bluetooth outputs always play decoded. Changing the speed or the output during a film switches to decoded sound on the spot; back at 1x the receiver gets the original track again.
-- **Soundbar on legacy ARC** (not eARC): it takes only stereo PCM, so turn off both Height Channels and Prefer Lossless Audio to keep surround; those tracks then play as Dolby Digital Plus 5.1. Sodalite cannot tell ARC from eARC on its own, since tvOS reports the same channel count for both.
+- **Soundbar on legacy ARC** (not eARC): it takes only stereo PCM, so turn off both Height Channels and Prefer Lossless Audio to keep surround; those tracks then play as Dolby Digital Plus 5.1. Aventurin cannot tell ARC from eARC on its own, since tvOS reports the same channel count for both.
 - **Film on NTSC DVDs**: a film-shot show or film on an NTSC DVD (24 fps film with its 3:2 pulldown baked into 29.97i video) gets its original film frames back and plays at 23.976 fps, instead of being deinterlaced. With Match Frame Rate on, Apple TV switches the TV to 23.976 Hz. The player looks at the first frames when it starts, and true interlaced video keeps the deinterlacer. Stats for Nerds shows it as IVTC and says whether it runs on the GPU or the CPU.
-- **Decomb Interlaced Video** (Settings → Playback, on by default): many 1080i and 480i broadcasts were filmed as whole pictures (news, studio shows, many series) and only sent as interlaced fields. The usual deinterlacer softens them wherever something moves. Sodalite puts those fields back together, so they keep their full detail; true interlaced video such as live sports looks as before. It needs an A14 chip or newer (Apple TV 4K 3rd generation, recent iPhones and iPads, any Mac with Apple silicon); older devices keep the usual deinterlacer. On an Apple TV 4K with A15 it uses about 58% of the time each 1080i frame allows, against 43% for the usual deinterlacer, and drops no frames. Turn it off to compare. Stats for Nerds names the filter as bwdecomb_videotoolbox when it runs.
-- **Enhanced Upscaling** (Settings → Playback, on by default): sharpens SD and 720p video before it reaches a larger screen. Those titles play in Sodalite's software player, with the same Dolby Atmos note as Upscale 1080p below. By default animated titles also get a scaler made for drawn lines, which sharpens 1080p animation too; "On" without animation leaves them to the usual scalers. A player button turns it off and on for the video that is playing.
+- **Decomb Interlaced Video** (Settings → Playback, on by default): many 1080i and 480i broadcasts were filmed as whole pictures (news, studio shows, many series) and only sent as interlaced fields. The usual deinterlacer softens them wherever something moves. Aventurin puts those fields back together, so they keep their full detail; true interlaced video such as live sports looks as before. It needs an A14 chip or newer (Apple TV 4K 3rd generation, recent iPhones and iPads, any Mac with Apple silicon); older devices keep the usual deinterlacer. On an Apple TV 4K with A15 it uses about 58% of the time each 1080i frame allows, against 43% for the usual deinterlacer, and drops no frames. Turn it off to compare. Stats for Nerds names the filter as bwdecomb_videotoolbox when it runs.
+- **Enhanced Upscaling** (Settings → Playback, on by default): sharpens SD and 720p video before it reaches a larger screen. Those titles play in Aventurin's software player, with the same Dolby Atmos note as Upscale 1080p below. By default animated titles also get a scaler made for drawn lines, which sharpens 1080p animation too; "On" without animation leaves them to the usual scalers. A player button turns it off and on for the video that is playing.
 - **EWA Lanczos**: where the picture grows by a whole number (720p to a 4K TV is 3x, 1080p is 2x), Enhanced Upscaling and Upscale 1080p use EWA Lanczos, which draws slanted and curved edges with fewer jagged steps. Other sizes keep the plain Lanczos. If the device cannot keep up, the player drops back to Lanczos for that video by itself. Stats for Nerds names the scaler that runs ("EWA Lanczos", or "Lanczos (fallback)" after such a drop).
-- **Upscale 1080p** (Settings → Playback, off by default): Apple TV stretches 1080p to a 4K TV with simple bilinear scaling. With this on, Sodalite scales it with Lanczos instead, which keeps clearly more fine detail (hair, foliage, text). Those titles then play in Sodalite's software player, where Dolby Atmos from Dolby Digital Plus arrives as a decoded multichannel mix rather than the original bitstream. The same player button turns it off for one video.
+- **Upscale 1080p** (Settings → Playback, off by default): Apple TV stretches 1080p to a 4K TV with simple bilinear scaling. With this on, Aventurin scales it with Lanczos instead, which keeps clearly more fine detail (hair, foliage, text). Those titles then play in Aventurin's software player, where Dolby Atmos from Dolby Digital Plus arrives as a decoded multichannel mix rather than the original bitstream. The same player button turns it off for one video.
 - **Surround**: 5.1 and 7.1 with the correct channel layout.
 - **Dialogue Boost, Night Mode and Speakers**: lift voices over music and effects, compress loud scenes (always, or between two hours you set), and fold surround down to stereo or 5.1. Set them in Settings → Playback, per device. Dialogue Boost and Night Mode in the player's audio menu change only the film or show that is playing (a show keeps it for every episode), so turning Night Mode off for one film leaves it on for everything else; stepping back to the Settings value ends the exception. Speakers in the player still change the device. While one is on, the track is no longer passed through as its original bitstream.
 - **Audio Delay**: shifts the sound against the picture in 25 ms steps, up to half a second either way. For a TV or receiver whose processing puts lips and voices out of sync. Plus plays the sound later, minus earlier. One value per device, set in Settings → Playback or in the player's audio menu (left and right step it, Select resets it). A change while playing holds the picture for a moment while the engine re-times the audio.
@@ -313,7 +306,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Every subtitle format, drawn on the device**: SubRip, ASS, SSA, WebVTT, mov_text, PGS, DVB, DVD, CEA-608 closed captions and DVB Teletext, embedded or as `.srt` / `.ass` / `.vtt` files. Your server never burns them into the picture.
 - **Subtitles at a lower streaming quality**: when the server converts the video, it hands each subtitle track over as a file of its own, picture-based ones included. The first pick of a text track can take up to a minute on a large file, because the server reads every subtitle out of the whole file first. Until the first line arrives, the player shows "Loading subtitles…" where it will appear.
 - **No wait on the first subtitle (server tip)**: install Jellyfin's [Subtitle Extract](https://github.com/jellyfin/jellyfin-plugin-subtitleextract) plugin and the server extracts subtitles ahead of time, so a pick at a lower quality shows at once. Its setting "Extract subtitles and attachments during library scan" covers titles as they are scanned. For titles already in your library, run its scheduled task "Extract Subtitles" once (it has no schedule of its own). The extracted copies take up space on the server.
-- **Why Sodalite does not extract early itself**: extraction reads the whole file from the same disk the conversion reads from. On a test server that slowed a converted stream below real time, so the app only asks for a subtitle once you pick it.
+- **Why Aventurin does not extract early itself**: extraction reads the whole file from the same disk the conversion reads from. On a test server that slowed a converted stream below real time, so the app only asks for a subtitle once you pick it.
 - **Tracks the server missed**: the subtitle menu lists every track inside the file, also the ones your server's scan did not record, and closed captions carried in the video picture itself.
 - **Styled ASS / SSA**: original fonts, colors and positions, or plain text if you prefer (Settings → Playback).
 - **Characters no font has**: when a styled track needs characters that neither the file's fonts nor the device's have (Chinese next to English, say), that track switches to plain text so nothing goes missing. A few odd symbols do not count, it takes five different characters the track cannot draw. Your setting stays on styled, and styling comes back if the file's own fonts arrive later and cover them.
@@ -349,7 +342,7 @@ Every feature is free. Settings are named as they appear in the app.
 
 - **Offline downloads**: movies, episodes or whole seasons, in the original or a smaller version, with your audio and subtitle choice. A title with several versions downloads the one selected on its page. What you watch offline syncs back to your server later.
 - **Download from any list**: hold a movie or episode (right-click on the Mac) and pick Download. It takes the version Play would start.
-- **Download quality**: Sodalite asks for the quality on every download until you pick one under Settings → Downloads → Download Quality. Then every download starts at once, whole seasons included. A file already smaller than the picked quality downloads as it is.
+- **Download quality**: Aventurin asks for the quality on every download until you pick one under Settings → Downloads → Download Quality. Then every download starts at once, whole seasons included. A file already smaller than the picked quality downloads as it is.
 - **Paused downloads stay with your server**: a paused download continues only on the address it started from. Resumed on another network, it starts over, so your sign-in never goes to an address that has not proved it is your server.
 - **AirPlay** to any AirPlay display, with HDR and surround preserved.
 - **AirPlay with software-decoded titles**: these draw on the phone itself, so an AirPlay device gets only the sound, and the player says so. For interlaced TV recordings and channels it offers Show on TV, which moves the title to a route the Apple TV plays itself, at the same position (fast motion can show some combing there, since the phone's deinterlacer is not in the chain). Screen Mirroring carries the picture anyway, so the hint stays away while the screen is mirrored.
@@ -391,7 +384,7 @@ Every feature is free. Settings are named as they appear in the app.
 - **Download progress**: while Radarr or Sonarr fetches a title, its card, My Requests and its page show how far along it is, and the page shows the time left. Once the files are in, it reads Importing until the title is ready. The progress updates while you watch.
 - **Badges that keep up**: a card in the Discover rows shows its new status as soon as you request it or it becomes available. The rows refresh in place, without losing your scroll position.
 - **Honest availability**: a title deleted in Radarr / Sonarr shows as gone, not "available", and can be requested again.
-- **Single sign-on**: sign in once; Sodalite handles the Seerr session.
+- **Single sign-on**: sign in once; Aventurin handles the Seerr session.
 - **Admin**: with admin rights, approve, decline, edit or delete anyone's requests.
 
 ### Make it yours
@@ -414,13 +407,13 @@ Every feature is free. Settings are named as they appear in the app.
 ### Privacy and troubleshooting
 
 - **No tracking**: no analytics, no ads, no third-party SDKs. Sign-ins stay in your Keychain and your own iCloud.
-- **What your server sees**: Sodalite names itself by device type (Apple TV, iPhone, iPad or Mac), never by the name you gave the device. Jellyfin shows it in its device list, and addons can use it to tell your devices apart, for example to offer smaller versions on the phone.
+- **What your server sees**: Aventurin names itself by device type (Apple TV, iPhone, iPad or Mac), never by the name you gave the device. Jellyfin shows it in its device list, and addons can use it to tell your devices apart, for example to offer smaller versions on the phone.
 - **Self-signed certificates**: accept a certificate once, by its fingerprint, for that one address. A changed certificate asks again; there is no "allow anything" switch.
 - **Diagnostic Log** (Settings → Diagnostic Log): the last 300 lines from the app, with access tokens removed, so a bug report can carry the real error. Nothing is uploaded. Copy it on iPhone and iPad; on Apple TV, Export shows a QR code that opens it on your phone. An optional log file keeps up to 32 MB across restarts. It also notes why subtitles came on or stayed off when a title starts, whether from a remembered pick, the language settings or a forced track.
 
 ## Under the hood
 
-Sodalite is a native SwiftUI app on top of **[AetherEngine](https://github.com/superuser404notfound/AetherEngine)**, our own open source video engine. AetherEngine reads the files with FFmpeg, plays HEVC, H.264 and hardware AV1 through Apple's own player, decodes everything else in software, and does the audio work (Atmos, height channels, Dialogue Boost). Its [website](https://aetherengine.superuser404.de) and README explain how.
+Aventurin is a native SwiftUI app on top of **[AetherEngine](https://github.com/superuser404notfound/AetherEngine)**, our own open source video engine. AetherEngine reads the files with FFmpeg, plays HEVC, H.264 and hardware AV1 through Apple's own player, decodes everything else in software, and does the audio work (Atmos, height channels, Dialogue Boost). Its [website](https://aetherengine.superuser404.de) and README explain how.
 
 ## Report a bug or ask a question
 
@@ -436,30 +429,30 @@ What is planned next is in [ROADMAP.md](ROADMAP.md).
 
 ```bash
 git clone https://github.com/superuser404notfound/Sodalite.git
-cd Sodalite
-open Sodalite.xcodeproj
+cd Aventurin
+open Aventurin.xcodeproj
 ```
 
-Pick the `Sodalite-tvOS` or `Sodalite-iOS` scheme and a matching destination, then run. Xcode 26+ and Swift 6.0+ are required. AetherEngine is a Swift package pinned in `project.yml`; Xcode fetches it automatically.
+Pick the `Aventurin-tvOS` or `Aventurin-iOS` scheme and a matching destination, then run. Xcode 26+ and Swift 6.0+ are required. AetherEngine is a Swift package pinned in `project.yml`; Xcode fetches it automatically.
 
 - To work on the engine too, clone [AetherEngine](https://github.com/superuser404notfound/AetherEngine) next to this repo and point the package reference at your local copy.
 - The Xcode project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). The generated project is committed, so a plain checkout builds. After changing `project.yml`, run `Scripts/generate-project.sh`.
 - A free Apple account (Personal Team) can sign a device build once the capabilities it may not use are gone from the entitlements: iCloud, User Management, Push, multicast networking and App Groups. Such a build runs with iCloud sync off. The app reads the embedded provisioning profile at launch and leaves sync off when the profile lists no iCloud container, so it no longer crashes there (#274). Without App Groups the Top Shelf has no session to read.
 - AetherEngine has a macOS command line tool for testing playback without a device: see its [CLI docs](https://github.com/superuser404notfound/AetherEngine/blob/main/docs/cli.md).
-- Jellyfin, Emby, Silo and Plex all meet one set of backend tests (`SodaliteTests/BackendContractTests.swift`). They run against fakes on every test run, and against a real server when you name one, for example `TEST_RUNNER_SODALITE_SILO_URL`, `_USER` and `_PASSWORD` (`JELLYFIN` and `EMBY` work the same way, Plex takes `TEST_RUNNER_SODALITE_PLEX_URL` and `_PLEX_TOKEN`). A live run marks one movie played and back, and favorite and back where the server has favorites (Plex has none), plays it for 15 seconds, and leaves the server as it found it.
+- Jellyfin, Emby, Silo and Plex all meet one set of backend tests (`AventurinTests/BackendContractTests.swift`). They run against fakes on every test run, and against a real server when you name one, for example `TEST_RUNNER_AVENTURIN_SILO_URL`, `_USER` and `_PASSWORD` (`JELLYFIN` and `EMBY` work the same way, Plex takes `TEST_RUNNER_AVENTURIN_PLEX_URL` and `_PLEX_TOKEN`). A live run marks one movie played and back, and favorite and back where the server has favorites (Plex has none), plays it for 15 seconds, and leaves the server as it found it.
 - The App Store screenshots are rendered by a small Node + Playwright pipeline in [`Tools/appstore-shots/`](Tools/appstore-shots/README.md).
 
 ## Open source
 
-Sodalite is **GPL-3.0 with an Apple Store / DRM exception**: study it, fork it, build your own, but changes must stay open. The exception keeps App Store and TestFlight distribution legal. AetherEngine is **LGPL-3.0** with the same exception, so other apps can use it while engine improvements flow back.
+Aventurin is **GPL-3.0 with an Apple Store / DRM exception**: study it, fork it, build your own, but changes must stay open. The exception keeps App Store and TestFlight distribution legal. AetherEngine is **LGPL-3.0** with the same exception, so other apps can use it while engine improvements flow back.
 
-Sodalite is free and stays free. If you want to say thanks, there is a [Ko-fi](https://ko-fi.com/superuser404), an in-app Tip Jar and an optional Supporter Pack with cosmetic extras. Every functional feature stays free.
+Aventurin is free and stays free. If you want to say thanks, there is a [Ko-fi](https://ko-fi.com/superuser404), an in-app Tip Jar and an optional Supporter Pack with cosmetic extras. Every functional feature stays free.
 
-Built by [Vincent Herbst](https://github.com/superuser404notfound) in close pair programming with **Claude** (Anthropic); nearly every commit carries a `Co-Authored-By: Claude` trailer.
+Aventurin is a fork of [Aventurin](https://github.com/superuser404notfound/Sodalite), built by [Vincent Herbst](https://github.com/superuser404notfound) in close pair programming with **Claude** (Anthropic); nearly every commit carries a `Co-Authored-By: Claude` trailer.
 
 ## Related
 
-- [AetherEngine](https://github.com/superuser404notfound/AetherEngine): the video engine behind Sodalite
+- [AetherEngine](https://github.com/superuser404notfound/AetherEngine): the video engine behind Aventurin
 - [Jellyfin](https://github.com/jellyfin/jellyfin): the free software media system
 - [Seerr](https://github.com/seerr-team/seerr): request management for Jellyfin
 

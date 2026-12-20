@@ -38,13 +38,13 @@ from datetime import datetime, timezone
 
 REPO_URL = "https://github.com/superuser404notfound/Sodalite"
 ROADMAP_URL = f"{REPO_URL}/blob/main/ROADMAP.md"
-EMBED_TITLE = "Sodalite roadmap"
+EMBED_TITLE = "Aventurin roadmap"
 EMBED_COLOR = 0x007AFF  # the app's accent
 FOOTER_TEXT = "Updated automatically from ROADMAP.md"
 DESCRIPTION_LIMIT = 4096  # one embed
 TOTAL_LIMIT = 6000  # every embed of one message together, title and footer counted
 MAX_EMBEDS = 10
-USER_AGENT = "Sodalite-Roadmap/1.0 (+%s)" % REPO_URL
+USER_AGENT = "Aventurin-Roadmap/1.0 (+%s)" % REPO_URL
 
 
 def unwrap(markdown: str) -> str:

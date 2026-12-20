@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate Sodalite.xcodeproj from project.yml.
+# Regenerate Aventurin.xcodeproj from project.yml.
 #
 # project.yml is the single source of truth for the Xcode project. Never edit
 # build settings in the Xcode UI, they are overwritten on the next generate.
@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-RESOLVED="Sodalite.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+RESOLVED="Aventurin.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 BACKUP="$(mktemp)"
 if [ -f "$RESOLVED" ]; then
   cp "$RESOLVED" "$BACKUP"
@@ -24,7 +24,7 @@ xcodegen generate --spec project.yml
 # opt-in trait of AetherEngine (object audio) would silently be off after a generate.
 python3 - <<'PY'
 import re
-pbx_path = "Sodalite.xcodeproj/project.pbxproj"
+pbx_path = "Aventurin.xcodeproj/project.pbxproj"
 pbx = open(pbx_path).read()
 traits, package, inside = {}, None, False
 for line in open("project.yml").read().splitlines():
@@ -53,7 +53,7 @@ if [ -s "$BACKUP" ]; then
 fi
 rm -f "$BACKUP"
 
-echo "Regenerated Sodalite.xcodeproj from project.yml (Package.resolved preserved)"
+echo "Regenerated Aventurin.xcodeproj from project.yml (Package.resolved preserved)"
 
 # The repo's hooks are tracked in Scripts/git-hooks, so a fresh clone gets them from the
 # first generate rather than from a step nobody remembers. See that folder for what they guard.

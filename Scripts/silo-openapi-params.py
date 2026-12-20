@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Writes the query parameter and body field names Silo's OpenAPI declares for the routes
-Sodalite calls, and which of them are required, to SodaliteTests/Fixtures/Silo/openapi-params.json,
+Aventurin calls, and which of them are required, to AventurinTests/Fixtures/Silo/openapi-params.json,
 and the properties of the nested playback start body schemas to openapi-schemas.json.
 
 Silo answers any parameter it does not declare with 422 unknown_parameter, and refuses a body
 key a schema does not declare at any depth (additionalProperties: false), so
-SiloQueryEncodingTests and SiloPlaybackTests check every request Sodalite builds against these
-lists. Run it again when Silo's contract moves or Sodalite calls a new route:
+SiloQueryEncodingTests and SiloPlaybackTests check every request Aventurin builds against these
+lists. Run it again when Silo's contract moves or Aventurin calls a new route:
 
     python3 Scripts/silo-openapi-params.py /path/to/silo/server/contracts/api/v2/openapi.json
 """
@@ -15,7 +15,7 @@ import json
 import os
 import sys
 
-# The operations Sodalite sends. Add the id here when a new route is called.
+# The operations Aventurin sends. Add the id here when a new route is called.
 OPERATIONS = [
     "listUserLibraries",
     "queryCatalogItems",
@@ -127,7 +127,7 @@ def main():
     if missing:
         sys.exit("not in the contract: " + ", ".join(missing))
 
-    fixtures = os.path.join(os.path.dirname(__file__), "..", "SodaliteTests", "Fixtures", "Silo")
+    fixtures = os.path.join(os.path.dirname(__file__), "..", "AventurinTests", "Fixtures", "Silo")
     out = os.path.join(fixtures, "openapi-params.json")
     with open(out, "w", encoding="utf-8") as handle:
         json.dump({name: found[name] for name in sorted(found)}, handle, indent=2, sort_keys=True)
