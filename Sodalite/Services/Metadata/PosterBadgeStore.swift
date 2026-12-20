@@ -161,7 +161,29 @@ final class PosterBadgeStore {
 @MainActor
 final class DerivedRatingStore {
     /// Item id -> derived score; a nil value means "derived, and nothing rated".
-    private var derived: [String: Double?] = [:]
+    /// Hackmanit: the rated values are kept on the device too, so the covers carry them from the
+    /// first frame after a launch instead of waiting for the next sweep.
+    private var derived: [String: Double?] = DerivedRatingStore.loadPersisted() {
+        didSet { schedulePersist() }
+    }
+    @ObservationIgnored private var persistTask: Task<Void, Never>?
+    @ObservationIgnored private var sweepTask: Task<Void, Never>?
+    private static let persistKey = "hackmanit.derivedRatings"
+
+    private static func loadPersisted() -> [String: Double?] {
+        guard let stored = UserDefaults.standard.dictionary(forKey: persistKey) as? [String: Double] else { return [:] }
+        return stored.mapValues { .some($0) }
+    }
+
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            let rated = self.derived.compactMapValues { $0 }
+            UserDefaults.standard.set(rated, forKey: Self.persistKey)
+        }
+    }
     @ObservationIgnored private var sweeping = false
     /// When each user's library was last swept. A sweep reads every episode on the server, so it
     /// runs once and then at most every quarter of an hour, not on every visit of the tab.
@@ -183,6 +205,16 @@ final class DerivedRatingStore {
     /// Fetches every episode and season, averages, and writes back what changed. Runs again each
     /// time a grid asks, so a rating given on a detail page reaches the covers on the way back.
     func sweep(userID: String, library: LibraryBackend, items: ItemsBackend) async {
+        // Hackmanit: owned by the store, not by the grid that asked. A grid that left the screen
+        // (a picker switch, another tab) cancelled the sweep halfway, so it often never finished.
+        guard sweepTask == nil else { return }
+        sweepTask = Task { [weak self] in
+            await self?.runSweep(userID: userID, library: library, items: items)
+            self?.sweepTask = nil
+        }
+    }
+
+    private func runSweep(userID: String, library: LibraryBackend, items: ItemsBackend) async {
         guard !sweeping else { return }
         if let last = lastSweep[userID], Date().timeIntervalSince(last) < Self.sweepInterval { return }
         sweeping = true
@@ -206,7 +238,9 @@ final class DerivedRatingStore {
         for season in seasons {
             let value = RatingAggregate.average(episodeRatings[season.id] ?? [])
             result[season.id] = .some(value)
-            if !RatingAggregate.same(value, season.userState?.rating) { writes.append((season.id, value)) }
+            // Hackmanit: never clears a stored value. A sweep that read the episodes short (a page
+            // that failed, a server that answered partly) wiped the covers' ratings on the server.
+            if value != nil, !RatingAggregate.same(value, season.userState?.rating) { writes.append((season.id, value)) }
             if let seriesID = season.seriesId { seasonsBySeries[seriesID, default: []].append(season) }
         }
 
@@ -219,10 +253,13 @@ final class DerivedRatingStore {
         let storedSeries = await fetchStored(ids: Array(seasonsBySeries.keys), userID: userID, library: library)
         for seriesID in seasonsBySeries.keys {
             let value = result[seriesID] ?? nil
-            if !RatingAggregate.same(value, storedSeries[seriesID] ?? nil) { writes.append((seriesID, value)) }
+            if value != nil, !RatingAggregate.same(value, storedSeries[seriesID] ?? nil) { writes.append((seriesID, value)) }
         }
 
-        derived = result
+        // A show the sweep found nothing for keeps what the server or an earlier sweep had.
+        var merged = derived
+        for (id, value) in result where value != nil { merged[id] = value }
+        derived = merged
         lastSweep[userID] = Date()
         for write in writes {
             try? await items.setRating(userID: userID, itemID: write.id, rating: write.value)
