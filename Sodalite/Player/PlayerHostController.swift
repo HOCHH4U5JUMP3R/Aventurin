@@ -1630,6 +1630,11 @@ final class PlayerHostController: AVPlayerViewController {
         viewModel.showStatsOverlay
     }
 
+    /// Hackmanit: the swipe-down panel takes every press while open, the way the stats panel does.
+    private var infoPanelCapturesPresses: Bool {
+        viewModel.infoPanel != nil
+    }
+
     /// Indices into `PlayerViewModel.statsSectionAnchors` currently rendered. Not a mirror of the panel's
     /// gates any more but the same set the panel renders from (`statsSectionAvailability`): mirroring it by
     /// hand is what let the two drift, and a cursor pointing at an anchor nobody drew makes scrollTo a no-op
@@ -1662,6 +1667,7 @@ final class PlayerHostController: AVPlayerViewController {
             if viewModel.commitErrorFocus() == .dismiss { dismissPlayer() }
             return
         }
+        if infoPanelCapturesPresses { viewModel.infoPanelSelect(); return }
         // Stats panel open: Select closes it (like Menu); the transport chip still toggles only when closed.
         if statsOverlayCapturesPresses {
             viewModel.showStatsOverlay = false
@@ -1773,6 +1779,7 @@ final class PlayerHostController: AVPlayerViewController {
             viewModel.cancelNextEpisode()
             return
         }
+        if infoPanelCapturesPresses { viewModel.infoPanelBack(); return }
         // Stats panel intercepts Menu when it's the only thing open: close it, don't exit the player.
         if viewModel.showStatsOverlay {
             viewModel.showStatsOverlay = false
@@ -1800,6 +1807,7 @@ final class PlayerHostController: AVPlayerViewController {
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveLeft(); return }
         // Behind an error screen the session is over; without this the press seeks a dead player.
         if viewModel.errorMessage != nil { viewModel.moveErrorFocus(by: -1); return }
+        if infoPanelCapturesPresses { viewModel.infoPanelMove(dx: -1, dy: 0); return }
         // Stats panel: horizontal nav is inert (no rows behind it to target).
         if statsOverlayCapturesPresses { return }
         if viewModel.isDropdownOpen { stepHighlightedSubtitleOffset(by: -1); return }
@@ -1819,6 +1827,7 @@ final class PlayerHostController: AVPlayerViewController {
         if viewModel.isSubtitleDeletePromptVisible { viewModel.subtitleDeletePromptToggleFocus(); return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveRight(); return }
         if viewModel.errorMessage != nil { viewModel.moveErrorFocus(by: 1); return }
+        if infoPanelCapturesPresses { viewModel.infoPanelMove(dx: 1, dy: 0); return }
         if statsOverlayCapturesPresses { return }
         if viewModel.isDropdownOpen { stepHighlightedSubtitleOffset(by: 1); return }
         if viewModel.isScanLatched { viewModel.stepLatchedScan(direction: 1); return }
@@ -1909,7 +1918,8 @@ final class PlayerHostController: AVPlayerViewController {
         case .began:
             // A held press on the timing row jumps a whole second instead of spooling the video.
             if viewModel.isDropdownOpen { stepHighlightedSubtitleOffset(by: direction * 10); return }
-            if statsOverlayCapturesPresses || viewModel.isDropdownOpen || viewModel.subtitleSearchVisible || viewModel.isSubtitleDeletePromptVisible { return }
+            if infoPanelCapturesPresses { return }
+            if statsOverlayCapturesPresses || infoPanelCapturesPresses || viewModel.isDropdownOpen || viewModel.subtitleSearchVisible || viewModel.isSubtitleDeletePromptVisible { return }
             if viewModel.showControls && viewModel.controlsFocus != .progressBar { return }
             viewModel.beginContinuousSeek(direction: direction)
         case .ended, .cancelled, .failed:
@@ -1935,7 +1945,7 @@ final class PlayerHostController: AVPlayerViewController {
             for: key, isLive: viewModel.isLiveSession, showControls: viewModel.showControls,
             errorVisible: viewModel.errorMessage != nil,
             overlayCapturesInput: viewModel.isSubtitleDeletePromptVisible || viewModel.subtitleSearchVisible
-                || statsOverlayCapturesPresses || viewModel.isDropdownOpen,
+                || statsOverlayCapturesPresses || infoPanelCapturesPresses || viewModel.isDropdownOpen,
             remoteIdle: remoteIdleBeforePress)
         switch action {
         case .zap(let delta): viewModel.requestZap(by: delta); return true
@@ -1962,6 +1972,7 @@ final class PlayerHostController: AVPlayerViewController {
         if viewModel.isSubtitleDeletePromptVisible { return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveUp(); return }
         if viewModel.errorMessage != nil { return }
+        if infoPanelCapturesPresses { viewModel.infoPanelMove(dx: 0, dy: -1); return }
         // Stats panel: step the section cursor (advanceStatsCursor skips unrendered anchors, see availableStatsSectionIndices).
         if statsOverlayCapturesPresses {
             advanceStatsCursor(by: -1)
@@ -2003,7 +2014,7 @@ final class PlayerHostController: AVPlayerViewController {
         guard SiriRemoteRestingTouch.revealsTransport(
             showControls: viewModel.showControls,
             overlayCapturesInput: viewModel.isSubtitleDeletePromptVisible || viewModel.subtitleSearchVisible
-                || viewModel.errorMessage != nil || statsOverlayCapturesPresses || viewModel.isDropdownOpen,
+                || viewModel.errorMessage != nil || statsOverlayCapturesPresses || infoPanelCapturesPresses || viewModel.isDropdownOpen,
             nextEpisodePromptVisible: viewModel.showNextEpisodeOverlay
         ) else { return }
         viewModel.showControlsTemporarily()
@@ -2022,6 +2033,7 @@ final class PlayerHostController: AVPlayerViewController {
         if viewModel.isSubtitleDeletePromptVisible { return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveDown(); return }
         if viewModel.errorMessage != nil { return }
+        if infoPanelCapturesPresses { viewModel.infoPanelMove(dx: 0, dy: 1); return }
         if statsOverlayCapturesPresses {
             advanceStatsCursor(by: 1)
             return
@@ -2032,9 +2044,14 @@ final class PlayerHostController: AVPlayerViewController {
             if viewModel.controlsFocus != .progressBar {
                 viewModel.controlsFocus = .progressBar
                 viewModel.scheduleControlsHide()
+            } else if viewModel.supportsInfoPanel {
+                // Hackmanit, after Infuse: down from the timeline opens the info panel.
+                viewModel.openInfoPanel()
             } else {
                 viewModel.hideControls()
             }
+        } else if viewModel.supportsInfoPanel {
+            viewModel.openInfoPanel()
         } else {
             viewModel.showControlsTemporarily()
         }
@@ -2151,7 +2168,7 @@ final class PlayerHostController: AVPlayerViewController {
               // button row before the jog engaged and refused every circle after it on the device.
               !viewModel.showControls || (jogTouchFocus ?? viewModel.controlsFocus) == .progressBar,
               !viewModel.isSubtitleDeletePromptVisible, !viewModel.subtitleSearchVisible,
-              viewModel.errorMessage == nil, !statsOverlayCapturesPresses, !viewModel.isDropdownOpen,
+              viewModel.errorMessage == nil, !statsOverlayCapturesPresses, !infoPanelCapturesPresses, !viewModel.isDropdownOpen,
               !viewModel.showNextEpisodeOverlay,
               // Holding a ring direction to scan also rests the thumb on the ring.
               viewModel.continuousSeekTask == nil, !viewModel.isScanLatched
@@ -2236,6 +2253,39 @@ final class PlayerHostController: AVPlayerViewController {
             case .ended, .cancelled:
                 panAxis = .undetermined
                 horizontalStepFired = false
+            default:
+                break
+            }
+            return
+        }
+        // Swipe-down panel: one step per swipe on either axis, through the same handlers as a click.
+        if infoPanelCapturesPresses {
+            switch gesture.state {
+            case .began:
+                panAxis = .undetermined
+                verticalStepFired = false
+                horizontalStepFired = false
+                scrubCommitted = false
+            case .changed:
+                let t = gesture.translation(in: view)
+                if panAxis == .undetermined {
+                    panAxis = PlayerPanAxis.resolve(translation: t)
+                }
+                let v = gesture.velocity(in: view)
+                if panAxis == .vertical, !verticalStepFired,
+                   abs(t.y) >= Self.verticalFireThreshold, abs(v.y) >= Self.stepMinVelocity {
+                    verticalStepFired = true
+                    if t.y < 0 { upNavigate() } else { downNavigate() }
+                } else if panAxis == .horizontal, !horizontalStepFired,
+                          abs(t.x) >= Self.horizontalFireThreshold, abs(v.x) >= Self.stepMinVelocity {
+                    horizontalStepFired = true
+                    if t.x < 0 { leftPressed() } else { rightPressed() }
+                }
+            case .ended, .cancelled:
+                panAxis = .undetermined
+                verticalStepFired = false
+                horizontalStepFired = false
+                scrubCommitted = false
             default:
                 break
             }

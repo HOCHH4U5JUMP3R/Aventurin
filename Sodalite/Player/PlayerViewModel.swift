@@ -200,6 +200,19 @@ final class PlayerViewModel {
         }
     }
 
+    /// Hackmanit: the swipe-down panel (Info, Video, Audio, Subtitles), arranged after Infuse. nil
+    /// while closed. While open it takes every press, like the stats panel; see `PlayerInfoPanel`.
+    var infoPanel: PlayerInfoPanel? {
+        didSet {
+            // Audio rows only move their labels while the panel shows them; the engine rebuild waits
+            // for the tab to close, as it does for the audio menu (`isAudioMenuOpen`).
+            #if os(tvOS)
+            let onAudio = infoPanel?.tab == .audio
+            if audioPanelOpen != onAudio { audioPanelOpen = onAudio }
+            #endif
+        }
+    }
+
     /// Section-anchor cursor for the stats panel; up/down shifts it, StatsOverlayView watches
     /// via `scrollTo`. Clamped by `statsSectionAnchors.count`.
     var statsSectionIndex: Int = 0
@@ -5061,5 +5074,426 @@ enum PlayerEngineError: LocalizedError {
                 codec
             )
         }
+    }
+}
+
+// MARK: - Swipe-down info panel (Hackmanit, after Infuse)
+
+/// Where the remote's highlight sits in the swipe-down panel. The panel has a tab row on top and up
+/// to two columns below it: "Tracks" on the left and "Properties" on the right, as Infuse lays them
+/// out. Driven from the press handlers like the stats panel, so it holds no SwiftUI focus.
+struct PlayerInfoPanel: Equatable {
+    enum Tab: Int, CaseIterable {
+        case info, video, audio, subtitles
+
+        var title: String {
+            switch self {
+            case .info: return String(localized: "player.info.tab.info", defaultValue: "Info")
+            case .video: return String(localized: "player.info.tab.video", defaultValue: "Video")
+            case .audio: return String(localized: "player.info.tab.audio", defaultValue: "Audio")
+            case .subtitles: return String(localized: "player.info.tab.subtitles", defaultValue: "Subtitles")
+            }
+        }
+    }
+
+    var tab: Tab = .info
+    /// True while the highlight is on the tab row, false once it went down into the columns.
+    var inTabs = true
+    var column = 0
+    var row = 0
+}
+
+/// One line of the panel's columns.
+enum PlayerInfoRow: Equatable {
+    case picture, chapter, speed, upscaling, stats
+    case audioTrack(id: Int)
+    case audioSetting(AudioMenuRow)
+    case subtitleOff
+    case subtitleTrack(streamIndex: Int)
+    case subtitleMore
+    case subtitleFont, subtitleSize, subtitleColor, subtitleWeight, subtitleBackground
+    case subtitleTextOpacity, subtitleBoxOpacity, subtitlePosition, subtitleOffset
+
+    /// Rows whose value is a number the viewer nudges with left and right rather than picks.
+    var isStepper: Bool {
+        switch self {
+        case .subtitleOffset, .audioSetting(.delay): return true
+        default: return false
+        }
+    }
+
+    /// Track rows carry a check on the active one instead of a value.
+    var isTrack: Bool {
+        switch self {
+        case .audioTrack, .subtitleOff, .subtitleTrack, .subtitleMore: return true
+        default: return false
+        }
+    }
+}
+
+/// A column as the panel draws it.
+struct PlayerInfoColumn: Equatable {
+    enum Kind { case tracks, properties }
+    let kind: Kind
+    let rows: [PlayerInfoRow]
+
+    var header: String {
+        switch kind {
+        case .tracks: return String(localized: "player.info.tracks", defaultValue: "TRACKS")
+        case .properties: return String(localized: "player.info.properties", defaultValue: "PROPERTIES")
+        }
+    }
+}
+
+extension PlayerViewModel {
+
+    /// VOD only: a live channel has its own banner and no file to describe.
+    var supportsInfoPanel: Bool {
+        #if os(tvOS)
+        return !isLiveSession && !isPlayingPreroll && errorMessage == nil
+        #else
+        return false
+        #endif
+    }
+
+    func openInfoPanel() {
+        guard supportsInfoPanel, infoPanel == nil else { return }
+        trackDropdown = .none
+        if isScrubbing { cancelScrub() }
+        hideControls()
+        infoPanel = PlayerInfoPanel()
+    }
+
+    func closeInfoPanel() {
+        infoPanel = nil
+    }
+
+    func infoPanelColumns(_ tab: PlayerInfoPanel.Tab) -> [PlayerInfoColumn] {
+        switch tab {
+        case .info:
+            return []
+        case .video:
+            var rows: [PlayerInfoRow] = [.picture]
+            if chapters.count > 1 { rows.append(.chapter) }
+            rows.append(.speed)
+            if upscaleToggleState != nil { rows.append(.upscaling) }
+            rows.append(.stats)
+            return [PlayerInfoColumn(kind: .properties, rows: rows)]
+        case .audio:
+            var columns: [PlayerInfoColumn] = []
+            let tracks = displayAudioTracks.map { PlayerInfoRow.audioTrack(id: $0.id) }
+            if !tracks.isEmpty { columns.append(PlayerInfoColumn(kind: .tracks, rows: tracks)) }
+            if supportsAudioShaping {
+                columns.append(PlayerInfoColumn(
+                    kind: .properties,
+                    rows: [AudioMenuRow.speakers, .dialogue, .nightMode, .delay].map { PlayerInfoRow.audioSetting($0) }))
+            }
+            return columns
+        case .subtitles:
+            var tracks: [PlayerInfoRow] = [.subtitleOff]
+            tracks += displaySubtitleStreams.map { PlayerInfoRow.subtitleTrack(streamIndex: $0.index) }
+            if supportsSubtitleSearch { tracks.append(.subtitleMore) }
+            var properties: [PlayerInfoRow] = [.subtitleFont, .subtitleSize, .subtitleColor, .subtitleWeight,
+                                               .subtitleBackground, .subtitleTextOpacity]
+            if preferences.subtitleBackground == .box { properties.append(.subtitleBoxOpacity) }
+            properties.append(.subtitlePosition)
+            if supportsSubtitleOffset { properties.append(.subtitleOffset) }
+            return [PlayerInfoColumn(kind: .tracks, rows: tracks),
+                    PlayerInfoColumn(kind: .properties, rows: properties)]
+        }
+    }
+
+    /// The row under the highlight, nil on the tab row.
+    var infoPanelHighlightedRow: PlayerInfoRow? {
+        guard let panel = infoPanel, !panel.inTabs else { return nil }
+        let columns = infoPanelColumns(panel.tab)
+        guard columns.indices.contains(panel.column),
+              columns[panel.column].rows.indices.contains(panel.row) else { return nil }
+        return columns[panel.column].rows[panel.row]
+    }
+
+    // MARK: Remote
+
+    func infoPanelMove(dx: Int, dy: Int) {
+        guard var panel = infoPanel else { return }
+        let columns = infoPanelColumns(panel.tab)
+        if panel.inTabs {
+            if dx != 0 {
+                let all = PlayerInfoPanel.Tab.allCases
+                let next = max(0, min(all.count - 1, panel.tab.rawValue + dx))
+                if next != panel.tab.rawValue {
+                    panel.tab = all[next]
+                    panel.column = 0
+                    panel.row = 0
+                }
+            } else if dy > 0, !columns.isEmpty {
+                panel.inTabs = false
+                panel.column = 0
+                panel.row = initialRow(in: columns[0])
+            }
+            infoPanel = panel
+            return
+        }
+        guard columns.indices.contains(panel.column) else {
+            panel.inTabs = true
+            infoPanel = panel
+            return
+        }
+        if dy != 0 {
+            let next = panel.row + dy
+            if next < 0 {
+                panel.inTabs = true
+            } else {
+                panel.row = min(columns[panel.column].rows.count - 1, next)
+            }
+            infoPanel = panel
+            return
+        }
+        guard dx != 0 else { return }
+        let rows = columns[panel.column].rows
+        let row = rows.indices.contains(panel.row) ? rows[panel.row] : nil
+        // One column (Video): left and right step the value. Two columns: they cross between them,
+        // except on the timing rows, which are nudged by left and right as in the menus.
+        if columns.count == 1 || row?.isStepper == true {
+            if let row { stepInfoRow(row, by: dx) }
+            return
+        }
+        let target = max(0, min(columns.count - 1, panel.column + dx))
+        guard target != panel.column else { return }
+        panel.column = target
+        panel.row = target == 0 ? initialRow(in: columns[0]) : min(panel.row, columns[target].rows.count - 1)
+        infoPanel = panel
+    }
+
+    /// Entering the tracks column lands on the active track, as Infuse does.
+    private func initialRow(in column: PlayerInfoColumn) -> Int {
+        guard column.kind == .tracks else { return 0 }
+        return column.rows.firstIndex(where: { infoRowIsActive($0) }) ?? 0
+    }
+
+    func infoPanelSelect() {
+        guard var panel = infoPanel else { return }
+        if panel.inTabs {
+            let columns = infoPanelColumns(panel.tab)
+            guard !columns.isEmpty else { return }
+            panel.inTabs = false
+            panel.column = 0
+            panel.row = initialRow(in: columns[0])
+            infoPanel = panel
+            return
+        }
+        guard let row = infoPanelHighlightedRow else { return }
+        activateInfoRow(row)
+    }
+
+    /// Menu on a column goes back to the tabs; on the tabs it closes the panel.
+    func infoPanelBack() {
+        guard var panel = infoPanel else { return }
+        if panel.inTabs {
+            closeInfoPanel()
+        } else {
+            panel.inTabs = true
+            infoPanel = panel
+        }
+    }
+
+    // MARK: Rows
+
+    private func activateInfoRow(_ row: PlayerInfoRow) {
+        switch row {
+        case .audioTrack(let id):
+            selectAudioTrack(id: id, userInitiated: true)
+        case .subtitleOff:
+            selectSubtitleTrack(id: nil, userInitiated: true)
+        case .subtitleTrack(let streamIndex):
+            selectSubtitleTrack(id: streamIndex, userInitiated: true)
+        case .subtitleMore:
+            closeInfoPanel()
+            presentSubtitleSearch()
+        case .stats:
+            closeInfoPanel()
+            showStatsOverlay = true
+        case .audioSetting(let setting):
+            cycleAudioSetting(setting)
+        case .subtitleOffset:
+            setSubtitleOffset(0)
+        default:
+            stepInfoRow(row, by: 1, wraps: true)
+        }
+    }
+
+    private func stepInfoRow(_ row: PlayerInfoRow, by steps: Int, wraps: Bool = false) {
+        func moved<T: Equatable>(_ value: T, in all: [T]) -> T {
+            guard !all.isEmpty else { return value }
+            let index = all.firstIndex(of: value) ?? 0
+            let next = index + steps
+            if wraps { return all[((next % all.count) + all.count) % all.count] }
+            return all[max(0, min(all.count - 1, next))]
+        }
+        let prefs = preferences
+        switch row {
+        case .picture:
+            let choices = PictureChoice.all.filter { isPictureChoiceEnabled($0) }
+            let next = moved(activePictureChoice, in: choices)
+            if next != activePictureChoice { selectPictureChoice(next) }
+        case .chapter:
+            guard !chapters.isEmpty else { return }
+            let current = activeChapterIndex ?? 0
+            let next = wraps ? (current + steps) % chapters.count
+                             : max(0, min(chapters.count - 1, current + steps))
+            selectChapter(at: next)
+        case .speed:
+            let next = moved(activeSpeedIndex, in: Array(Self.speedOptions.indices))
+            if next != activeSpeedIndex { selectSpeed(index: next) }
+        case .upscaling:
+            toggleUpscaling()
+        case .stats:
+            showStatsOverlay.toggle()
+            if showStatsOverlay { closeInfoPanel() }
+        case .audioSetting(let setting):
+            stepAudioSetting(setting, by: steps)
+        case .subtitleFont:
+            prefs.subtitleFont = moved(prefs.subtitleFont, in: PlaybackPreferences.SubtitleFont.allCases)
+        case .subtitleSize:
+            prefs.subtitleFontSize = moved(prefs.subtitleFontSize, in: PlaybackPreferences.SubtitleFontSize.allCases)
+        case .subtitleColor:
+            prefs.subtitleColor = moved(prefs.subtitleColor, in: PlaybackPreferences.SubtitleColor.allCases)
+        case .subtitleWeight:
+            prefs.subtitleWeight = moved(prefs.subtitleWeight, in: PlaybackPreferences.SubtitleWeight.allCases)
+        case .subtitleBackground:
+            prefs.subtitleBackground = moved(prefs.subtitleBackground, in: PlaybackPreferences.SubtitleBackground.allCases)
+        case .subtitleTextOpacity:
+            prefs.subtitleTextOpacity = moved(prefs.subtitleTextOpacity, in: PlaybackPreferences.subtitleTextOpacityChoices)
+        case .subtitleBoxOpacity:
+            prefs.subtitleBoxOpacity = moved(prefs.subtitleBoxOpacity, in: PlaybackPreferences.subtitleBoxOpacityChoices)
+        case .subtitlePosition:
+            prefs.subtitleVerticalPosition = moved(prefs.subtitleVerticalPosition,
+                                                   in: PlaybackPreferences.SubtitleVerticalPosition.allCases)
+        case .subtitleOffset:
+            stepSubtitleOffset(by: steps)
+        case .audioTrack, .subtitleOff, .subtitleTrack, .subtitleMore:
+            return
+        }
+    }
+
+    // MARK: Labels
+
+    func infoRowIsActive(_ row: PlayerInfoRow) -> Bool {
+        switch row {
+        case .audioTrack(let id): return id == activeAudioIndex
+        case .subtitleOff: return activeSubtitleIndex == nil
+        case .subtitleTrack(let streamIndex): return streamIndex == activeSubtitleIndex
+        default: return false
+        }
+    }
+
+    /// The row's name and, for a property, its current value.
+    func infoRowText(_ row: PlayerInfoRow) -> (title: String, value: String?) {
+        func localized(_ key: String) -> String { String(localized: String.LocalizationValue(key)) }
+        let on = String(localized: "player.info.on", defaultValue: "On")
+        let off = String(localized: "player.subtitles.off", defaultValue: "Off")
+        let prefs = preferences
+        switch row {
+        case .picture:
+            return (String(localized: "player.info.picture", defaultValue: "Zoom mode"),
+                    pictureChoiceTitle(activePictureChoice))
+        case .chapter:
+            let index = activeChapterIndex ?? 0
+            let chapter = chapters.indices.contains(index) ? chapters[index] : nil
+            let value = chapter.map { $0.start.inSeconds.clockDisplay() }
+            return (String(localized: "player.chapters", defaultValue: "Chapters"), value)
+        case .speed:
+            let rate = Self.speedOptions[max(0, min(Self.speedOptions.count - 1, activeSpeedIndex))]
+            return (String(localized: "player.info.speed", defaultValue: "Playback speed"),
+                    rate == 1 ? String(localized: "player.info.speed.normal", defaultValue: "Normal")
+                              : PlayerChipFace.speedValue(rate))
+        case .upscaling:
+            return (String(localized: "player.info.upscaling", defaultValue: "Upscaling"),
+                    upscaleToggleState == .off ? off : on)
+        case .stats:
+            return (String(localized: "player.info.stats", defaultValue: "Playback statistics (HUD)"),
+                    showStatsOverlay ? on : off)
+        case .audioTrack(let id):
+            return (displayAudioTracks.first(where: { $0.id == id })
+                        .map(TrackDisplayFormatter.audioDisplayName(for:)) ?? "", nil)
+        case .audioSetting(let setting):
+            // The menu's labels read "Subject: value"; the panel sets the two apart.
+            let label = audioMenuLabel(for: setting)
+            if let range = label.range(of: ": ") {
+                return (String(label[..<range.lowerBound]), String(label[range.upperBound...]))
+            }
+            return (label, nil)
+        case .subtitleOff:
+            return (String(localized: "player.info.none", defaultValue: "None"), nil)
+        case .subtitleTrack(let streamIndex):
+            return (subtitleStreams.first(where: { $0.index == streamIndex })
+                        .map(TrackDisplayFormatter.subtitleStreamDisplayName(for:)) ?? "", nil)
+        case .subtitleMore:
+            return (String(localized: "player.info.more", defaultValue: "More…"), nil)
+        case .subtitleFont:
+            return (String(localized: "player.info.font", defaultValue: "Font"), localized(prefs.subtitleFont.titleKey))
+        case .subtitleSize:
+            return (localized("settings.playback.subtitle.size"), localized(prefs.subtitleFontSize.titleKey))
+        case .subtitleColor:
+            return (localized("settings.playback.subtitle.color"), localized(prefs.subtitleColor.titleKey))
+        case .subtitleWeight:
+            return (String(localized: "player.info.weight", defaultValue: "Weight"), localized(prefs.subtitleWeight.titleKey))
+        case .subtitleBackground:
+            return (localized("settings.playback.subtitle.background"), localized(prefs.subtitleBackground.titleKey))
+        case .subtitleTextOpacity:
+            return (localized("settings.playback.subtitle.textOpacity"), "\(prefs.subtitleTextOpacity) %")
+        case .subtitleBoxOpacity:
+            return (localized("settings.playback.subtitle.boxOpacity"), "\(prefs.subtitleBoxOpacity) %")
+        case .subtitlePosition:
+            return (String(localized: "player.info.position", defaultValue: "Vertical alignment"),
+                    prefs.subtitleVerticalPosition.label)
+        case .subtitleOffset:
+            return (String(localized: "player.info.timing", defaultValue: "Timing"),
+                    PlaybackSettingsView.formatSubtitleDelay(itemSubtitleOffset))
+        }
+    }
+
+    /// "Series - S2 • E6 - Title" for an episode, the name for a film.
+    var infoPanelTitleLine: String {
+        guard let series = item.seriesName else { return spoilerPolicy.displayName(of: item) }
+        var parts = [series]
+        var number: [String] = []
+        if let season = item.parentIndexNumber { number.append("S\(season)") }
+        if let episode = item.indexNumber { number.append("E\(episode)") }
+        if !number.isEmpty { parts.append(number.joined(separator: " \u{2022} ")) }
+        if let title = spoilerPolicy.visibleTitle(of: item), !title.isEmpty { parts.append(title) }
+        return parts.joined(separator: " - ")
+    }
+
+    /// The facts line under the overview: runtime, year, size, video, audio, bitrate, frame rate,
+    /// genres and the age rating, the order Infuse uses.
+    var infoPanelFactsLine: String {
+        var parts: [String] = []
+        if let runtime = item.runtime, runtime > .zero { parts.append(runtime.durationDisplay) }
+        if let year = item.productionYear { parts.append(String(year)) }
+        let facts = statsSourceFacts
+        if let size = facts.sizeBytes { parts.append(TechFacts.formatFileSize(size)) }
+        let video = facts.streams.first { $0.kind == .video }
+        if let codec = video?.codec?.uppercased() {
+            if let height = video?.height { parts.append("\(codec) (\(height)p)") } else { parts.append(codec) }
+        }
+        let audio = activeAudioIndex.flatMap { index in facts.streams.first { $0.kind == .audio && $0.index == index } }
+            ?? facts.streams.first { $0.kind == .audio }
+        if let codec = audio?.codec?.uppercased() {
+            parts.append(audio?.channels.map { "\(codec) \(TechFacts.channelLayout($0))" } ?? codec)
+        }
+        if let bitrate = facts.bitrate { parts.append(TechFacts.formatBitrate(bitrate)) }
+        if let fps = video?.realFrameRate ?? video?.averageFrameRate, fps > 0 {
+            parts.append("\(fps.formatted(.number.precision(.fractionLength(0...3)))) fps")
+        }
+        if let genres = item.genres, !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: ", ")) }
+        if let rating = item.officialRating, !rating.isEmpty { parts.append(rating) }
+        return parts.joined(separator: " \u{00B7} ")
+    }
+
+    /// The synopsis, unless spoiler protection veils this title.
+    var infoPanelOverview: String? {
+        guard !spoilerPolicy.isHidden(item), let text = item.overview, !text.isEmpty else { return nil }
+        return text
     }
 }
