@@ -827,6 +827,12 @@ struct SeriesDetailView: View {
         }
         // Row headings in the header's rounded face.
         .environment(\.rowTitleDesign, isPhonePortrait ? nil : .rounded)
+        // The library covers follow this page's derived scores at once.
+        .onChange(of: vm.seriesRating) { _, value in
+            let store = dependencies.derivedRatingStore
+            store.record(value, for: vm.item.id)
+            for season in vm.seasons { store.record(vm.seasonRating(season), for: season.id) }
+        }
         // Focus back on the first page closes the lower shelves' gates again.
         .onChange(of: shelvesHaveFocus || focusedAction != nil) { _, onFirstPage in
             if onFirstPage { focusRow = nil }
