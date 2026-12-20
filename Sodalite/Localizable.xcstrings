@@ -7,6 +7,42 @@
     " " : {
 
     },
+    "detail.playFromBeginning" : {
+      "comment" : "Resume question: play from the start",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von Beginn an"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the beginning"
+          }
+        }
+      }
+    },
+    "detail.resumeFrom" : {
+      "comment" : "Resume question on a started episode, %@ is the position",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fortsetzen ab %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resume from %@"
+          }
+        }
+      }
+    },
     "player.info.font" : {
       "comment" : "Player swipe-down panel: row",
       "extractionState" : "manual",
@@ -345,6 +381,42 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Weight"
+          }
+        }
+      }
+    },
+    "settings.appearance.coverTitles" : {
+      "comment" : "Appearance toggle: title and year under covers",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Titel und Jahr unter Covern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Title and year under covers"
+          }
+        }
+      }
+    },
+    "settings.appearance.coverTitles.subtitle" : {
+      "comment" : "Subtitle of the cover titles toggle",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt bei Filmen und Serien Titel und Jahr unter dem Cover. Aus zeigt nur die Cover."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the title and year under film and show covers. Off shows the covers alone."
           }
         }
       }

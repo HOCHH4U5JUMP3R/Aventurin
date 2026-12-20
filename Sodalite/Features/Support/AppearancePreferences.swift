@@ -106,6 +106,7 @@ final class AppearancePreferences {
         static let showIMDbRating = "appearance.showIMDbRating"
         static let showTMDBRating = "appearance.showTMDBRating"
         static let showSeasonPosters = "appearance.showSeasonPosters"
+        static let showCoverTitles = "appearance.showCoverTitles"
         static let animeCastShowsCharacters = "appearance.animeCastShowsCharacters"
         static let showTagline = "appearance.showTagline"
     }
@@ -230,6 +231,11 @@ final class AppearancePreferences {
     /// TVDB, whichever the server's metadata provider is).
     var showTMDBRating: Bool {
         didSet { store.set(showTMDBRating, forKey: Keys.showTMDBRating) }
+    }
+
+    /// Hackmanit: title and year under film and show covers. Off leaves the covers alone.
+    var showCoverTitles: Bool {
+        didSet { store.set(showCoverTitles, forKey: Keys.showCoverTitles) }
     }
 
     /// Hackmanit: the series page's season shelf as covers (no names under them) or as names only.
@@ -396,6 +402,7 @@ final class AppearancePreferences {
         self.showIMDbRating = store.object(forKey: Keys.showIMDbRating) as? Bool ?? communityDefault
         self.showTMDBRating = store.object(forKey: Keys.showTMDBRating) as? Bool ?? communityDefault
         self.showSeasonPosters = store.object(forKey: Keys.showSeasonPosters) as? Bool ?? true
+        self.showCoverTitles = store.object(forKey: Keys.showCoverTitles) as? Bool ?? true
         self.animeCastShowsCharacters = store.object(forKey: Keys.animeCastShowsCharacters) as? Bool ?? false
         self.showTagline = store.object(forKey: Keys.showTagline) as? Bool ?? true
         self.navigationStyle = store.string(forKey: Keys.navigationStyle)

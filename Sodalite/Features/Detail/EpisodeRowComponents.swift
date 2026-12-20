@@ -396,10 +396,11 @@ struct EpisodeLandscapeCard: View {
         let number = episode.indexNumber.map { "\($0) · " } ?? ""
         let title = spoilerPolicy.visibleTitle(of: episode) ?? (number.isEmpty ? spoilerPolicy.displayName(of: episode) : "")
         return ZStack(alignment: .bottom) {
-            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+            // Hackmanit: no dark shade along the edge, and a size smaller.
+            Color.clear
             // Runs past under focus when too long, like every card title.
             MarqueeText(text: number + title, isActive: isFocused)
-                .font(.caption.weight(.semibold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
                 .padding(.horizontal, 12)

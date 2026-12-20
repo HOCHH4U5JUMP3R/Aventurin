@@ -1107,20 +1107,31 @@ struct InfuseActionButton: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let progress, progress > 0 {
-                    GeometryReader { proxy in
-                        Capsule()
-                            .fill(Color.white.opacity(0.85))
-                            .frame(width: proxy.size.width * min(progress, 1), height: 4)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                    .frame(height: 4)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 7)
+                    InfuseResumeBar(progress: progress)
                 }
             }
         }
         .buttonStyle(InfuseButtonStyle(isProminent: isProminent))
         .accessibilityLabel(Text(accessibilityTitle ?? title ?? ""))
+    }
+}
+
+/// The resume bar along the bottom of Play. White on the dark button, the accent blue once the
+/// button is focused and turns white itself, where a white bar vanished (Hackmanit).
+private struct InfuseResumeBar: View {
+    let progress: Double
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        GeometryReader { proxy in
+            Capsule()
+                .fill(isFocused ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.white.opacity(0.85)))
+                .frame(width: proxy.size.width * min(progress, 1), height: 4)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .frame(height: 4)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 7)
     }
 }
 
