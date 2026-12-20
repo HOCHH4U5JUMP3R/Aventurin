@@ -249,6 +249,9 @@ final class DependencyContainer {
     var lastTransportRecheck: ContinuousClock.Instant?
     /// Runs only while the verdict is a failure, and asks again until it is not.
     var reachabilityWatchTask: Task<Void, Never>?
+    /// Hackmanit: the wake-up running for a sleeping server, see `wakeServerIfConfigured`.
+    var wakeOnLANTask: Task<Void, Never>?
+    var lastWakeOnLAN: ContinuousClock.Instant?
 
     /// Attach + start cloud sync. Idempotent.
     func attachCloudSync() {

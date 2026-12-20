@@ -90,6 +90,9 @@ final class AppState {
     /// drifts from this one.
     var serverReachability: ServerReachability = .unknown
 
+    /// Hackmanit: a Wake-on-LAN packet went out and the app is waiting for the server to come up.
+    var isWakingServer = false
+
     /// Bumped when something outside a feature has made its last failure obsolete, so everything
     /// that gave up while the server was out of reach tries again. Raised by the return from a Local
     /// Network denial (the permission is back) and by `serverReachability` improving to `.reachable`.

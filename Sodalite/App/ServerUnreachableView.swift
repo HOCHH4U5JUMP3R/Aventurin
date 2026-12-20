@@ -25,6 +25,7 @@ struct ServerUnreachableView: View {
     var onOpenDownloads: (() -> Void)? = nil
 
     @State private var isRetrying = false
+    @Environment(\.appState) private var appState
 
     private var symbol: String {
         switch state {
@@ -59,6 +60,27 @@ struct ServerUnreachableView: View {
     }
 
     var body: some View {
+        if appState.isWakingServer {
+            // Hackmanit: a Wake-on-LAN packet is out; the server usually answers within a minute.
+            VStack(spacing: 20) {
+                ProgressView()
+                Text(String(format: String(localized: "server.waking.title", defaultValue: "Waking up %@ …"), serverName))
+                    .multilineTextAlignment(.center)
+                Text("server.waking.body")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 620)
+            }
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .preference(key: ServerUnreachableScreenKey.self, value: true)
+        } else {
+            unreachableBody
+        }
+    }
+
+    private var unreachableBody: some View {
         VStack(spacing: 28) {
             Image(systemName: symbol)
                 .font(.system(size: 44))
