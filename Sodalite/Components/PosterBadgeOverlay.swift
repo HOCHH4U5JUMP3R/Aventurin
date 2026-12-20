@@ -28,7 +28,7 @@ struct PosterBadgeOverlay: View {
     private var displayedRating: Double? {
         guard item.kind == .series || item.kind == .season else { return item.userState?.rating }
         // The app-wide sweep's value first: it covers shows whose page was never opened.
-        if let derived = dependencies.derivedRatingStore.rating(for: item.id) { return derived }
+        if let derived = dependencies.derivedRatingStore.rating(for: item.id), let value = derived { return value }
         return item.userState?.rating.map { $0.rounded() }
     }
 }
