@@ -237,6 +237,14 @@ struct PlayerOverlayView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: viewModel.infoPanel != nil)
+
+            ZStack {
+                if let prompt = viewModel.episodeRatingPrompt {
+                    EpisodeRatingPromptView(prompt: prompt)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: viewModel.episodeRatingPrompt != nil)
             #endif
 
             // Floating skip hint (intro or recap), only while controls are hidden; once they open, the skip action is a focusable button inside TransportBar instead.
@@ -1302,6 +1310,48 @@ private struct PlayerInfoPanelView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(highlighted ? Color.white : .clear)
         )
+    }
+}
+
+/// Hackmanit: the stars after an episode, over a dimmed picture. Left and right pick, Select saves,
+/// Menu skips; the presses come from the host like every other player control on tvOS.
+private struct EpisodeRatingPromptView: View {
+    let prompt: EpisodeRatingPrompt
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.6).ignoresSafeArea()
+            VStack(spacing: 34) {
+                VStack(spacing: 10) {
+                    Text("rating.title")
+                        .font(.title2)
+                        .fontWeight(.semibold)
+                    Text(prompt.title)
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                }
+                HStack(spacing: 18) {
+                    ForEach(1...10, id: \.self) { value in
+                        Image(systemName: value <= prompt.stars ? "star.fill" : "star")
+                            .font(.system(size: 52))
+                            .foregroundStyle(value <= prompt.stars ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.white.opacity(0.5)))
+                            .scaleEffect(value == prompt.stars ? 1.15 : 1)
+                    }
+                }
+                .animation(.snappy(duration: 0.15), value: prompt.stars)
+                Text("\(prompt.stars) / 10")
+                    .font(.title3)
+                    .monospacedDigit()
+                Text("player.rating.hint")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(60)
+            .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Color(white: 0.11).opacity(0.94)))
+        }
+        .allowsHitTesting(false)
     }
 }
 #endif

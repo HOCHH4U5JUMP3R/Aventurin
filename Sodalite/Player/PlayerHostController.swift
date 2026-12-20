@@ -1632,7 +1632,7 @@ final class PlayerHostController: AVPlayerViewController {
 
     /// Hackmanit: the swipe-down panel takes every press while open, the way the stats panel does.
     private var infoPanelCapturesPresses: Bool {
-        viewModel.infoPanel != nil
+        viewModel.infoPanel != nil || viewModel.episodeRatingPrompt != nil
     }
 
     /// Indices into `PlayerViewModel.statsSectionAnchors` currently rendered. Not a mirror of the panel's
@@ -1659,6 +1659,7 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     @objc private func selectPressed() {
+        if viewModel.episodeRatingPrompt != nil { viewModel.finishEpisodeRating(save: true); return }
         if viewModel.isSubtitleDeletePromptVisible { viewModel.subtitleDeletePromptConfirm(); return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchConfirm(); return }
         // Error screen: its buttons are SwiftUI, and the overlay takes no interaction on tvOS, so the press
@@ -1757,6 +1758,7 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     @objc private func playPausePressed() {
+        if viewModel.episodeRatingPrompt != nil { viewModel.finishEpisodeRating(save: true); return }
         if viewModel.isSubtitleDeletePromptVisible { return }
         if viewModel.subtitleSearchVisible { return }
         switch Self.playPausePress(isScrubbing: viewModel.isScrubbing, isPlaying: viewModel.isPlaying) {
@@ -1768,6 +1770,7 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     @objc private func menuPressed() {
+        if viewModel.episodeRatingPrompt != nil { viewModel.finishEpisodeRating(save: false); return }
         if viewModel.isSubtitleDeletePromptVisible { viewModel.subtitleDeletePromptDismiss(); return }
         if viewModel.subtitleSearchVisible {
             viewModel.dismissSubtitleSearch()
@@ -1803,6 +1806,7 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     @objc private func leftPressed() {
+        if viewModel.episodeRatingPrompt != nil { viewModel.stepEpisodeRating(by: -1); return }
         if viewModel.isSubtitleDeletePromptVisible { viewModel.subtitleDeletePromptToggleFocus(); return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveLeft(); return }
         // Behind an error screen the session is over; without this the press seeks a dead player.
@@ -1824,6 +1828,7 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     @objc private func rightPressed() {
+        if viewModel.episodeRatingPrompt != nil { viewModel.stepEpisodeRating(by: 1); return }
         if viewModel.isSubtitleDeletePromptVisible { viewModel.subtitleDeletePromptToggleFocus(); return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveRight(); return }
         if viewModel.errorMessage != nil { viewModel.moveErrorFocus(by: 1); return }
@@ -1918,7 +1923,7 @@ final class PlayerHostController: AVPlayerViewController {
         case .began:
             // A held press on the timing row jumps a whole second instead of spooling the video.
             if viewModel.isDropdownOpen { stepHighlightedSubtitleOffset(by: direction * 10); return }
-            if infoPanelCapturesPresses { return }
+            if infoPanelCapturesPresses || viewModel.episodeRatingPrompt != nil { return }
             if statsOverlayCapturesPresses || infoPanelCapturesPresses || viewModel.isDropdownOpen || viewModel.subtitleSearchVisible || viewModel.isSubtitleDeletePromptVisible { return }
             if viewModel.showControls && viewModel.controlsFocus != .progressBar { return }
             viewModel.beginContinuousSeek(direction: direction)
@@ -1969,6 +1974,7 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     private func upNavigate() {
+        if viewModel.episodeRatingPrompt != nil { return }
         if viewModel.isSubtitleDeletePromptVisible { return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveUp(); return }
         if viewModel.errorMessage != nil { return }
@@ -2030,6 +2036,7 @@ final class PlayerHostController: AVPlayerViewController {
     }
 
     private func downNavigate() {
+        if viewModel.episodeRatingPrompt != nil { return }
         if viewModel.isSubtitleDeletePromptVisible { return }
         if viewModel.subtitleSearchVisible { viewModel.subtitleSearchMoveDown(); return }
         if viewModel.errorMessage != nil { return }
@@ -2259,7 +2266,7 @@ final class PlayerHostController: AVPlayerViewController {
             return
         }
         // Swipe-down panel: one step per swipe on either axis, through the same handlers as a click.
-        if infoPanelCapturesPresses {
+        if infoPanelCapturesPresses || viewModel.episodeRatingPrompt != nil {
             switch gesture.state {
             case .began:
                 panAxis = .undetermined
