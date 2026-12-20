@@ -214,6 +214,11 @@ struct MovieDetailView: View {
         // hasFullDetail, not isLoading: isLoading flips nil->false->true->false and that first
         // false precedes the detail round trip, so the autoplay would launch off the navigating
         // snapshot rather than the fetched item.
+        // Hackmanit: the server came back (woken, or the network returned) while this page stood
+        // half loaded; read it again so it fills in by itself.
+        .onChange(of: appState.requestContentReload) { _, _ in
+            Task { await viewModel?.loadFullDetail() }
+        }
         .task(id: viewModel?.hasFullDetail) {
             guard autoPlay, !didAutoPlay, viewModel?.hasFullDetail == true else { return }
             didAutoPlay = true

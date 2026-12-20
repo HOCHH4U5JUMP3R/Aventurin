@@ -373,6 +373,14 @@ struct SeriesDetailView: View {
         // task(id:), NOT onChange: onChange only sees transitions, and on a cold launch the play
         // target can already be resolved when this view first renders (the deep-link resolver
         // waits for the session and fetches ahead of it), leaving nothing to transition to.
+        // Hackmanit: the server came back (woken, or the network returned) while this page stood
+        // half loaded; read it again so it fills in by itself.
+        .onChange(of: appState.requestContentReload) { _, _ in
+            Task {
+                await viewModel?.loadFullDetail()
+                updateBackdropURL()
+            }
+        }
         .task(id: autoPlayTargetKey) {
             maybeAutoPlay()
             maybePendingPlay()

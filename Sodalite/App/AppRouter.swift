@@ -145,6 +145,24 @@ struct AppRouter: View {
         // Split into stages for Xcode 26.2's type checker, which times out on one
         // modifier chain this long.
         bodyStage5(bodyStage4(bodyStage3(bodyStage2(bodyStage1))))
+            // Hackmanit: over every screen, detail pages included, while a sleeping server wakes.
+            .overlay(alignment: .top) {
+                if showsWakingPill {
+                    ServerWakingPill(serverName: appState.activeServer?.name ?? "")
+                        .padding(.top, 40)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: showsWakingPill)
+    }
+
+    /// A packet is out, or the server is down while Wake-on-LAN is set up for it: either way it is
+    /// asleep or on its way up, which is what the pill says.
+    private var showsWakingPill: Bool {
+        if appState.isWakingServer { return true }
+        guard appState.serverReachability.isFailure, appState.serverReachability != .noNetwork,
+              let serverID = appState.activeServer?.id else { return false }
+        return WakeOnLANSettings.isEnabled(serverID: serverID)
     }
 
     private var bodyStage1: some View {
@@ -927,5 +945,22 @@ struct AppRouter: View {
             launchPickerServer = dependencies.activeServer
             appState.isAuthenticated = false
         }
+    }
+}
+
+/// Hackmanit: "Waking up <server> …" while a Wake-on-LAN packet is out and the app waits.
+private struct ServerWakingPill: View {
+    let serverName: String
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ProgressView()
+            Text(String(format: String(localized: "server.waking.title", defaultValue: "Waking up %@ …"), serverName))
+                .font(.callout)
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
+        .background(Capsule().fill(Color.black.opacity(0.75)))
+        .allowsHitTesting(false)
     }
 }
