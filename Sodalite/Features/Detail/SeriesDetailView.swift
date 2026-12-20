@@ -827,6 +827,16 @@ struct SeriesDetailView: View {
         }
         // Row headings in the header's rounded face.
         .environment(\.rowTitleDesign, isPhonePortrait ? nil : .rounded)
+        // Play starts the episode under focus, so its PlaybackInfo is asked for as soon as focus
+        // rests on it, the way the page always did for next up; else every such start paid the
+        // full round trip after the press.
+        .task(id: hoveredEpisodeID) {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled,
+                  let id = hoveredEpisodeID ?? playTarget(vm: vm)?.id,
+                  vm.cachedPlaybackInfo?.itemID != id else { return }
+            vm.prefetchPlaybackInfo(for: id)
+        }
         // The library covers follow this page's derived scores at once.
         .onChange(of: vm.seriesRating) { _, value in
             let store = dependencies.derivedRatingStore

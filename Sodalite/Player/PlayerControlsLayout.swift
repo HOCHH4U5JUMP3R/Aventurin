@@ -40,11 +40,14 @@ struct PlayerControlsLayout: Equatable, Sendable {
 
     /// Stats was a switch of its own before it joined the list, off by default; `showsStats` carries
     /// that switch over so nobody loses or gains the chip on update.
+    static let hiddenByDefault: Set<PlayerControl> = [.restart, .speed]
+
     static func defaults(showsStats: Bool = false) -> PlayerControlsLayout {
         var groups: [PlayerControlGroup: [Entry]] = [:]
         for group in PlayerControlGroup.allCases {
             groups[group] = group.defaultControls.map {
-                Entry(control: $0, isVisible: $0 == .stats ? showsStats : true)
+                // Hackmanit: Restart and Speed start hidden; they stay in the list to switch back on.
+                Entry(control: $0, isVisible: $0 == .stats ? showsStats : !Self.hiddenByDefault.contains($0))
             }
         }
         return PlayerControlsLayout(groups: groups)

@@ -73,6 +73,16 @@ struct TopBarShell<Content: View>: View {
             builtTabs.insert(selectedTab)
             shownTab = selectedTab
         }
+        // Hackmanit: the other pages are built in the background once the first one has settled,
+        // one at a time, so their first visit finds them loaded instead of starting from nothing.
+        .task {
+            try? await Task.sleep(for: .seconds(2.5))
+            for tab in tabs where Self.prebuilds(tab) && !builtTabs.contains(tab) {
+                if Task.isCancelled { return }
+                builtTabs.insert(tab)
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+        }
         .onChange(of: selectedTab) { old, tab in
             switchDirection = ShellPageSwitch.direction(from: old, to: tab, in: tabs)
             withAnimation(ShellPageSwitch.fadeIn) {
@@ -113,6 +123,17 @@ struct TopBarShell<Content: View>: View {
             }
         }
         .focusScope(shellFocus)
+    }
+
+    /// Live TV and Music keep loading on their first visit: a guide or a music library is a lot of
+    /// work for a page that may never be opened.
+    private static func prebuilds(_ tab: ShellTab) -> Bool {
+        switch tab {
+        // Search holds a UIKit keyboard that must not wake up behind another page.
+        case .app(let app): app != .liveTV && app != .music && app != .profiles && app != .search
+        case .library: true
+        case .more: false
+        }
     }
 
     private func page(for tab: ShellTab) -> some View {
