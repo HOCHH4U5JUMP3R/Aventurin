@@ -748,7 +748,17 @@ struct LiveResumeClampNoticeTests {
         // The engine clamps with a margin, so a resume barely outside the window moves by a fraction.
         // Saying "0 seconds were not recorded" would be worse than saying nothing.
         let clamp = LiveResumeClamp(skippedSeconds: 0.4, behindLiveSeconds: 29)
-        #expect(clamp.skippedSeconds < 1)
+        #expect(!PlayerViewModel.announcesLiveResumeClamp(clamp))
+    }
+
+    @Test("a catch-up after a stall or an outage does not blame a pause", arguments: [
+        LiveResumeClamp.Cause.stall, LiveResumeClamp.Cause.outage,
+    ])
+    func acatchUpWithoutAPauseIsSilent(cause: LiveResumeClamp.Cause) {
+        #expect(!PlayerViewModel.announcesLiveResumeClamp(
+            LiveResumeClamp(skippedSeconds: 20, behindLiveSeconds: 12, cause: cause)))
+        #expect(PlayerViewModel.announcesLiveResumeClamp(
+            LiveResumeClamp(skippedSeconds: 20, behindLiveSeconds: 12, cause: .pause)))
     }
 
     @Test("the harness capture produces a sentence with the right number in it")
