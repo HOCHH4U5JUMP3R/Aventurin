@@ -18,6 +18,9 @@ extension Notification.Name {
     static let traktListsDidChange = Notification.Name("traktListsDidChange")
     /// Posted by PlayerViewModel after a playback-stop report so HomeView/detail refresh Continue Watching / Next Up. Carries PlaybackProgressKey.itemID (the EPISODE for series) + position; detail views patch that item's in-memory userData directly (authoritative, race-free, vs re-fetch + stale ETag, issue #24).
     static let playbackProgressDidChange = Notification.Name("playbackProgressDidChange")
+    /// Aventurin: a rating given in the player. userInfo "itemID" (String) and "rating" (Double),
+    /// so an open series page shows it at once instead of waiting for its next fetch.
+    static let episodeRatingDidSave = Notification.Name("episodeRatingDidSave")
     /// Posted by detail views after a deletion so HomeView reloads and the item disappears immediately.
     static let homeItemDidDelete = Notification.Name("homeItemDidDelete")
     /// Posted by the metadata editor after the server took an edit, a match or a refresh, so Home

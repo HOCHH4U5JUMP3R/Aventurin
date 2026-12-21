@@ -528,16 +528,25 @@ extension PlayerViewModel {
     func finishEpisodeRating(save: Bool) {
         guard let prompt = episodeRatingPrompt else { return }
         episodeRatingPrompt = nil
-        if save, let itemService {
-            let value = Double(prompt.stars)
-            let uid = userID
-            let itemID = prompt.itemID
-            if item.id == itemID { item.userState?.rating = value }
-            Task {
-                try? await itemService.setRating(userID: uid, itemID: itemID, rating: value)
-                NotificationCenter.default.post(name: .playbackProgressDidChange, object: nil)
-            }
+        guard save, let itemService else {
+            continueAfterEpisodeRating(prompt)
+            return
         }
+        let value = Double(prompt.stars)
+        let uid = userID
+        let itemID = prompt.itemID
+        if item.id == itemID { item.userState?.rating = value }
+        // The rating is written BEFORE the player moves on or closes. Moving on sends the stop
+        // report, and Jellyfin's stop handling reads the item's user data, changes position and
+        // played and writes the whole record back: a rating that landed in between was overwritten
+        // with the old empty one. That is how three ratings were lost on 2026-12-21.
+        Task { @MainActor [weak self] in
+            await EpisodeRatingSaver.save(value, itemID: itemID, userID: uid, itemService: itemService)
+            self?.continueAfterEpisodeRating(prompt)
+        }
+    }
+
+    private func continueAfterEpisodeRating(_ prompt: EpisodeRatingPrompt) {
         switch prompt.then {
         case .next:
             Task { @MainActor [weak self] in await self?.playNextEpisode() }
@@ -569,4 +578,74 @@ extension PlayerViewModel {
         onEpisodeRatingClose = close
         return true
     }
+}
+
+/// Aventurin: writes a rating given in the player so that it sticks. The first write is awaited
+/// (with retries) before the caller goes on; a check a few seconds later, after the stop report, reads
+/// the value back and writes it again if anything overwrote it. Until that check passes the rating
+/// waits in UserDefaults and is written again on the next series page or rating.
+enum EpisodeRatingSaver {
+    private static let pendingKey = "aventurin.pendingEpisodeRatings"
+
+    private static func pending(for userID: String) -> [String: Double] {
+        let all = UserDefaults.standard.dictionary(forKey: pendingKey) as? [String: [String: Double]] ?? [:]
+        return all[userID] ?? [:]
+    }
+
+    private static func setPending(_ value: Double?, itemID: String, userID: String) {
+        var all = UserDefaults.standard.dictionary(forKey: pendingKey) as? [String: [String: Double]] ?? [:]
+        var mine = all[userID] ?? [:]
+        mine[itemID] = value
+        all[userID] = mine.isEmpty ? nil : mine
+        UserDefaults.standard.set(all, forKey: pendingKey)
+    }
+
+    static func save(_ value: Double, itemID: String, userID: String, itemService: ItemsBackend) async {
+        setPending(value, itemID: itemID, userID: userID)
+        NotificationCenter.default.post(name: .episodeRatingDidSave, object: nil,
+                                        userInfo: ["itemID": itemID, "rating": value])
+        var written = false
+        for attempt in 1...3 where !written {
+            do {
+                try await itemService.setRating(userID: userID, itemID: itemID, rating: value)
+                written = true
+                LogTap.shared.note("[Rating] saved \(value) for \(itemID) (attempt \(attempt))")
+            } catch {
+                LogTap.shared.note("[Rating] write failed for \(itemID) (attempt \(attempt)): \(error)")
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        // The check runs on after the caller moved on, past the stop report.
+        Task { await verify(value, itemID: itemID, userID: userID, itemService: itemService) }
+    }
+
+    private static func verify(_ value: Double, itemID: String, userID: String, itemService: ItemsBackend) async {
+        for delay in [4, 10, 30] {
+            try? await Task.sleep(for: .seconds(delay))
+            let stored = try? await itemService.getItemDetail(userID: userID, itemID: itemID).userState?.rating
+            if stored == value {
+                setPending(nil, itemID: itemID, userID: userID)
+                LogTap.shared.note("[Rating] verified \(value) for \(itemID)")
+                return
+            }
+            LogTap.shared.note("[Rating] server has \(stored.map { String($0) } ?? "nil") for \(itemID), writing \(value) again")
+            try? await itemService.setRating(userID: userID, itemID: itemID, rating: value)
+        }
+    }
+
+    /// Writes every rating still waiting from an earlier session, and checks each one.
+    static func flushPending(userID: String, itemService: ItemsBackend) {
+        let waiting = pending(for: userID)
+        guard !waiting.isEmpty else { return }
+        LogTap.shared.note("[Rating] retrying \(waiting.count) unconfirmed rating(s)")
+        for (itemID, value) in waiting {
+            Task {
+                try? await itemService.setRating(userID: userID, itemID: itemID, rating: value)
+                await verify(value, itemID: itemID, userID: userID, itemService: itemService)
+            }
+        }
+    }
+
+    /// Ratings not yet confirmed by the server, for a page to show meanwhile.
+    static func pendingRatings(userID: String) -> [String: Double] { pending(for: userID) }
 }
