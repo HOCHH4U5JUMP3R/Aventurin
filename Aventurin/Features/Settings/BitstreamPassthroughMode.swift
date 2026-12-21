@@ -1,6 +1,6 @@
 import AetherEngine
 
-/// tvOS: which tracks go to the receiver undecoded (AetherEngine `audioBitstreamPassthrough`). A device
+/// tvOS: which tracks go to the receiver undecoded (AetherEngine `audioBitstreamPassthroughCodecs`). A device
 /// value, it describes what hangs on this box's HDMI port.
 enum BitstreamPassthroughMode: String, CaseIterable, Sendable, Identifiable {
     /// The engine decodes everything, as before.
@@ -13,13 +13,20 @@ enum BitstreamPassthroughMode: String, CaseIterable, Sendable, Identifiable {
 
     var id: String { rawValue }
     var titleKey: String { "settings.playback.bitstream.\(rawValue)" }
+
+    var codecs: Set<BitstreamCodec> {
+        switch self {
+        case .off: []
+        case .compressed: BitstreamCodec.compressed
+        case .lossless: BitstreamCodec.compressed.union(BitstreamCodec.lossless)
+        }
+    }
 }
 
 extension LoadOptions {
     func withBitstreamPassthrough(_ mode: BitstreamPassthroughMode) -> LoadOptions {
         var options = self
-        options.audioBitstreamPassthrough = mode != .off
-        options.audioBitstreamPassthroughLossless = mode == .lossless
+        options.audioBitstreamPassthroughCodecs = mode.codecs
         return options
     }
 }

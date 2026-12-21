@@ -991,10 +991,16 @@ extension PlayerViewModel {
     /// whether it is live.
     func noteLiveResumeClamped(_ clamp: LiveResumeClamp) {
         LogTap.shared.note(String(
-            format: "[Live] #104 resume clamped: skipped %.1fs, resuming %.1fs behind live",
-            clamp.skippedSeconds, clamp.behindLiveSeconds))
-        guard clamp.skippedSeconds >= 1 else { return }
+            format: "[Live] #104 resume clamped (%@): skipped %.1fs, resuming %.1fs behind live",
+            String(describing: clamp.cause), clamp.skippedSeconds, clamp.behindLiveSeconds))
+        guard Self.announcesLiveResumeClamp(clamp) else { return }
         showTransientNotice(Self.liveResumeClampedNotice(skippedSeconds: clamp.skippedSeconds))
+    }
+
+    /// The sentence blames the viewer's pause. Since AetherEngine 7.85.0 the engine also reports its
+    /// catch-up after a stall or a source outage here, and nobody paused then: those are only logged.
+    static func announcesLiveResumeClamp(_ clamp: LiveResumeClamp) -> Bool {
+        clamp.cause == .pause && clamp.skippedSeconds >= 1
     }
 
     /// "The pause outlasted the live buffer, 2 minutes were not recorded."
