@@ -532,6 +532,11 @@ struct SeriesDetailView: View {
 
     private func playerSwitchModifiers(_ content: some View) -> some View {
         content
+        .onReceive(NotificationCenter.default.publisher(for: .episodeRatingDidSave)) { note in
+            guard let id = note.userInfo?["itemID"] as? String,
+                  let value = note.userInfo?["rating"] as? Double else { return }
+            viewModel?.noteRatingFromPlayer(itemID: id, rating: value)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .playerDidSwitchItem)) { note in
             guard let episode = note.userInfo?[PlayerItemSwitchKey.item] as? MediaItem,
                   episode.seriesId == item.id else { return }

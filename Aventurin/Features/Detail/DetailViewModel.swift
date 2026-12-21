@@ -225,6 +225,12 @@ final class DetailViewModel {
     }
 
     func loadFullDetail() async {
+        // Aventurin: ratings from the player the server has not confirmed yet are written again,
+        // and shown meanwhile.
+        EpisodeRatingSaver.flushPending(userID: userID, itemService: itemService)
+        for (id, value) in EpisodeRatingSaver.pendingRatings(userID: userID) where ratingOverrides[id] == nil {
+            ratingOverrides[id] = .some(value)
+        }
         // Episode deep-links arrive with the full episode in hand, enough to paint the first frame, so skip the loading gate and let seasons/cast/similar fade in (the episode path's "grey then everything at once" on slow CDNs). No next-up resolution runs here, so it's safe from the series-path repaint storm.
         isLoading = (initialEpisode == nil)
 
@@ -980,6 +986,11 @@ final class DetailViewModel {
         } catch {
             rating = oldValue
         }
+    }
+
+    /// Aventurin: a rating given in the player, shown at once.
+    func noteRatingFromPlayer(itemID: String, rating: Double) {
+        ratingOverrides[itemID] = .some(rating)
     }
 
     /// Effective rating of an episode: in-session override wins over the server snapshot.
