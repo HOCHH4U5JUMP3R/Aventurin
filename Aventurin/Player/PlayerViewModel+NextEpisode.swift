@@ -600,7 +600,50 @@ enum EpisodeRatingSaver {
         UserDefaults.standard.set(all, forKey: pendingKey)
     }
 
+    // MARK: Ledger
+
+    /// Every episode rating given in this app, kept for good on the device. When the server later
+    /// shows such an episode with no rating at all (overwritten, or lost in a server restart), the
+    /// series page writes it back. A different rating on the server (given elsewhere) is left alone.
+    private static let ledgerKey = "aventurin.episodeRatingLedger"
+
+    private static func ledger(for userID: String) -> [String: Double] {
+        let all = UserDefaults.standard.dictionary(forKey: ledgerKey) as? [String: [String: Double]] ?? [:]
+        return all[userID] ?? [:]
+    }
+
+    /// nil removes the entry: the viewer cleared the rating in the app.
+    static func record(_ value: Double?, itemID: String, userID: String) {
+        var all = UserDefaults.standard.dictionary(forKey: ledgerKey) as? [String: [String: Double]] ?? [:]
+        var mine = all[userID] ?? [:]
+        mine[itemID] = value
+        all[userID] = mine
+        UserDefaults.standard.set(all, forKey: ledgerKey)
+    }
+
+    /// The ledger's ratings for episodes the server returned without one; each is written back.
+    static func restoreMissing(in episodes: [MediaItem], userID: String, itemService: ItemsBackend) -> [String: Double] {
+        let kept = ledger(for: userID)
+        guard !kept.isEmpty else { return [:] }
+        var restored: [String: Double] = [:]
+        for episode in episodes where episode.userState?.rating == nil {
+            guard let value = kept[episode.id] else { continue }
+            restored[episode.id] = value
+        }
+        guard !restored.isEmpty else { return [:] }
+        LogTap.shared.note("[Rating] server lost \(restored.count) rating(s), writing them back: \(restored)")
+        for (itemID, value) in restored {
+            setPending(value, itemID: itemID, userID: userID)
+            Task {
+                try? await itemService.setRating(userID: userID, itemID: itemID, rating: value)
+                await verify(value, itemID: itemID, userID: userID, itemService: itemService)
+            }
+        }
+        return restored
+    }
+
     static func save(_ value: Double, itemID: String, userID: String, itemService: ItemsBackend) async {
+        record(value, itemID: itemID, userID: userID)
         setPending(value, itemID: itemID, userID: userID)
         NotificationCenter.default.post(name: .episodeRatingDidSave, object: nil,
                                         userInfo: ["itemID": itemID, "rating": value])
@@ -620,7 +663,7 @@ enum EpisodeRatingSaver {
     }
 
     private static func verify(_ value: Double, itemID: String, userID: String, itemService: ItemsBackend) async {
-        for delay in [4, 10, 30] {
+        for delay in [4, 10, 30, 90] {
             try? await Task.sleep(for: .seconds(delay))
             let stored = try? await itemService.getItemDetail(userID: userID, itemID: itemID).userState?.rating
             if stored == value {

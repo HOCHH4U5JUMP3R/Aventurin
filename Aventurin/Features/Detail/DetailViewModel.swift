@@ -37,7 +37,10 @@ final class DetailViewModel {
             Task { [weak self] in await self?.loadSeerrEpisodesForSelection() }
         }
     }
-    var episodes: [MediaItem] = []
+    var episodes: [MediaItem] = [] {
+        // Aventurin: ratings given in the app that the server no longer has come back.
+        didSet { restoreLedgerRatings(episodes) }
+    }
     /// Cache-miss episode fetch for the selected season in flight; drives the skeleton row instead of a blank ("grey then everything at once" slow-CDN symptom).
     var isLoadingEpisodes = false
     /// Season list still loading (no tabs yet); drives the skeleton season bar + episode row so the structure paints at the snapshot deadline instead of a blank gap on a slow CDN.
@@ -988,6 +991,13 @@ final class DetailViewModel {
         }
     }
 
+    private func restoreLedgerRatings(_ list: [MediaItem]) {
+        let restored = EpisodeRatingSaver.restoreMissing(in: list, userID: userID, itemService: itemService)
+        for (id, value) in restored where ratingOverrides[id] == nil {
+            ratingOverrides[id] = .some(value)
+        }
+    }
+
     /// Aventurin: a rating given in the player, shown at once.
     func noteRatingFromPlayer(itemID: String, rating: Double) {
         ratingOverrides[itemID] = .some(rating)
@@ -1006,6 +1016,7 @@ final class DetailViewModel {
         ratingOverrides[episode.id] = .some(newValue)
         do {
             try await itemService.setRating(userID: userID, itemID: episode.id, rating: newValue)
+            EpisodeRatingSaver.record(newValue, itemID: episode.id, userID: userID)
             trakt?.ratingChanged(for: episode, rating: newValue)
             mirrorComputedRatings()
         } catch {
