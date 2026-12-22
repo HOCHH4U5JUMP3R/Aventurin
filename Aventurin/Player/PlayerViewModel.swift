@@ -746,6 +746,8 @@ final class PlayerViewModel {
     /// behind it, or one break into the next. Cleared 500ms after `player.seek` returns (absorbs
     /// post-seek jitter) and on episode change.
     var didSkipCurrentSegment: ActiveSkipSegment?
+    /// Aventurin: the segment whose skip button the viewer sent away with Back; stays hidden while it runs.
+    var dismissedSkipSegment: ActiveSkipSegment?
 
     // MARK: - Dependencies
 
@@ -4137,6 +4139,15 @@ final class PlayerViewModel {
             intro: introSegment ?? chapterIntroSegment, recap: recapSegment, commercials: commercialSegments, time: time
         )
 
+        // Aventurin: Back hid this segment's button; it stays away until the segment is over.
+        if let dismissed = dismissedSkipSegment {
+            if resolved == dismissed {
+                if activeSkipSegment != nil { setActiveSkipSegment(nil) }
+                return
+            }
+            dismissedSkipSegment = nil
+        }
+
         // Skip-lockout: a stale pre-seek tick still inside the segment we just skipped must not revive
         // the pill. A different segment falls through, so a recap chains into its intro at once.
         if let locked = didSkipCurrentSegment, resolved == locked {
@@ -4181,6 +4192,13 @@ final class PlayerViewModel {
             // Read off the rendered order: the viewer may have hidden any fixed fallback (upstream#194).
             controlsFocus = Self.upLanding(in: transportFocusOrder) ?? .progressBar
         }
+    }
+
+    /// Aventurin: Back while the skip button shows hides it and lets the segment play.
+    func dismissActiveSkipSegment() {
+        guard let segment = activeSkipSegment else { return }
+        dismissedSkipSegment = segment
+        setActiveSkipSegment(nil)
     }
 
     /// Jump past the segment currently on offer. Triggered by the skip button and the Select gate.
@@ -4258,6 +4276,7 @@ final class PlayerViewModel {
         didAutoSkipCurrentOutro = false
         autoSkippedCommercialStarts = []
         didSkipCurrentSegment = nil
+        dismissedSkipSegment = nil
         do {
             let segments = try await playbackService.getEpisodeSegments(itemID: item.id)
             // A late answer for the episode the player just left (audit PCORE-206).

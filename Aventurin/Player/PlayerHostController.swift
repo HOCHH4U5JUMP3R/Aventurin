@@ -1777,6 +1777,12 @@ final class PlayerHostController: AVPlayerViewController {
             viewModel.scheduleControlsHide()
             return
         }
+        // Aventurin: Back with a skip button on screen hides the button and keeps playing.
+        if let segment = viewModel.activeSkipSegment, segment.kind != .preroll,
+           !viewModel.showControls, !viewModel.isDropdownOpen {
+            viewModel.dismissActiveSkipSegment()
+            return
+        }
         // Cancel next-episode countdown only hijacks Menu when transport is hidden; with controls open Menu behaves normally and the countdown keeps running.
         if viewModel.showNextEpisodeOverlay && !viewModel.showControls && !viewModel.isDropdownOpen {
             viewModel.cancelNextEpisode()
