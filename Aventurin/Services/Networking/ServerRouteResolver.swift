@@ -212,6 +212,12 @@ enum ServerProbe {
     /// that is there to pick between two slots quickly.
     nonisolated static let identityPatience: TimeInterval = 8
 
+    /// The cap of the second look the route pass takes before it calls the server unreachable. Two
+    /// seconds decide between two addresses; they do not prove an outage. A server that just booted
+    /// or a Wi-Fi still associating answers later than that, and was announced as unreachable while
+    /// it was already sending the rows.
+    nonisolated static let verdictPatience: TimeInterval = 6
+
     /// One GET with a cap. A seam so the requests each backend sends can be pinned without a network.
     typealias Fetch = @Sendable (URL, TimeInterval) async -> ProbeOutcome
 
@@ -237,7 +243,8 @@ enum ServerProbe {
     /// belongs to. A server stored without an id (discovery tolerates one) has nothing to compare
     /// against.
     static func answer(
-        _ base: URL, backend: BackendKind, expectedServerID: String, fetch: Fetch? = nil
+        _ base: URL, backend: BackendKind, expectedServerID: String,
+        timeout: TimeInterval = timeout, fetch: Fetch? = nil
     ) async -> Answer {
         let fetch = fetch ?? liveFetch(for: backend)
         let readinessPath = readinessPath(for: backend)

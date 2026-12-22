@@ -17,6 +17,7 @@ extension HomeViewModel {
     /// One row from every source, in source order, leaving out the ones that failed or missed the
     /// deadline. The active source has no deadline: its row is the one Home waited for before.
     func fetchAcrossSources(_ config: HomeRowConfig) async -> [HomeRowData] {
+        let generation = loadGeneration
         let candidates: [HomeSource]
         if config.type == .serverSection {
             candidates = sources.filter { $0.serverID == config.serverSectionOwner }
@@ -24,9 +25,13 @@ extension HomeViewModel {
             candidates = config.type == .libraryLatest ? await owningSources(for: config) : sources
         }
         if candidates.count == 1, let only = candidates.first, only.isActive {
-            return (try? await loadRow(config: config, source: only)).flatMap { $0 }.map { [$0] } ?? []
+            do {
+                return try await loadRow(config: config, source: only).map { [$0] } ?? []
+            } catch {
+                noteRowFailed(config.id, generation: generation)
+                return []
+            }
         }
-        let generation = loadGeneration
         let outcomes = await SourceFanOut.collect(candidates, deadline: secondaryDeadline) { @MainActor [weak self] source in
             guard let self else { throw CancellationError() }
             return try await self.loadRow(config: config, source: source)
@@ -43,6 +48,7 @@ extension HomeViewModel {
             case .failed(unauthorized: true) where !source.isActive:
                 if current { onUnauthorized?(source.serverID) }
             case .failed, .timedOut:
+                if source.isActive { noteRowFailed(config.id, generation: generation) }
                 if current, !source.isActive, !pendingUnreachable.contains(source.serverName) {
                     pendingUnreachable.append(source.serverName)
                 }

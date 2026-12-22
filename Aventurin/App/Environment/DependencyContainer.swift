@@ -201,6 +201,13 @@ final class DependencyContainer {
     /// review R-ROUTE-1).
     var serverAnswer: @Sendable (URL, BackendKind, String) async -> ServerProbe.Answer = {
         await ServerProbe.answer($0, backend: $1, expectedServerID: $2)
+    } {
+        // A test that stubs the probe stubs both of its lengths.
+        didSet { patientServerAnswer = serverAnswer }
+    }
+    /// The same question with `ServerProbe.verdictPatience`, asked before a failure is announced.
+    var patientServerAnswer: @Sendable (URL, BackendKind, String) async -> ServerProbe.Answer = {
+        await ServerProbe.answer($0, backend: $1, expectedServerID: $2, timeout: ServerProbe.verdictPatience)
     }
     var serverIdentity: @Sendable (URL, BackendKind, String) async -> ServerProbe.Identity = {
         await ServerProbe.identity($0, backend: $1, expectedServerID: $2)
@@ -247,6 +254,9 @@ final class DependencyContainer {
     /// One re-measure at a time after a transport failure, and the moment it last ran (upstream#126).
     var transportRecheckTask: Task<Void, Never>?
     var lastTransportRecheck: ContinuousClock.Instant?
+    /// When the active server last answered a request with data, which outranks a probe that failed
+    /// meanwhile (see `noteServerDidServe`).
+    var lastServedAt: ContinuousClock.Instant?
     /// Runs only while the verdict is a failure, and asks again until it is not.
     var reachabilityWatchTask: Task<Void, Never>?
     /// Aventurin: the wake-up running for a sleeping server, see `wakeServerIfConfigured`.
@@ -431,6 +441,9 @@ final class DependencyContainer {
         // the hook is a real-transport concern and a mock has no verdict to keep honest.
         (httpClient as? HTTPClient)?.onServerDidNotServe = { [weak self] baseURL in
             Task { @MainActor in self?.noteServerDidNotServe(baseURL: baseURL) }
+        }
+        (httpClient as? HTTPClient)?.onServerDidServe = { [weak self] baseURL in
+            Task { @MainActor in self?.noteServerDidServe(baseURL: baseURL) }
         }
 
         // Every credential the session holds is named to both log redactors as it arrives, so a line

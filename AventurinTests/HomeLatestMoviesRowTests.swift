@@ -147,7 +147,7 @@ struct HomeLatestMoviesRowTests {
 
         let clock = ContinuousClock()
         let start = clock.now
-        let lists = await vm.latestLists(source: vm.sources[0], libraryIDs: ["a", "b", "c", "d"], kinds: [.movie], limit: 16)
+        let lists = try await vm.latestLists(source: vm.sources[0], libraryIDs: ["a", "b", "c", "d"], kinds: [.movie], limit: 16)
         #expect(lists.map { $0.map(\.id) } == [["a"], ["b"], ["c"], ["d"]])
         #expect(clock.now - start < .milliseconds(700))
     }
