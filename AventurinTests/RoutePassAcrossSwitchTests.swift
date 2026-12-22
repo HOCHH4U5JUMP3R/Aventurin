@@ -121,5 +121,69 @@ struct RoutePassAcrossSwitchTests {
         #expect(container.lastTransportRecheck != nil)
         #expect(appState.serverReachability == .reachable)
     }
-}
 
+    private func container(_ appState: AppState) throws -> DependencyContainer {
+        let container = DependencyContainer(
+            keychainService: InMemoryKeychain(),
+            defaults: UserDefaults(suiteName: "route-patience-\(UUID().uuidString)")!
+        )
+        container.appState = appState
+        return container
+    }
+
+    /// A server that misses the two second cap but answers the longer second look is up, and nobody
+    /// is told otherwise.
+    @Test func aSlowServerIsNotAnnouncedAsUnreachable() async throws {
+        let appState = AppState()
+        let container = try container(appState)
+        container.serverAnswer = { _, _, _ in .silent }
+        container.patientServerAnswer = { _, _, _ in .ready }
+
+        try container.saveSession(server: serverA, user: try user("user-a", server: serverA.id), token: "token-a")
+        await container.routeResolveTask?.value
+
+        #expect(appState.serverReachability == .reachable)
+        #expect(appState.requestContentReload == 0)
+        #expect(container.reachabilityWatchTask == nil)
+    }
+
+    /// Data from the active server takes the notice down at once and asks for the reload; another
+    /// server's data does not.
+    @Test func servedDataTakesTheFailureBack() async throws {
+        let appState = AppState()
+        let container = try container(appState)
+        container.serverProbe = { _, _, _ in false }
+        try container.saveSession(server: serverA, user: try user("user-a", server: serverA.id), token: "token-a")
+        await container.routeResolveTask?.value
+        #expect(appState.serverReachability.isFailure)
+
+        container.noteServerDidServe(baseURL: try #require(serverB.internalURL))
+        #expect(appState.serverReachability.isFailure)
+
+        container.noteServerDidServe(baseURL: try #require(serverA.internalURL))
+        #expect(appState.serverReachability == .reachable)
+        #expect(appState.requestContentReload == 1)
+    }
+
+    /// Data that arrives while the probes are still out outranks their failure.
+    @Test func dataDuringThePassOutranksTheProbe() async throws {
+        let appState = AppState()
+        let container = try container(appState)
+        container.serverProbe = { _, _, _ in true }
+        try container.saveSession(server: serverA, user: try user("user-a", server: serverA.id), token: "token-a")
+        await container.routeResolveTask?.value
+
+        let latch = ProbeLatch()
+        container.serverProbe = { _, _, _ in
+            await latch.pass()
+            return false
+        }
+        let pass = container.scheduleRouteResolve()
+        while await latch.entered == 0 { await Task.yield() }
+        container.noteServerDidServe(baseURL: try #require(serverA.internalURL))
+        await latch.open()
+        await pass.value
+
+        #expect(appState.serverReachability == .reachable)
+    }
+}

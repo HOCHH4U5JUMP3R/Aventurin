@@ -70,6 +70,11 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
     /// friend's dead server says nothing about the active one (audit NET-208).
     nonisolated(unsafe) var onServerDidNotServe: (@Sendable (URL) -> Void)?
 
+    /// Told whenever a request came back with data the app could read, the counterpart of the hook
+    /// above. Only decoded answers count: a captive portal's 200 page is not the server. Nor does
+    /// `System/Info/Public`, which a booting Jellyfin serves while it refuses everything else.
+    nonisolated(unsafe) var onServerDidServe: (@Sendable (URL) -> Void)?
+
     nonisolated init(
         session: URLSession? = nil,
         transportTiming: (@Sendable (URL, String) -> Void)? = nil
@@ -115,7 +120,12 @@ final class HTTPClient: HTTPClientProtocol, @unchecked Sendable {
         let (data, response) = try await requestData(baseURL: baseURL, endpoint: endpoint, headers: headers)
 
         do {
-            return try await Self.decodeValue(from: data, using: decoder)
+            let value: T = try await Self.decodeValue(from: data, using: decoder)
+            if (200...299).contains(response.statusCode),
+               !endpoint.path.hasSuffix(ServerProbe.identityPath(for: .jellyfin)) {
+                onServerDidServe?(baseURL)
+            }
+            return value
         } catch {
             if let url = response.url {
                 LogTap.shared.note(

@@ -144,10 +144,11 @@ extension DependencyContainer {
     /// The identity probe, reporting each answer to `gate` as it lands, so a request held for one
     /// address goes the moment that address proves itself rather than after the slower slot.
     func verifyingProbe(
-        serverID: String, backend: BackendKind, gate: RouteGate?, epoch: UInt64
+        serverID: String, backend: BackendKind, gate: RouteGate?, epoch: UInt64, isPatient: Bool = false
     ) -> @Sendable (URL) async -> Bool {
-        { [serverAnswer, weak gate] url in
-            let answer = await serverAnswer(url, backend, serverID)
+        let ask = isPatient ? patientServerAnswer : serverAnswer
+        return { [weak gate] url in
+            let answer = await ask(url, backend, serverID)
             // Cancelled because the other slot won: that says nothing about this one.
             if !Task.isCancelled { await gate?.record(url, identity: answer.identity, epoch: epoch) }
             return answer.isReady
@@ -295,6 +296,7 @@ extension DependencyContainer {
             gate?.settle(epoch: epoch)
             return
         }
+        let passStarted = ContinuousClock.now
         let probe = verifyingProbe(serverID: server.id, backend: server.backend, gate: gate, epoch: epoch)
         var resolution = await resolveRoute(for: server, probe: probe)
         // The second chance below, taken first for Plex, so a slow link does not ask plex.tv on
@@ -325,10 +327,23 @@ extension DependencyContainer {
         // on a slow cellular link, and being wrong is no longer free: a failure now paints a screen
         // where it used to fall back silently, so a working remote server on a bad link would flash
         // an error before its first row landed. Paid only on the failure path, and only once.
+        //
+        // The second look waits longer than the first, because the same two seconds again only
+        // repeat the same mistake on a server that is up but slow. Not where the device evidently
+        // is not on the server's network: there the short answer is the right one.
         var isReachable = resolved.isReachable
         if !isReachable {
-            isReachable = await probe(resolved.url)
+            let isPatient = !RouteGate.needsProof(resolved.url)
+                || mayBeOnNetwork(of: resolved.url, knownSubnets: ServerHomeNetworks.known(serverID: server.id))
+            let secondLook = verifyingProbe(
+                serverID: server.id, backend: server.backend, gate: gate, epoch: epoch, isPatient: isPatient)
+            isReachable = await secondLook(resolved.url)
             guard isCurrentRoutePass(generation) else { return }
+        }
+        // A request the server answered while the probes were out settles it: it is serving.
+        if !isReachable, resolved.url == liveConnection.baseURL,
+           let lastServedAt, lastServedAt >= passStarted {
+            isReachable = true
         }
         publishReachability(url: resolved.url, isReachable: isReachable, server: server)
         isOnVerifiedHomeNetwork = resolved.route == .internal && isReachable
@@ -465,6 +480,24 @@ extension DependencyContainer {
             await pass.value
             self?.transportRecheckTask = nil
         }
+    }
+
+    /// The active server just answered a request with data. That outranks a probe that said it does
+    /// not answer, so the notice goes now instead of at the watch's next check, and the recovery
+    /// signal `publishReachability` raises reloads what failed meanwhile.
+    func noteServerDidServe(baseURL: URL) {
+        guard baseURL == liveConnection.baseURL else { return }
+        lastServedAt = .now
+        guard let appState, let server = activeServer, appState.serverReachability.isFailure else { return }
+        LogTap.shared.note("[network] \(server.name) served a request, taking the failure back")
+        publishReachability(url: baseURL, isReachable: true, server: server)
+        // The watch stops with the failure, so what a good pass would have unlocked for Seerr's LAN
+        // address is done here.
+        guard activeJellyfinRoute == .internal, !isOnVerifiedHomeNetwork,
+              liveConnection.routeGate?.hasVerified(baseURL) == true else { return }
+        isOnVerifiedHomeNetwork = true
+        let generation = routeGeneration
+        Task { [weak self] in await self?.resolveSeerrRoute(generation: generation) }
     }
 
     /// A person just pressed Try Again (upstream#126).

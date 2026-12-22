@@ -77,20 +77,31 @@ extension HomeViewModel {
 
     /// Latest from several libraries at once, in library order (BRW-210: one after another cost a
     /// round trip per library, or two for a library whose Latest answers empty). A failed library
-    /// contributes an empty list.
+    /// contributes an empty list as long as another one has something to show. With nothing to show
+    /// and a failure among the answers this throws: an empty list would read as "the server has
+    /// nothing here" and take the row off Home.
     func latestLists(
         source: HomeSource, libraryIDs: [String], kinds: [MediaKind]?, limit: Int
-    ) async -> [[MediaItem]] {
+    ) async throws -> [[MediaItem]] {
         let tasks = libraryIDs.map { id in
             Task { @MainActor in
-                (try? await self.latestInLibrary(
+                try await self.latestInLibrary(
                     source: source, libraryID: id, kinds: kinds, limit: limit
-                )) ?? []
+                )
             }
         }
-        return await withTaskCancellationHandler {
+        return try await withTaskCancellationHandler {
             var lists: [[MediaItem]] = []
-            for task in tasks { lists.append(await task.value) }
+            var failure: (any Error)?
+            for task in tasks {
+                do {
+                    lists.append(try await task.value)
+                } catch {
+                    failure = failure ?? error
+                    lists.append([])
+                }
+            }
+            if let failure, lists.allSatisfy(\.isEmpty) { throw failure }
             return lists
         } onCancel: {
             tasks.forEach { $0.cancel() }
@@ -175,7 +186,7 @@ extension HomeViewModel {
                     )
                     hasMore = items.count >= 16
                 } else {
-                    let lists = await latestLists(
+                    let lists = try await latestLists(
                         source: source, libraryIDs: movieLibraries.map(\.id), kinds: [.movie], limit: 16
                     )
                     let merged = HomeMerger.merge(lists, type: .latestMovies, mergedContinueWatching: false, limit: .max)
@@ -214,7 +225,7 @@ extension HomeViewModel {
                     items = Array(folded.prefix(16))
                     hasMore = latest.count >= 64 || folded.count > items.count
                 } else {
-                    let lists = await latestLists(
+                    let lists = try await latestLists(
                         source: source, libraryIDs: showLibraries.map(\.id), kinds: nil, limit: 16
                     )
                     var merged: [MediaItem] = []
@@ -435,6 +446,7 @@ extension HomeViewModel {
     }
 
     func loadTagRow(type: HomeRowType) async -> HomeTagRowData? {
+        let generation = loadGeneration
         do {
             let tags: [NamedItem]
             // Which source probes each genre: the first one that lists it (upstream#85).
@@ -457,7 +469,10 @@ extension HomeViewModel {
                         }
                         for await (index, list) in group { lists[index] = list }
                     }
-                    guard let activeGenres = lists[0] ?? nil else { return nil }
+                    guard let activeGenres = lists[0] ?? nil else {
+                        noteRowFailed(type.rawValue, generation: generation)
+                        return nil
+                    }
                     var seen = Set<String>()
                     var union: [NamedItem] = []
                     for (index, source) in sources.enumerated() {
@@ -534,6 +549,7 @@ extension HomeViewModel {
 
             return HomeTagRowData(type: type, tags: cardData)
         } catch {
+            noteRowFailed(type.rawValue, generation: generation)
             return nil
         }
     }

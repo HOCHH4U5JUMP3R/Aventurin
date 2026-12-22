@@ -42,6 +42,14 @@ final class HomeViewModel {
     var configReloadDebounce: Duration = .milliseconds(800)
     private var configReloadTask: Task<Void, Never>?
 
+    /// Rows the active server failed to answer in the running or last load, by config id. They keep
+    /// what they showed before and are fetched again by `retryFailedRows`.
+    private(set) var failedRowIDs: Set<String> = []
+    @ObservationIgnored private var rowRetryTask: Task<Void, Never>?
+    /// Pauses before each further attempt at the failed rows. Bounded, so a row the server can never
+    /// answer does not ask for the rest of the session. Settable so tests don't wait it out.
+    @ObservationIgnored var rowRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+
     /// Handles for loadContent's background fan-outs, cancelled on teardown or re-entry, else an orphaned VM keeps fetching and writing FilterCache after its UI is gone.
     private var backdropTask: Task<Void, Never>?
     private var providerCountsTask: Task<Void, Never>?
@@ -291,6 +299,7 @@ final class HomeViewModel {
     isolated deinit {
         // Fan-outs hold self weakly, also while their network work runs (see +Precompute), so this deinit is reached mid-pass; cancel flips Task.isCancelled so the next checkpoint stops early.
         configReloadTask?.cancel()
+        rowRetryTask?.cancel()
         backdropTask?.cancel()
         providerCountsTask?.cancel()
         genreCachesTask?.cancel()
@@ -409,9 +418,92 @@ final class HomeViewModel {
                 libraryName: first.libraryName, serverID: rows.count == 1 ? first.serverID : nil,
                 collectionType: first.collectionType, hasMore: hasMore
             )
-            return merged.items.isEmpty ? .emptied(id: entry.id, isTag: false) : .media(merged)
+            guard merged.items.isEmpty else { return .media(merged) }
+            // Another server's empty answer does not speak for the active one, which failed.
+            return failedRowIDs.contains(entry.id) ? .empty : .emptied(id: entry.id, isTag: false)
         }
         return .empty
+    }
+
+    /// A row the active server did not answer. A cancelled or superseded load's failures are nobody's.
+    func noteRowFailed(_ id: String, generation: Int) {
+        guard !Task.isCancelled, loadGeneration == generation else { return }
+        failedRowIDs.insert(id)
+    }
+
+    /// Puts one row's result on screen. True when the server answered.
+    private func place(_ result: RowResult) -> Bool {
+        switch result {
+        case .media(let row):
+            if let idx = rows.firstIndex(where: { $0.id == row.id }) {
+                rows[idx] = row
+            } else {
+                rows.append(row)
+            }
+            return true
+        case .tag(let row):
+            if let idx = tagRows.firstIndex(where: { $0.id == row.id }) {
+                tagRows[idx] = row
+            } else {
+                tagRows.append(row)
+            }
+            return true
+        case .emptied(let id, let isTag):
+            if isTag {
+                tagRows.removeAll { $0.id == id }
+            } else {
+                rows.removeAll { $0.id == id }
+            }
+            // Counts as a result: the server answered, so this is not the total-failure case in
+            // loadContent. A server whose every row is legitimately empty must not read as offline.
+            return true
+        case .empty, .libraries:
+            return false
+        }
+    }
+
+    /// Some rows answered and some did not, which nothing else would repair: the total-failure
+    /// screen stays away because Home has content, and the age gate counts the load as done.
+    private func scheduleFailedRowRetry() {
+        rowRetryTask?.cancel()
+        rowRetryTask = nil
+        guard !failedRowIDs.isEmpty else { return }
+        LogTap.shared.note("Home: \(failedRowIDs.count) row(s) failed to load, retrying")
+        let delays = rowRetryDelays
+        rowRetryTask = Task { [weak self] in
+            for delay in delays {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, !self.failedRowIDs.isEmpty else { return }
+                // Covered by a page or the player: the reload on the way back carries it (upstream#12).
+                guard !self.isHidden else {
+                    self.markDirty()
+                    return
+                }
+                await self.retryFailedRows()
+            }
+        }
+    }
+
+    /// Fetches only the rows that failed. A newer load supersedes it like any other.
+    func retryFailedRows() async {
+        let generation = loadGeneration
+        let entries = plannedRows(from: rowConfigs).filter { failedRowIDs.contains($0.id) }
+        failedRowIDs = []
+        var answered = false
+        await withTaskGroup(of: RowResult.self) { group in
+            for entry in entries {
+                group.addTask { [weak self] in await self?.fetch(entry) ?? .empty }
+            }
+            for await result in group {
+                guard loadGeneration == generation, !Task.isCancelled else {
+                    group.cancelAll()
+                    return
+                }
+                if place(result) { answered = true }
+            }
+        }
+        guard answered, loadGeneration == generation, !Task.isCancelled else { return }
+        FilterCache.shared.setHomeFeed(rows, libraries: myMediaLibraries, identity: feedIdentity)
     }
 
     func loadContent() async {
@@ -419,11 +511,14 @@ final class HomeViewModel {
         let myGen = loadGeneration
 
         // Cancel previous fan-outs up front, not before scheduling new ones: the total-failure return below used to skip a late cancel, leaving old tasks fetching/writing FilterCache for a config being replaced.
+        rowRetryTask?.cancel()
         backdropTask?.cancel()
         providerCountsTask?.cancel()
         genreCachesTask?.cancel()
         librariesTask?.cancel()
         librariesTasks.values.forEach { $0.cancel() }
+        rowRetryTask = nil
+        failedRowIDs = []
         backdropTask = nil
         providerCountsTask = nil
         genreCachesTask = nil
@@ -491,31 +586,8 @@ final class HomeViewModel {
                     return
                 }
                 switch result {
-                case .media(let row):
-                    if let idx = rows.firstIndex(where: { $0.id == row.id }) {
-                        rows[idx] = row
-                    } else {
-                        rows.append(row)
-                    }
-                    serverAnswered()
-                case .tag(let row):
-                    if let idx = tagRows.firstIndex(where: { $0.id == row.id }) {
-                        tagRows[idx] = row
-                    } else {
-                        tagRows.append(row)
-                    }
-                    serverAnswered()
-                case .emptied(let id, let isTag):
-                    if isTag {
-                        tagRows.removeAll { $0.id == id }
-                    } else {
-                        rows.removeAll { $0.id == id }
-                    }
-                    // Counts as a result: the server answered, so this is not the total-failure case
-                    // below. A server whose every row is legitimately empty must not read as offline.
-                    serverAnswered()
-                case .empty:
-                    break
+                case .media, .tag, .emptied, .empty:
+                    if place(result) { serverAnswered() }
                 case .libraries(let libraries, let complete):
                     guard let libraries else {
                         LogTap.shared.note("Home: getLibraries failed, falling back to aggregated Latest rows")
@@ -587,6 +659,7 @@ final class HomeViewModel {
 
         isLoading = false
         lastLoadedAt = .now
+        scheduleFailedRowRetry()
 
         // Keep the shelf for the next launch and the next switch onto this identity (upstream#117).
         // Only where the server actually answered: the total-failure path returns above, and a
