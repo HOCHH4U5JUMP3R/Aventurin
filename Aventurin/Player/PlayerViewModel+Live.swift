@@ -957,8 +957,11 @@ extension PlayerViewModel {
                                           liveEdgeWallClock: Self.liveEdgeWallClock(),
                                           seekable: range)
         openSkipBackSubtitlesIfNeeded(targetTime: target)
+        let goesBack = target < player.currentTime
+        if goesBack { noteBackwardSeek() }
         Task {
             await player.seek(to: target)
+            if goesBack { noteBackwardSeek() }
             if thenPlay { player.play() }
             scheduleControlsHide()
         }

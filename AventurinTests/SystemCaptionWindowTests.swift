@@ -138,4 +138,59 @@ struct SystemCaptionWindowTests {
             streams: streams, requestedLanguage: nil,
             preferredSubtitleLanguage: "en", preferredLanguage: nil, audioLanguage: nil) == 3)
     }
+
+    // MARK: - Moving back with "Subtitles on Skip Back" off
+
+    private func makeViewModel() throws -> PlayerViewModel {
+        let item = try JSONDecoder().decodeJellyfinItem(
+            from: Data(#"{"Id":"ep-1","Name":"Episode","Type":"Episode","RunTimeTicks":36000000000}"#.utf8))
+        return PlayerViewModel(
+            item: item, startFromBeginning: false, playbackService: RecordingPlaybackService(), userID: "user",
+            preferences: PlaybackPreferences(store: UserDefaults(suiteName: "test.rewind.\(UUID().uuidString)")!))
+    }
+
+    /// A scrub or a held rewind never passes `seekJump`, so its caption request used to be read as
+    /// muted playback and opened subtitles that only a volume change closed.
+    @Test("a scrub back claims the system's caption request, a seek forward does not")
+    func scrubBackClaimsTheRequest() async throws {
+        let vm = try makeViewModel()
+        defer { vm.stopPlayback() }
+        vm.playbackTime = 600
+        await vm.seekItem(to: 700)
+        #expect(!vm.isRightAfterBackwardSeek())
+        await vm.seekItem(to: 300)
+        #expect(vm.lastBackwardJumpAt == nil)
+        #expect(vm.isRightAfterBackwardSeek())
+        #expect(!vm.isRightAfterBackwardSeek(now: Date().addingTimeInterval(10)))
+    }
+
+    @Test("system captions are removed only on the bypass, after a move back, with the setting off")
+    func removalRule() {
+        func removes(route: VideoRoute = .remoteBypass, setting: Bool = false, active: Bool = false,
+                     back: Bool = true, removals: Int = 0) -> Bool {
+            PlayerViewModel.removesSystemCaptions(route: route, subtitlesOnSkipBack: setting, subtitlesActive: active,
+                                                  rightAfterBackwardSeek: back, removals: removals)
+        }
+        #expect(removes())
+        #expect(!removes(route: .loopback))
+        #expect(!removes(setting: true))
+        #expect(!removes(active: true))
+        #expect(!removes(back: false))
+        #expect(!removes(removals: PlayerViewModel.maximumSystemCaptionRemovals))
+    }
+
+    /// Closing a temporary window runs an automatic Off, which used to bring the forced track back.
+    @Test("Off picked by the viewer survives an automatic Off")
+    func viewerOffKeepsForcedFallbackOff() throws {
+        let vm = try makeViewModel()
+        defer { vm.stopPlayback() }
+        vm.activePlayMethod = .directPlay
+        vm.subtitleStreams = [stream(index: 3, lang: nil, forced: true)]
+        vm.selectSubtitleTrack(id: nil)
+        #expect(vm.forcedSubtitleFallback == .forcedTrack(streamIndex: 3))
+        vm.selectSubtitleTrack(id: nil, userInitiated: true)
+        #expect(vm.forcedSubtitleFallback == .none)
+        vm.selectSubtitleTrack(id: nil, transient: true)
+        #expect(vm.forcedSubtitleFallback == .none)
+    }
 }

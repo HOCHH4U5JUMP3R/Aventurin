@@ -292,6 +292,7 @@ extension PlayerViewModel {
         lastRouteServesHLSPlaylist = false
         lostRecoveriesThisItem = 0
         burnedSubtitleIndex = nil
+        viewerTurnedSubtitlesOff = false
 
         item = newItem
         localDownload = downloadStore?.completedItem(newItem.id)

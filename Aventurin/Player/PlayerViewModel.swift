@@ -1206,6 +1206,17 @@ final class PlayerViewModel {
     /// against the seek and the system's own reaction time; the mute trigger is a separate user
     /// action and is never this close to one.
     static let systemCaptionSkipBackGrace: TimeInterval = 3
+    /// When playback last moved back by any route (skip, scrub, held rewind, remote, chapter),
+    /// stamped at the seek and again once it landed. `lastBackwardJumpAt` covers only the skip
+    /// presses, because the burst rule of the skip-back window is measured with it.
+    @ObservationIgnored var lastBackwardSeekAt: Date?
+    /// How often the system's captions were taken back out since the last backward seek. Bounds a
+    /// system that keeps selecting them again.
+    @ObservationIgnored var systemCaptionRemovals = 0
+    static let maximumSystemCaptionRemovals = 5
+    /// The viewer picked Off in the player for this title. The forced fallback then stays off too,
+    /// also when a temporary window closes or a seek reopens the server session.
+    @ObservationIgnored var viewerTurnedSubtitlesOff = false
 
     /// AE#88: Jellyfin stream index -> engine external track id, rebuilt per load; late downloads
     /// register lazily on first select.
@@ -2598,6 +2609,13 @@ final class PlayerViewModel {
             .sink { [weak self] request in self?.handleSystemCaptionRequest(request) }
             .store(in: &cancellables)
 
+        // The engine holds the system's captions back only for items it serves itself. A server's
+        // HLS stream is played by AVPlayer as it is, so the app has to watch that one.
+        NotificationCenter.default.publisher(for: AVPlayerItem.mediaSelectionDidChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in self?.removeSystemCaptionsAfterRewind(from: note.object as? AVPlayerItem) }
+            .store(in: &cancellables)
+
         player.clock.$currentTime
             .receive(on: DispatchQueue.main)
             .sink { [weak self] time in self?.applyClockTick(time: time) }
@@ -3568,6 +3586,10 @@ final class PlayerViewModel {
     /// produced, opens a new stream at the target, which is what Silo's protocol has a player do
     /// without a reanchor replan.
     func seekItem(to target: Double, exact: Bool = false) async {
+        // The engine's clock as well: a restart zeroes `playbackTime` before it seeks.
+        let goesBack = target < max(playbackTime, player.currentTime)
+        if goesBack { noteBackwardSeek() }
+        defer { if goesBack { noteBackwardSeek() } }
         guard let timeline = streamTimeline else {
             await player.seek(to: target, exact: exact)
             return
@@ -3600,7 +3622,9 @@ final class PlayerViewModel {
     /// remux's start or past what it has produced reopens like any other seek.
     func seekRelative(by seconds: Double) async {
         guard !isLiveSession else {
+            if seconds < 0 { noteBackwardSeek() }
             await player.seek(to: max(0, player.currentTime + seconds))
+            if seconds < 0 { noteBackwardSeek() }
             return
         }
         await seekItem(to: max(0, playbackTime + seconds))
@@ -3917,7 +3941,7 @@ final class PlayerViewModel {
         var mode = ForcedSubtitleFallback.resolve(
             streams: subtitleStreams,
             audioLanguage: audioLanguage,
-            enabled: preferences.autoForcedSubtitles
+            enabled: preferences.autoForcedSubtitles && !viewerTurnedSubtitlesOff
         )
 
         if activePlayMethod == .transcode {
@@ -4334,6 +4358,7 @@ final class PlayerViewModel {
         // The rebuild rides the same defer as the change hook so it runs on every exit of this
         // function, including the early ones, and always AFTER the engine select it depends on.
         defer { onSubtitleSelectionChanged?(); rebuildForReceiverSubtitleIfNeeded() }
+        if userInitiated { viewerTurnedSubtitlesOff = id == nil }
         if handleBurnedSubtitlePick(id: id, userInitiated: userInitiated, transient: transient) { return }
         // upstream#156: while the picture is on a receiver, a pick is applied by REBUILDING the
         // session rather than by moving the selection under a running one.
@@ -4562,10 +4587,48 @@ final class PlayerViewModel {
         // The skip-back trigger fires the same signal, and at a very low volume it would otherwise
         // open a window here that only a volume change can close, i.e. subtitles long past the 30 s
         // the skip-back behaviour promises. That trigger belongs to SkipBackSubtitleWindow.
-        if let jump = lastBackwardJumpAt,
-           Date().timeIntervalSince(jump) < Self.systemCaptionSkipBackGrace { return }
+        guard !isRightAfterBackwardSeek() else { return }
         guard let volume = Self.systemOutputVolume else { return }
         openSystemCaptionWindow(for: request, volume: volume)
+    }
+
+    func noteBackwardSeek() {
+        lastBackwardSeekAt = Date()
+        systemCaptionRemovals = 0
+    }
+
+    /// Whether a caption selection the system makes at `now` belongs to a move back in the title.
+    func isRightAfterBackwardSeek(now: Date = Date()) -> Bool {
+        [lastBackwardJumpAt, lastBackwardSeekAt].compactMap { $0 }
+            .contains { now.timeIntervalSince($0) < Self.systemCaptionSkipBackGrace }
+    }
+
+    /// Whether captions selected on the playing item right now are the system's answer to a move
+    /// back that the viewer has switched off ("Subtitles on Skip Back"). Only on the remote-HLS
+    /// bypass: everywhere else the engine deselects them itself.
+    static func removesSystemCaptions(route: VideoRoute, subtitlesOnSkipBack: Bool, subtitlesActive: Bool,
+                                      rightAfterBackwardSeek: Bool, removals: Int) -> Bool {
+        route == .remoteBypass && !subtitlesOnSkipBack && !subtitlesActive
+            && rightAfterBackwardSeek && removals < maximumSystemCaptionRemovals
+    }
+
+    private var shouldRemoveSystemCaptions: Bool {
+        Self.removesSystemCaptions(
+            route: player.videoRoute, subtitlesOnSkipBack: preferences.subtitlesOnSkipBack,
+            subtitlesActive: activeSubtitleIndex != nil || forcedSubtitleFallback != .none,
+            rightAfterBackwardSeek: isRightAfterBackwardSeek(), removals: systemCaptionRemovals)
+    }
+
+    private func removeSystemCaptionsAfterRewind(from item: AVPlayerItem?) {
+        guard let item, item === player.currentAVPlayer?.currentItem, shouldRemoveSystemCaptions else { return }
+        Task { @MainActor [weak self] in
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
+                  let self, item === self.player.currentAVPlayer?.currentItem, self.shouldRemoveSystemCaptions,
+                  item.currentMediaSelection.selectedMediaOption(in: group) != nil else { return }
+            self.systemCaptionRemovals += 1
+            item.select(nil, in: group)
+            LogTap.shared.note("[SkipBackSubs] removed the system's captions after a move back, the setting is off")
+        }
     }
 
     func openSystemCaptionWindow(for request: SystemCaptionRequest, volume: Float) {
@@ -4630,6 +4693,7 @@ final class PlayerViewModel {
         skipBackBurstOrigin = nil
         skipBackSubtitleWindow = nil
         lastBackwardJumpAt = nil
+        lastBackwardSeekAt = nil
         endSystemCaptionWindow(restoringSubtitles: false)
     }
 
